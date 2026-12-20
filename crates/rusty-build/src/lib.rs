@@ -127,6 +127,17 @@ pub struct Route {
     pub metadata: Option<FnSig>,
     /// For pages: the nearest `error.rs` (relative), if any.
     pub error: Option<String>,
+    /// For pages: the cache constants it exports (`REVALIDATE`, `DYNAMIC`).
+    pub cache: CacheConsts,
+}
+
+/// The segment config a `page.rs` exports for the page cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheConsts {
+    /// `pub const REVALIDATE: Option<u64>`.
+    pub revalidate: bool,
+    /// `pub const DYNAMIC: rusty::cache::Dynamic`.
+    pub dynamic: bool,
 }
 
 /// An `error.rs` file.
@@ -436,6 +447,10 @@ fn scan_dir(
             },
         };
         let metadata = find_fn(&page, &rel, "metadata", &[0, 1])?;
+        let cache = CacheConsts {
+            revalidate: find_const(&page, &rel, "REVALIDATE")?,
+            dynamic: find_const(&page, &rel, "DYNAMIC")?,
+        };
         scan.routes.push(Route {
             path: path.clone(),
             kind: Kind::Page,
@@ -447,6 +462,7 @@ fn scan_dir(
             methods: Vec::new(),
             metadata,
             error: error.clone(),
+            cache,
         });
     }
     if route.is_file() {
@@ -476,6 +492,7 @@ fn scan_dir(
             methods,
             metadata: None,
             error: None,
+            cache: CacheConsts::default(),
         });
     }
 
@@ -626,6 +643,46 @@ fn find_fn(
         }));
     }
     Ok(None)
+}
+
+/// Whether `path` exports the cache constant `name` (`REVALIDATE` or `DYNAMIC`). It must
+/// be a `pub const`; anything else named so is `RUSTY-E090`. A file that does not parse
+/// reports `false` (rustc reports the syntax error).
+fn find_const(path: &Path, rel: &str, name: &str) -> Result<bool, BuildError> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| err("RUSTY-E099", rel, 0, format!("cannot read: {e}")))?;
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(false);
+    };
+    let example = match name {
+        "REVALIDATE" => "`pub const REVALIDATE: Option<u64> = Some(60);`",
+        _ => "`pub const DYNAMIC: rusty::cache::Dynamic = rusty::cache::Dynamic::ForceStatic;`",
+    };
+    for item in file.items {
+        let (ident, public, kind) = match &item {
+            syn::Item::Const(c) => (
+                &c.ident,
+                matches!(c.vis, syn::Visibility::Public(_)),
+                "a private const",
+            ),
+            syn::Item::Static(st) => (&st.ident, false, "a static"),
+            syn::Item::Fn(f) => (&f.sig.ident, false, "a fn"),
+            _ => continue,
+        };
+        if ident != name {
+            continue;
+        }
+        if !public {
+            return Err(err(
+                "RUSTY-E090",
+                rel,
+                ident.span().start().line,
+                format!("`{name}` must be a `pub const` (found {kind}): write {example}"),
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// The route table served at `/_rusty/routes.json` and printed by `rusty routes --json`.
@@ -875,6 +932,22 @@ pub fn codegen(scan: &Scan) -> String {
                 if let Some(err) = &route.error {
                     let k = error_index(err);
                     let _ = write!(page, ".with_error(error_page{k}, error_section{k})");
+                }
+                if route.cache.revalidate || route.cache.dynamic {
+                    let revalidate = if route.cache.revalidate {
+                        format!("{module}::REVALIDATE")
+                    } else {
+                        "::std::option::Option::None".to_string()
+                    };
+                    let dynamic = if route.cache.dynamic {
+                        format!("{module}::DYNAMIC")
+                    } else {
+                        "::rusty::cache::Dynamic::Auto".to_string()
+                    };
+                    let _ = write!(
+                        page,
+                        ".with_cache(::rusty::cache::Policy::new({revalidate}, {dynamic}))"
+                    );
                 }
                 let _ = writeln!(handlers, "            ::rusty::Handler::Page({page}),");
             }

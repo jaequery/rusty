@@ -8,11 +8,15 @@ use std::pin::Pin;
 use futures_util::FutureExt;
 use serde::Serialize;
 
+use crate::cache;
 use crate::error::{Error, Result};
 use crate::http::{percent_decode, Method, Request, Response};
 use crate::island::IslandAssets;
 use crate::metadata::{inject_head, Metadata};
-use crate::stream::{self, BodyStream, Mode, Registry, Scoped, SectionErrors, StreamResponse};
+use crate::stream::{
+    self, BodyStream, Mode, Registry, RenderNotes, Scoped, SectionErrors, SharedRegistry,
+    StreamResponse,
+};
 use crate::view::View;
 
 /// A boxed future. `Send` on native targets, not on `wasm32`.
@@ -32,7 +36,8 @@ pub type ErrorPageFn = for<'a> fn(&'a Request, &'a Error) -> BoxFuture<'a, Resul
 /// A page's merged `metadata()` chain (generated from `layout.rs` and `page.rs`).
 pub type MetadataFn = for<'a> fn(&'a Request) -> BoxFuture<'a, Result<Metadata>>;
 
-/// A page route: its renderer plus the optional metadata chain and nearest `error.rs`.
+/// A page route: its renderer plus the optional metadata chain, nearest `error.rs`
+/// and cache settings.
 #[derive(Clone, Copy)]
 pub struct Page {
     /// Renders the page with its layouts applied.
@@ -43,6 +48,8 @@ pub struct Page {
     pub error: Option<ErrorPageFn>,
     /// The nearest `error.rs` without layouts, for failed `<Suspense>` sections.
     pub section_error: Option<ErrorPageFn>,
+    /// `REVALIDATE` / `DYNAMIC` from `page.rs` (see [`crate::cache`]).
+    pub cache: Option<cache::Policy>,
 }
 
 impl Page {
@@ -53,12 +60,19 @@ impl Page {
             metadata: None,
             error: None,
             section_error: None,
+            cache: None,
         }
     }
 
     /// Sets the metadata chain.
     pub const fn with_metadata(mut self, metadata: MetadataFn) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+
+    /// Sets the cache settings (`REVALIDATE` / `DYNAMIC` from `page.rs`).
+    pub const fn with_cache(mut self, policy: cache::Policy) -> Self {
+        self.cache = Some(policy);
         self
     }
 
@@ -383,7 +397,17 @@ impl App {
                     Handler::Page(page) => match req.method() {
                         Method::Get | Method::Head => {
                             is_page = true;
-                            self.render_page(*page, info, req, allow_stream).await
+                            let lifetime = page
+                                .cache
+                                .and_then(cache::Policy::lifetime)
+                                .filter(|_| cache::enabled());
+                            match lifetime {
+                                Some(revalidate) => {
+                                    self.cached_page(*page, info, req, markdown, revalidate)
+                                        .await
+                                }
+                                None => self.render_page(*page, info, req, allow_stream).await,
+                            }
                         }
                         _ => StreamResponse::full(method_not_allowed("GET, HEAD")),
                     },
@@ -435,42 +459,10 @@ impl App {
         allow_stream: bool,
     ) -> StreamResponse {
         let reg = Registry::shared();
-        let render = async {
-            let metadata = async {
-                match page.metadata {
-                    Some(f) => f(&req).await.map(Some),
-                    None => Ok(None),
-                }
-            };
-            let (metadata, view) = futures_util::future::join(metadata, (page.render)(&req)).await;
-            Ok::<_, Error>((metadata?, view?))
+        let mut html = match render_shell(page, &req, &reg).await {
+            Ok(html) => html,
+            Err(err) => return self.page_failed(&req, info, page, err).await,
         };
-        let result = AssertUnwindSafe(Scoped::new(reg.clone(), render))
-            .catch_unwind()
-            .await;
-        let (metadata, view) = match result {
-            Ok(Ok(rendered)) => rendered,
-            Ok(Err(err)) if err.status() == 404 => {
-                return StreamResponse::full(self.render_not_found(&req).await)
-            }
-            Ok(Err(err)) => {
-                log_error(&req, info.file, &err);
-                return StreamResponse::full(self.render_error(&req, err, page.error).await);
-            }
-            Err(panic) => {
-                let err = Error::internal(panic_message(&panic));
-                log_error(&req, info.file, &err);
-                return StreamResponse::full(self.render_error(&req, err, page.error).await);
-            }
-        };
-
-        let mut html = view.into_string();
-        if let Some(metadata) = metadata {
-            let tags = metadata.render();
-            let has_title = metadata.title.is_some() || metadata.absolute_title.is_some();
-            inject_head(&mut html, &tags, has_title);
-        }
-        add_doctype(&mut html);
         let is_head = *req.method() == Method::Head;
         if !stream::has_pending(&reg) {
             self.inject_islands(&mut html);
@@ -482,22 +474,9 @@ impl App {
             });
         }
 
-        let errors = SectionErrors {
-            page: page.section_error.or(self.error_section),
-            file: info.file,
-        };
+        let errors = SectionErrors::new(page.section_error.or(self.error_section), info.file);
         if !allow_stream || stream::wants_buffered(&req) {
-            let mut body = String::new();
-            stream::drive(
-                html,
-                reg,
-                Mode::Buffered,
-                &req,
-                &errors,
-                self.islands,
-                |c| body.push_str(&c),
-            )
-            .await;
+            let body = drive_buffered(html, reg, &req, &errors, self.islands).await;
             let response = Response::html(body).header("x-rusty-render", "buffered");
             return StreamResponse::full(if is_head {
                 response.body(Vec::new())
@@ -524,6 +503,86 @@ impl App {
             stream::drive(html, reg, mode, &req, &errors, islands, |c| sink.push(c)).await;
         });
         StreamResponse::streaming(head, body)
+    }
+
+    /// A page with `REVALIDATE` / `DYNAMIC`: answered from the cache when it can be
+    /// (see [`crate::cache`]), with `x-rusty-cache: HIT|MISS|STALE|BYPASS`.
+    async fn cached_page(
+        &self,
+        page: Page,
+        info: &'static RouteInfo,
+        req: Request,
+        markdown: bool,
+        revalidate: Option<u64>,
+    ) -> StreamResponse {
+        let section_error = page.section_error.or(self.error_section);
+        // A credentialed request may see a different page: never read or write the cache.
+        if req.header_untracked("authorization").is_some() {
+            let response = self.render_page(page, info, req, false).await;
+            return with_header(response, cache::HEADER, "BYPASS");
+        }
+        let renderer = CacheRenderer {
+            page,
+            file: info.file,
+            section_error,
+            islands: self.islands,
+        };
+        let key = cache::page_key(&req, markdown);
+        // HEAD is rendered (and stored) as GET; `respond` drops the body.
+        let render_req = req.as_get();
+        match cache::lookup(&key).await {
+            Some(cache::Hit::Fresh(entry)) => {
+                return StreamResponse::full(entry.into_response().header(cache::HEADER, "HIT"));
+            }
+            Some(cache::Hit::Stale(entry)) => {
+                if let Some(guard) = cache::Refresh::begin(&key) {
+                    let job = refresh(renderer, render_req, markdown, revalidate, guard);
+                    match &req.background {
+                        Some(background) => background.spawn(Box::pin(job)),
+                        None => job.await,
+                    }
+                }
+                return StreamResponse::full(entry.into_response().header(cache::HEADER, "STALE"));
+            }
+            None => {}
+        }
+        let started = cache::now_us().unwrap_or(0);
+        match render_cacheable(renderer, &render_req, markdown).await {
+            Ok(rendered) => {
+                let status = if rendered.storable {
+                    let entry = cache::Entry::page(
+                        key,
+                        &rendered.response,
+                        started,
+                        revalidate,
+                        &rendered.notes,
+                        req.path(),
+                    );
+                    cache::store(entry).await;
+                    "MISS"
+                } else {
+                    "BYPASS"
+                };
+                StreamResponse::full(rendered.response.header(cache::HEADER, status))
+            }
+            Err(err) => self.page_failed(&req, info, page, err).await,
+        }
+    }
+
+    /// The response when a page's render failed: `not_found.rs` for a 404, else the
+    /// nearest `error.rs`.
+    async fn page_failed(
+        &self,
+        req: &Request,
+        info: &RouteInfo,
+        page: Page,
+        err: Error,
+    ) -> StreamResponse {
+        if err.status() == 404 {
+            return StreamResponse::full(self.render_not_found(req).await);
+        }
+        log_error(req, info.file, &err);
+        StreamResponse::full(self.render_error(req, err, page.error).await)
     }
 
     async fn call_api(
@@ -615,6 +674,153 @@ impl App {
     }
 }
 
+/// Renders a page's shell with `reg` as its `<Suspense>` registry: the page in its
+/// layouts, the merged metadata in `<head>`, and the doctype. A panic becomes a 500.
+async fn render_shell(page: Page, req: &Request, reg: &SharedRegistry) -> Result<String> {
+    let render = async {
+        let metadata = async {
+            match page.metadata {
+                Some(f) => f(req).await.map(Some),
+                None => Ok(None),
+            }
+        };
+        let (metadata, view) = futures_util::future::join(metadata, (page.render)(req)).await;
+        Ok::<_, Error>((metadata?, view?))
+    };
+    let (metadata, view) = match AssertUnwindSafe(Scoped::new(reg.clone(), render))
+        .catch_unwind()
+        .await
+    {
+        Ok(rendered) => rendered?,
+        Err(panic) => return Err(Error::internal(panic_message(&panic))),
+    };
+    let mut html = view.into_string();
+    if let Some(metadata) = metadata {
+        let tags = metadata.render();
+        let has_title = metadata.title.is_some() || metadata.absolute_title.is_some();
+        inject_head(&mut html, &tags, has_title);
+    }
+    add_doctype(&mut html);
+    Ok(html)
+}
+
+/// Resolves every `<Suspense>` section of `html` in place.
+async fn drive_buffered(
+    html: String,
+    reg: SharedRegistry,
+    req: &Request,
+    errors: &SectionErrors,
+    islands: Option<IslandAssets>,
+) -> String {
+    let mut body = String::new();
+    stream::drive(html, reg, Mode::Buffered, req, errors, islands, |c| {
+        body.push_str(&c)
+    })
+    .await;
+    body
+}
+
+/// What renders a page for the cache, outside the `App` (so a background refresh can).
+#[derive(Clone, Copy)]
+struct CacheRenderer {
+    page: Page,
+    file: &'static str,
+    section_error: Option<ErrorPageFn>,
+    islands: Option<IslandAssets>,
+}
+
+/// A page rendered for the cache.
+struct Rendered {
+    /// The full response (HTML, or Markdown when asked for).
+    response: Response,
+    /// Tags and windows of the data it read; whether it read headers.
+    notes: RenderNotes,
+    /// Whether it may be stored: not uncacheable, no failed section, `200`, no `Set-Cookie`.
+    storable: bool,
+}
+
+/// Renders a page fully buffered, for the cache. Needs no `App`, so a background
+/// refresh can run it after the response that triggered it was sent.
+async fn render_cacheable(r: CacheRenderer, req: &Request, markdown: bool) -> Result<Rendered> {
+    let reg = Registry::shared();
+    let mut html = render_shell(r.page, req, &reg).await?;
+    let errors = SectionErrors::new(r.section_error, r.file);
+    let response = if stream::has_pending(&reg) {
+        Response::html(drive_buffered(html, reg.clone(), req, &errors, r.islands).await)
+            .header("x-rusty-render", "buffered")
+    } else {
+        if let Some(assets) = &r.islands {
+            crate::island::inject_loader(&mut html, assets);
+        }
+        Response::html(html)
+    };
+    let response = negotiate(StreamResponse::full(response), markdown)
+        .await
+        .collect()
+        .await;
+    let notes = stream::notes(&reg);
+    let section_failed = errors.failed.load(std::sync::atomic::Ordering::Relaxed);
+    let storable = !notes.uncacheable
+        && !section_failed
+        && response.status_code() == 200
+        && response.header_value("set-cookie").is_none();
+    Ok(Rendered {
+        response,
+        notes,
+        storable,
+    })
+}
+
+/// Re-renders a stale page and replaces the stored copy. On failure the stale copy
+/// stays (and is refreshed again by a later request); a page that turned personal is
+/// dropped from the cache.
+async fn refresh(
+    renderer: CacheRenderer,
+    req: Request,
+    markdown: bool,
+    revalidate: Option<u64>,
+    guard: cache::Refresh,
+) {
+    let key = cache::page_key(&req, markdown);
+    let started = cache::now_us().unwrap_or(0);
+    let file = renderer.file;
+    let rendered = AssertUnwindSafe(render_cacheable(renderer, &req, markdown))
+        .catch_unwind()
+        .await;
+    let failure = match rendered {
+        Ok(Ok(r)) if r.storable => {
+            let entry =
+                cache::Entry::page(key, &r.response, started, revalidate, &r.notes, req.path());
+            cache::store(entry).await;
+            None
+        }
+        Ok(Ok(r)) if r.notes.uncacheable => {
+            cache::remove(&key).await;
+            None
+        }
+        Ok(Ok(_)) => Some("a <Suspense> section failed".to_string()),
+        Ok(Err(err)) => Some(err.message().to_string()),
+        Err(panic) => Some(panic_message(&panic)),
+    };
+    if let Some(why) = failure {
+        eprintln!(
+            "rusty: [RUSTY-E093] GET {} ({file}): background revalidation failed, still serving the stale copy: {why}",
+            req.path()
+        );
+    }
+    drop(guard);
+}
+
+/// Sets a header on a (buffered or streaming) response.
+fn with_header(response: StreamResponse, name: &str, value: &str) -> StreamResponse {
+    let (head, body) = response.into_parts();
+    let head = head.header(name, value);
+    match body {
+        Some(body) => StreamResponse::streaming(head, body),
+        None => StreamResponse::full(head),
+    }
+}
+
 /// Whether `/_rusty/routes.json` is served: under `rusty dev`, or with `RUSTY_EXPOSE_ROUTES=1`.
 fn routes_exposed() -> bool {
     crate::dev::is_dev() || std::env::var("RUSTY_EXPOSE_ROUTES").is_ok_and(|v| v == "1")
@@ -623,7 +829,7 @@ fn routes_exposed() -> bool {
 /// Whether the client asked for Markdown: `text/markdown` is acceptable (q > 0) and
 /// ranked at least as high as `text/html`.
 fn wants_markdown(req: &Request) -> bool {
-    let Some(accept) = req.header("accept") else {
+    let Some(accept) = req.header_untracked("accept") else {
         return false;
     };
     let quality = |wanted: &str| -> Option<f32> {

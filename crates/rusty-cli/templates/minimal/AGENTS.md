@@ -93,6 +93,10 @@ pub fn page(err: &Error) -> View                     // or page(req: &Request, e
 // page.rs and layout.rs may also export (sync or async, with or without `req`):
 pub fn metadata() -> Metadata
 pub async fn metadata(req: &Request) -> Result<Metadata>
+
+// page.rs may also export cache settings (see "Caching"):
+pub const REVALIDATE: Option<u64> = Some(60);       // seconds; None = not cached
+pub const DYNAMIC: rusty::cache::Dynamic = rusty::cache::Dynamic::Auto;
 ```
 
 Return `Err(Error::not_found())` from a page to render the 404 page. Use `Error::new(status, "message")`
@@ -379,6 +383,80 @@ pub async fn POST(req: Request) -> Result<(u16, Json<rusty::serde_json::Value>)>
   thread, so keep queries short and indexed. On D1, integers travel as JavaScript numbers, so they are
   exact up to 2^53. On both, a float with no fractional part (`3.0`) reads back as an integer.
 
+## Caching (ISR)
+
+Pages are rendered on every request unless `page.rs` opts in. Caching works like Next.js incremental static
+regeneration, natively and on Workers:
+
+```rust
+// app/blog/[slug]/page.rs
+pub const REVALIDATE: Option<u64> = Some(60);   // serve the stored copy for 60 s, then refresh it
+```
+
+| Setting | Effect |
+|---|---|
+| `REVALIDATE: Option<u64> = Some(n)` | stored for `n` seconds, then stale-while-revalidate |
+| `REVALIDATE = None` or `Some(0)` (the default) | not cached |
+| `DYNAMIC = Dynamic::ForceDynamic` | never cached, whatever `REVALIDATE` says |
+| `DYNAMIC = Dynamic::ForceStatic` | cached until revalidated on demand (or for `REVALIDATE` seconds if set) |
+
+Both must be `pub const` (`RUSTY-E090`). `Dynamic` is `rusty::cache::Dynamic`.
+
+Every cached page answers with `x-rusty-cache`:
+
+| Value | Meaning |
+|---|---|
+| `MISS` | no stored copy: rendered now and stored |
+| `HIT` | served from the cache, inside the window |
+| `STALE` | past the window: the old copy is served while the page re-renders in the background (once); the next request gets the new copy |
+| `BYPASS` | rendered and not stored (see below) |
+
+- The key is the path, the query string and the variant (HTML, or Markdown for `Accept: text/markdown`).
+- A cached page is rendered fully (`<Suspense>` sections resolved) and sent in one piece, not streamed.
+- Never cached (`BYPASS`): requests with an `Authorization` header; renders that read any request header
+  (`req.header("cookie")`, `req.headers()`, ...): the output may differ per visitor; renders that read data
+  cached with `Some(0)`; responses that are not `200` or set a cookie; pages where a `<Suspense>` section failed. Only `GET` and
+  `HEAD` use the cache. Read personal headers unconditionally (or use `ForceDynamic`): a page that reads
+  a cookie only sometimes can be stored from a render that did not.
+- Error and 404 pages are never cached. If a background refresh fails, the stale copy stays and the
+  next request retries (`RUSTY-E093` in the log).
+
+**On demand**, from a route handler after a write. The next request renders afresh (`MISS`):
+
+```rust
+// app/api/posts/route.rs
+pub async fn POST(req: Request) -> Result<Response> {
+    // ... save the post ...
+    rusty::cache::revalidate_path("/blog/hello").await;   // that page: every query, HTML and Markdown
+                                                          // (the path as in the URL, percent-encoded)
+    rusty::cache::revalidate_tag("posts").await;          // every page and value tagged "posts"
+    Ok(Response::new(204))
+}
+```
+
+**Data cache.** `cached(key, revalidate, tags, future)` stores any serde value (errors are not stored).
+Pages are tagged with the tags of the data they read, and a page's window shrinks to its data's:
+
+```rust
+let posts: Vec<Post> = rusty::cache::cached("posts:all", Some(300), &["posts"], async {
+    db()?.query("SELECT id, title FROM posts", params![]).await
+}).await?;
+```
+
+With the `fetch` feature (`features = ["fetch"]`), `rusty::cache::fetch(url, revalidate, tags)` is a cached
+`GET` (`.text()`, `.json::<T>()`); a failure or a non-2xx status is `RUSTY-E092` and is not cached.
+
+**Where it is stored.** Natively: memory, least recently used out first (`RUSTY_CACHE_MAX_ENTRIES`, default
+1000; `RUSTY_CACHE_MAX_BYTES`, default 64 MiB); set `RUSTY_CACHE_DISK=.rusty/cache` to also keep it on disk
+(a sub-folder per build, so a new build never serves old pages). The disk store is not size-bounded and is
+read and written synchronously: use it for a bounded set of pages, and delete old `build-*` folders. Restarting the app (as `rusty dev` does on
+every change) empties the memory. On Workers: the isolate's memory plus the Cache API; revalidation times go
+to the Cache API, or to KV when you bind a namespace as `RUSTY_CACHE` in `wrangler.jsonc` (shared by every
+location; KV is eventually consistent and takes one write per key per second). Stored pages belong to one
+build (`rusty build --target workers` hashes the sources), so a deploy starts with an empty page cache.
+Other isolates see a revalidation within about 2 seconds (plus KV propagation). Where the Cache API is unavailable (`*.workers.dev`), each isolate caches in memory only.
+`RUSTY_CACHE=off` turns all caching off.
+
 ## Cloudflare Workers
 
 The same app runs on Cloudflare Workers, which is what Fredrin hosting runs. `rusty build --target
@@ -517,6 +595,8 @@ The most common:
 | `RUSTY-E087` | the database is unavailable (file cannot be opened, or no `DB` binding) |
 | `RUSTY-E088` | a row does not match the type it was read into |
 | `RUSTY-E089` | a migration failed; nothing from it was applied |
+| `RUSTY-E090` | `REVALIDATE` or `DYNAMIC` in `page.rs` is not a `pub const` |
+| `RUSTY-E093` | a cached page failed to re-render in the background; the stale copy is still served |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -542,6 +622,9 @@ the global CSS, an example API route and an example island (`/counter`).
 | `PORT`, `HOST` | the app binary | listen address (default `127.0.0.1:3000`; use `HOST=0.0.0.0` in containers) |
 | `RUSTY_ROOT` | the app binary | project root holding `public/` and `.rusty/` (default: the current directory) |
 | `RUSTY_EXPOSE_ROUTES` | the app binary | `1` serves `/_rusty/routes.json` outside `rusty dev` |
+| `RUSTY_CACHE` | the app binary | `off` turns the page and data cache off |
+| `RUSTY_CACHE_MAX_ENTRIES`, `RUSTY_CACHE_MAX_BYTES` | the app binary | in-memory cache bounds (default 1000 entries, 64 MiB) |
+| `RUSTY_CACHE_DISK` | the app binary | also store cached pages and data in this directory |
 | `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind binary is cached (default: the user cache directory) |
 | `RUSTY_TAILWIND_BIN` | `rusty` | use this Tailwind binary instead of downloading one |
 | `RUSTY_WASM_BINDGEN_BIN` | `rusty` | use this wasm-bindgen binary (same version as the `rusty` crate's) instead of downloading one |
@@ -784,6 +867,22 @@ A row does not match the requested type. Fix: make the struct's fields match the
 #### RUSTY-E089
 
 A migration failed. Fix: fix the SQL in the named file and run it again; nothing from it was applied, and it must not contain BEGIN/COMMIT.
+
+#### RUSTY-E090
+
+`REVALIDATE` or `DYNAMIC` is not a `pub const`. Fix: write `pub const REVALIDATE: Option<u64> = Some(60);` or `pub const DYNAMIC: rusty::cache::Dynamic = rusty::cache::Dynamic::ForceStatic;` in page.rs.
+
+#### RUSTY-E091
+
+The page cache could not store or read an entry. Fix: the response was still served; check that RUSTY_CACHE_DISK is a writable directory, or the Cache API / `RUSTY_CACHE` KV binding on Workers.
+
+#### RUSTY-E092
+
+A cached fetch failed. Fix: read the URL and status in the message; errors are never cached, so the next call tries again.
+
+#### RUSTY-E093
+
+A background revalidation failed. Fix: the stale copy is still served and the next request retries; fix the error in the page named in the log line.
 
 #### RUSTY-E099
 

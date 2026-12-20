@@ -12,6 +12,7 @@ The first version of Rusty, built in the open.
 - **Metadata.** `metadata()` in pages and layouts, merged through the layout chain: titles and templates, descriptions, canonical URLs, Open Graph and Twitter cards, icons.
 - **Streaming SSR.** `<Suspense>` sends the shell first and each section when it is ready, in order without JavaScript and out of order with it. Bots and Markdown requests get the whole page.
 - **Cloudflare Workers.** `rusty build --target workers` compiles the same app to WebAssembly with workers-rs; `rusty preview --target workers` runs it under `wrangler dev` with a local D1 database.
+- **Caching (ISR).** `pub const REVALIDATE` in `page.rs` serves a stored copy and refreshes it in the background (`x-rusty-cache: HIT|MISS|STALE|BYPASS`), natively and on Workers; `revalidate_path`/`revalidate_tag` and a data cache. See [Caching](/docs/caching).
 - **`rusty::db`.** One async SQL API over SQLite natively and D1 on Workers, with `rusty db migrate` and plain SQL migrations recorded in `d1_migrations`.
 
 ### Tooling
@@ -27,6 +28,5 @@ The first version of Rusty, built in the open.
 
 ### In progress for v1
 
-- Caching and revalidation (ISR-style), native and on Workers. See [Caching](/docs/caching).
 - Islands: interactive components compiled to WebAssembly. See [Islands](/docs/islands).
 - The `blog` and `api-sqlite` starter templates, polished starter components and a Docker image. See [Templates](/templates).

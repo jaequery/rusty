@@ -8,7 +8,7 @@ Every doc is also served as Markdown: request its URL with `Accept: text/markdow
 - [Data loading](/docs/data-loading): async pages and layouts, reading the request, errors with ?, API handlers
 - [Metadata](/docs/metadata): titles, descriptions, canonical URLs, Open Graph and Twitter tags through the layout chain
 - [Streaming](/docs/streaming): streaming SSR with <Suspense>, correct without JavaScript
-- [Caching](/docs/caching): caching and revalidation (ISR-style), native and on Workers (in progress)
+- [Caching](/docs/caching): ISR-style page cache (REVALIDATE, x-rusty-cache), revalidate_path/revalidate_tag, data cache, native and on Workers
 - [Islands](/docs/islands): interactive components compiled to WebAssembly (in progress)
 - [Styling with Tailwind](/docs/styling): Tailwind v4 through the pinned standalone CLI, tokens, fonts, rusty capture
 - [Database](/docs/database): rusty::db over SQLite natively and Cloudflare D1 on Workers, with SQL migrations

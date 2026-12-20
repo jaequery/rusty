@@ -513,3 +513,165 @@ async fn nested_error_rs_handles_failed_pages_below_it() {
         "{html}"
     );
 }
+
+// Caching (ISR). Each test uses its own page: the cache is shared by the whole process.
+
+fn cache_status(res: &Response) -> Option<&str> {
+    res.header_value(rusty::cache::HEADER)
+}
+
+#[tokio::test]
+async fn cache_miss_then_hit_serves_the_stored_copy() {
+    let first = get("/cache/static?page=1").await;
+    assert_eq!(first.status_code(), 200);
+    assert_eq!(cache_status(&first), Some("MISS"));
+    let second = get("/cache/static?page=1").await;
+    assert_eq!(cache_status(&second), Some("HIT"));
+    assert_eq!(second.body_text(), first.body_text());
+    assert_eq!(
+        second.header_value("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(second.header_value("vary"), Some("Accept"));
+
+    // The query string is part of the key.
+    let other = get("/cache/static?page=2").await;
+    assert_eq!(cache_status(&other), Some("MISS"));
+    assert!(other.body_text().contains("page 2"));
+
+    // HEAD reads the same entry and sends no body.
+    let head = send(Request::new(Method::Head, "/cache/static?page=1")).await;
+    assert_eq!(cache_status(&head), Some("HIT"));
+    assert!(head.body_bytes().is_empty());
+
+    // Markdown is its own variant.
+    let md =
+        send(Request::get("/cache/static?page=1").with_header("accept", "text/markdown")).await;
+    assert_eq!(cache_status(&md), Some("MISS"));
+    assert_eq!(
+        md.header_value("content-type"),
+        Some("text/markdown; charset=utf-8")
+    );
+    let md2 =
+        send(Request::get("/cache/static?page=1").with_header("accept", "text/markdown")).await;
+    assert_eq!(cache_status(&md2), Some("HIT"));
+    assert_eq!(md2.body_text(), md.body_text());
+    assert!(!md2.body_text().contains('<'));
+
+    // revalidate_path drops every variant of the path; the next request renders again.
+    let res = send(Request::new(Method::Post, "/api/cache?path=/cache/static/")).await;
+    assert_eq!(res.status_code(), 200);
+    let after = get("/cache/static?page=1").await;
+    assert_eq!(cache_status(&after), Some("MISS"));
+    assert_ne!(after.body_text(), first.body_text());
+    let md3 =
+        send(Request::get("/cache/static?page=1").with_header("accept", "text/markdown")).await;
+    assert_eq!(cache_status(&md3), Some("MISS"));
+    assert_eq!(
+        cache_status(&get("/cache/static?page=1").await),
+        Some("HIT")
+    );
+}
+
+#[tokio::test]
+async fn cache_serves_stale_then_the_refreshed_copy() {
+    let first = get("/cache/swr").await;
+    assert_eq!(cache_status(&first), Some("MISS"));
+    let hit = get("/cache/swr").await;
+    assert_eq!(cache_status(&hit), Some("HIT"));
+    assert_eq!(hit.body_text(), first.body_text());
+
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    // Past the window: the old copy, while the page re-renders (inline here: no server).
+    let stale = get("/cache/swr").await;
+    assert_eq!(cache_status(&stale), Some("STALE"));
+    assert_eq!(stale.body_text(), first.body_text());
+    // Then the new copy.
+    let fresh = get("/cache/swr").await;
+    assert_eq!(cache_status(&fresh), Some("HIT"));
+    assert_ne!(fresh.body_text(), first.body_text());
+}
+
+#[tokio::test]
+async fn cache_revalidate_tag_drops_tagged_pages_and_data() {
+    let first = get("/cache/tagged").await;
+    assert_eq!(cache_status(&first), Some("MISS"));
+    assert!(
+        first.body_text().contains("<li>post load "),
+        "{}",
+        first.body_text()
+    );
+    let hit = get("/cache/tagged").await;
+    assert_eq!(cache_status(&hit), Some("HIT"));
+    assert_eq!(hit.body_text(), first.body_text());
+
+    // Another tag leaves it alone.
+    send(Request::new(Method::Post, "/api/cache?tag=comments")).await;
+    assert_eq!(cache_status(&get("/cache/tagged").await), Some("HIT"));
+
+    // The page read data tagged "posts": dropping the tag drops both.
+    send(Request::new(Method::Post, "/api/cache?tag=posts")).await;
+    let after = get("/cache/tagged").await;
+    assert_eq!(cache_status(&after), Some("MISS"));
+    assert_ne!(
+        after.body_text(),
+        first.body_text(),
+        "the data was loaded again"
+    );
+    assert_eq!(cache_status(&get("/cache/tagged").await), Some("HIT"));
+}
+
+#[tokio::test]
+async fn cache_never_stores_personalized_responses() {
+    // The page reads a cookie: every request renders, nothing is stored.
+    let alice = send(Request::get("/cache/personal").with_header("cookie", "user=alice")).await;
+    assert_eq!(cache_status(&alice), Some("BYPASS"));
+    assert!(alice.body_text().contains("for user=alice"));
+    let bob = send(Request::get("/cache/personal").with_header("cookie", "user=bob")).await;
+    assert_eq!(cache_status(&bob), Some("BYPASS"));
+    assert!(bob.body_text().contains("for user=bob"));
+    let again = send(Request::get("/cache/personal").with_header("cookie", "user=alice")).await;
+    assert_eq!(cache_status(&again), Some("BYPASS"));
+    assert_ne!(again.body_text(), alice.body_text(), "rendered again");
+
+    // A request with credentials neither reads nor writes the cache.
+    let warm = get("/cache/sections").await;
+    assert!(matches!(cache_status(&warm), Some("MISS" | "HIT")));
+    let authed =
+        send(Request::get("/cache/sections").with_header("authorization", "Bearer x")).await;
+    assert_eq!(cache_status(&authed), Some("BYPASS"));
+
+    // Other methods never touch the cache (a page answers 405).
+    let post = send(Request::new(Method::Post, "/cache/static")).await;
+    assert_eq!(post.status_code(), 405);
+    assert_eq!(cache_status(&post), None);
+}
+
+#[tokio::test]
+async fn cache_skips_force_dynamic_and_failed_sections() {
+    let a = get("/cache/dynamic").await;
+    let b = get("/cache/dynamic").await;
+    assert_eq!(cache_status(&a), None);
+    assert_ne!(a.body_text(), b.body_text());
+
+    // Sections are resolved before storing; a stored page is never streamed.
+    let res = app()
+        .handle_stream(Request::get("/cache/sections?x=1"))
+        .await;
+    assert!(!res.is_streaming());
+    let res = res.collect().await;
+    assert!(
+        res.body_text().contains("<p class=\"slow\">Slow done</p>"),
+        "{}",
+        res.body_text()
+    );
+    assert_eq!(cache_status(&get("/cache/sections?x=1").await), Some("HIT"));
+
+    // A failed section is rendered with error.rs but not stored.
+    let failed = get("/cache/sections?fail=1").await;
+    assert_eq!(cache_status(&failed), Some("BYPASS"));
+    assert_eq!(
+        cache_status(&get("/cache/sections?fail=1").await),
+        Some("BYPASS")
+    );
+}

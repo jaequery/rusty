@@ -56,6 +56,20 @@ struct Section {
 pub(crate) struct Registry {
     next: usize,
     pending: Vec<Section>,
+    /// What the render touched, for the page cache (`crate::cache`).
+    pub(crate) cache: RenderNotes,
+}
+
+/// What a render did that matters to the page cache.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RenderNotes {
+    /// Tags of the cached data it read (`rusty::cache::cached`).
+    pub(crate) tags: Vec<String>,
+    /// The shortest revalidate window of that data, in seconds.
+    pub(crate) revalidate: Option<u64>,
+    /// It read request headers (its output may differ per visitor), or data cached
+    /// with `Some(0)`: it must not be stored.
+    pub(crate) uncacheable: bool,
 }
 
 pub(crate) type SharedRegistry = Arc<Mutex<Registry>>;
@@ -74,6 +88,19 @@ fn lock(reg: &SharedRegistry) -> std::sync::MutexGuard<'_, Registry> {
 
 pub(crate) fn has_pending(reg: &SharedRegistry) -> bool {
     !lock(reg).pending.is_empty()
+}
+
+/// The cache notes collected while rendering with `reg`.
+pub(crate) fn notes(reg: &SharedRegistry) -> RenderNotes {
+    lock(reg).cache.clone()
+}
+
+/// Updates the notes of the page being rendered on this thread, if any.
+pub(crate) fn note(f: impl FnOnce(&mut RenderNotes)) {
+    let reg = CURRENT.with(|c| c.borrow().clone());
+    if let Some(reg) = reg {
+        f(&mut lock(&reg).cache);
+    }
 }
 
 thread_local! {
@@ -234,6 +261,18 @@ pub(crate) struct SectionErrors {
     pub(crate) page: Option<ErrorPageFn>,
     /// The page file, for logs.
     pub(crate) file: &'static str,
+    /// Set when a section failed (the page cache does not store such a page).
+    pub(crate) failed: std::sync::atomic::AtomicBool,
+}
+
+impl SectionErrors {
+    pub(crate) fn new(page: Option<ErrorPageFn>, file: &'static str) -> Self {
+        SectionErrors {
+            page,
+            file,
+            failed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
 }
 
 type Outcome = (usize, std::thread::Result<Result<View>>);
@@ -296,6 +335,9 @@ async fn section_html(
         Ok(Err(err)) => err,
         Err(panic) => Error::internal(crate::app::panic_message(&panic)),
     };
+    errors
+        .failed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     eprintln!(
         "rusty: [RUSTY-E050] {} {} ({}): <Suspense> section {id} failed ({}): {}",
         req.method(),
@@ -446,12 +488,15 @@ pub fn wants_buffered(req: &Request) -> bool {
         return true;
     }
     if req
-        .header("accept")
+        .header_untracked("accept")
         .is_some_and(|a| a.to_ascii_lowercase().contains("text/markdown"))
     {
         return true;
     }
-    let ua = req.header("user-agent").unwrap_or("").to_ascii_lowercase();
+    let ua = req
+        .header_untracked("user-agent")
+        .unwrap_or("")
+        .to_ascii_lowercase();
     const BOTS: &[&str] = &[
         "bot",
         "crawl",
@@ -467,7 +512,7 @@ pub fn wants_buffered(req: &Request) -> bool {
 
 /// Whether the client announced JavaScript with the `rusty-js=1` cookie.
 pub(crate) fn has_js(req: &Request) -> bool {
-    req.headers()
+    req.headers_untracked()
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("cookie"))
         .flat_map(|(_, v)| v.split(';'))

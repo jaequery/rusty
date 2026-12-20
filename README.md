@@ -10,6 +10,9 @@ A Next.js-style web framework written in Rust and built for AI coding agents.
 - **Tailwind v4** through the official standalone CLI, pinned, checksum-verified and managed for you.
 - **Agent-first:** every project ships an `AGENTS.md` with the conventions and stable error codes, and
   serves `/llms.txt`, `/_rusty/routes.json` (in dev) and any page as Markdown (`Accept: text/markdown`).
+- **Caching like ISR:** `pub const REVALIDATE: Option<u64> = Some(60);` in `page.rs` serves a stored
+  copy and refreshes it in the background (`x-rusty-cache: HIT|MISS|STALE|BYPASS`);
+  `rusty::cache::revalidate_path`/`revalidate_tag` purge on demand; `rusty::cache::cached` caches data.
 - **Runs natively or on Cloudflare Workers:** `rusty build --target workers` compiles the same app to
   WebAssembly (workers-rs). `rusty::db` is one async SQL API over SQLite natively and D1 on Workers.
 

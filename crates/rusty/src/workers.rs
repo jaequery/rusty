@@ -10,6 +10,9 @@
 //! `__rusty_workers_app` hook on wasm32, so an app needs no Workers-specific code.
 //! Static files (`public/`, `/_rusty/globals.css`, `/AGENTS.md`) are served by
 //! Workers Static Assets before a request reaches this handler.
+//!
+//! Cached pages (`REVALIDATE` in `page.rs`) live in the isolate's memory and the Cache
+//! API; a stale page is re-rendered inside `ctx.waitUntil` (see [`crate::cache`]).
 
 use std::cell::{OnceCell, RefCell};
 
@@ -56,11 +59,16 @@ pub fn env() -> Option<worker::Env> {
 async fn fetch(
     req: worker::Request,
     env: worker::Env,
-    _ctx: worker::Context,
+    ctx: worker::Context,
 ) -> worker::Result<worker::Response> {
     // An isolate's bindings never change between requests; keep the latest.
     ENV.with(|e| *e.borrow_mut() = Some(env));
-    let request = from_worker(req).await?;
+    let mut request = from_worker(req).await?;
+    // Stale cached pages are re-rendered after the response, kept alive by waitUntil.
+    let ctx = std::rc::Rc::new(ctx);
+    request.background = Some(crate::cache::Background::new(move |job| {
+        ctx.wait_until(job)
+    }));
     into_worker(app().handle_stream(request).await)
 }
 

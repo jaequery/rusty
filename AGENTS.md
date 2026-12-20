@@ -19,6 +19,8 @@ crates/
     src/reactive.rs signals, memos, effects (thread-local arena, owners)
     src/island.rs   island rendering, hydration markers, loader script; browser runtime (`hydrate`)
     src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
+    src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
+                    memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
   rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
@@ -64,6 +66,25 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    - A failed section renders the nearest bare `error.rs` (`RUSTY-E050`).
    - `BodyStream` is a plain `futures` `Stream<Item = Vec<u8>>`, so the Workers adapter can feed it into
      a `ReadableStream`.
+
+   Page cache (`crates/rusty/src/cache/`): a `page.rs` with `pub const REVALIDATE: Option<u64>` and/or
+   `pub const DYNAMIC: rusty::cache::Dynamic` (found by `rusty-build`, `RUSTY-E090` if not `pub const`)
+   gets `Page::with_cache(Policy)`. `App::respond` then calls `cached_page`:
+   - Key: `page:{html|md}:{path}?{query}`. Fresh → `x-rusty-cache: HIT`; past the window → `STALE` plus
+     one background `refresh` (`cache::Refresh` de-duplicates) run by the `Background` hook the adapter
+     puts on the `Request` (`tokio::spawn` natively, `ctx.wait_until` on Workers, inline under
+     `App::handle`); absent → buffered `render_cacheable`, stored, `MISS`.
+   - `BYPASS` (not stored): an `Authorization` header (cache not even read), a render that read a request
+     header (`Request::header`/`headers` set `RenderNotes::uncacheable` in the render's `Registry`; framework
+     code uses `header_untracked`) or `cached(.., Some(0), ..)` data, a failed `<Suspense>` section, non-200
+     or `Set-Cookie`.
+   - Invalidation is by tag timestamps (µs): an entry is dropped when one of its tags was revalidated at or
+     after the render started. Every page entry carries `path:<path>` (what `revalidate_path` bumps) plus
+     the tags of `cache::cached` data it read (also noted in the `Registry`).
+   - Stores: in-memory LRU (`RUSTY_CACHE_MAX_ENTRIES`/`_BYTES`) in front of a backend: disk under
+     `RUSTY_CACHE_DISK` natively, the Cache API (+ `RUSTY_CACHE` KV for tag times when bound) on Workers.
+     `RUSTY_CACHE=off` disables it. Backend tag times are re-read at most every 2 s. On Workers, entry keys
+     include `RUSTY_BUILD_ID` (a source hash `rusty build --target workers` passes to the compiler).
 4. `rusty::run(app())` (feature `native`) serves it with hyper, plus `public/`, `/AGENTS.md` and
    `/_rusty/globals.css`. Streamed pages go out with chunked transfer encoding.
 5. `rusty dev` builds with `cargo build --message-format=json`, runs the app on a private port and
@@ -130,8 +151,9 @@ utilities, and fill it with the person's own content.
   minor as `worker-build`.
 - Public surfaces other tickets build on: `Manifest`/`RouteInfo` (serializable route table),
   `App::handle`/`App::handle_stream`/`StreamResponse`/`BodyStream`, `Metadata`, `Request`/`Response`, `IntoView`/`IntoResponse`, the `RUSTY-*` error codes, the
-  generated `app()`/`MANIFEST`/`__rusty_workers_app`, and the `rusty::db` API, and the island
-  assets (`IslandAssets`, `.rusty/islands/` + `/_rusty/islands/`). Change them deliberately and update both AGENTS.md files.
+  generated `app()`/`MANIFEST`/`__rusty_workers_app`, the `rusty::db` API, the island
+  assets (`IslandAssets`, `.rusty/islands/` + `/_rusty/islands/`), and `rusty::cache` (`REVALIDATE`/`DYNAMIC`,
+  `x-rusty-cache` values, `revalidate_path`/`revalidate_tag`/`cached`/`fetch`). Change them deliberately and update both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
   and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).
   Never renumber an existing code; add new ones. Every code must be in `crates/rusty-build/src/errors.rs`
@@ -163,7 +185,8 @@ utilities, and fill it with the person's own content.
 - `crates/rusty/src/{metadata,stream}.rs`: metadata merging and `<head>` injection; markers, bot detection.
 - `fixtures/app/tests/app.rs`: generated routing end to end: static, dynamic, catch-all, groups, nested
   layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,
-  out-of-order, buffered, section errors; `app/stream/`). It also covers `/llms.txt` (with `app/llms.txt`),
+  out-of-order, buffered, section errors; `app/stream/`), and the page cache (`app/cache/`, `app/api/cache/`:
+  miss, hit, stale, path and tag revalidation, personal and credentialed requests, force-dynamic, sections). It also covers `/llms.txt` (with `app/llms.txt`),
   `/_rusty/routes.json` and `Accept: text/markdown`.
 - `crates/rusty/src/markdown.rs`: HTML → Markdown.
 - `crates/rusty-build/src/{lib,errors}.rs`: scanning, coded errors and the error index.

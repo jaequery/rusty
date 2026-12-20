@@ -69,6 +69,8 @@ pub struct Request {
     body: Vec<u8>,
     pub(crate) params: Vec<(String, String)>,
     pub(crate) manifest: Option<&'static Manifest>,
+    /// Runs page-cache refreshes after the response is sent (set by the server adapter).
+    pub(crate) background: Option<crate::cache::Background>,
 }
 
 impl Request {
@@ -90,6 +92,7 @@ impl Request {
             body: Vec::new(),
             params: Vec::new(),
             manifest: None,
+            background: None,
         }
     }
 
@@ -134,16 +137,39 @@ impl Request {
     }
 
     /// A header value, matched case-insensitively.
+    ///
+    /// Reading a header while a page renders makes that response personal: the page
+    /// cache does not store it (`x-rusty-cache: BYPASS`).
     pub fn header(&self, name: &str) -> Option<&str> {
+        crate::stream::note(|n| n.uncacheable = true);
+        self.header_untracked(name)
+    }
+
+    /// All headers. Reading them while a page renders makes that response personal
+    /// (never cached), like [`Request::header`].
+    pub fn headers(&self) -> &[(String, String)] {
+        crate::stream::note(|n| n.uncacheable = true);
+        &self.headers
+    }
+
+    /// A header read by the framework itself: never marks the render as personal.
+    pub(crate) fn header_untracked(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
 
-    /// All headers.
-    pub fn headers(&self) -> &[(String, String)] {
+    /// All headers, read by the framework itself (see [`Request::header_untracked`]).
+    pub(crate) fn headers_untracked(&self) -> &[(String, String)] {
         &self.headers
+    }
+
+    /// The same request as a `GET` (the page cache renders `HEAD` as `GET`).
+    pub(crate) fn as_get(&self) -> Request {
+        let mut req = self.clone();
+        req.method = Method::Get;
+        req
     }
 
     /// A dynamic route segment: `param("slug")` for `app/blog/[slug]/page.rs`.

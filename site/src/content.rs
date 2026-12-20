@@ -40,7 +40,7 @@ pub const DOCS: &[Doc] = &[
     doc!("data-loading", "Core", "Data loading", "Async pages and layouts, reading the request, errors with ?, and API handlers."),
     doc!("metadata", "Core", "Metadata", "Titles, descriptions, canonical URLs and Open Graph and Twitter tags merged through the layout chain."),
     doc!("streaming", "Core", "Streaming", "Streaming SSR with <Suspense>: the shell first, slow sections later, correct without JavaScript."),
-    doc!("caching", "Core", "Caching", "Caching and revalidation (ISR-style) on the native server and on Workers."),
+    doc!("caching", "Core", "Caching", "ISR-style page caching with REVALIDATE, on-demand revalidation and a data cache, native and on Workers."),
     doc!("islands", "Core", "Islands", "Interactive components compiled to WebAssembly and hydrated in the browser."),
     doc!("styling", "Build", "Styling with Tailwind", "Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoint and matching a site's look."),
     doc!("database", "Build", "Database", "rusty::db: one async API over SQLite natively and Cloudflare D1 on Workers, with plain SQL migrations."),

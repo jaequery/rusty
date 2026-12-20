@@ -106,6 +106,9 @@ fn worker_build(root: &Path, islands: &str) -> Result {
     println!("rusty: compiling to wasm32 with {program} (release)");
     let status = Command::new(&program)
         .args(["--release", "--out-dir", &out])
+        // Namespaces the page cache (Cache API keys): a new build never serves pages
+        // stored by an old one. Stable while the sources are unchanged.
+        .env("RUSTY_BUILD_ID", build_id(root))
         .current_dir(root)
         .env("RUSTY_ISLANDS", islands)
         .status()
@@ -222,6 +225,46 @@ fn sanitize(name: &str) -> String {
     }
 }
 
+/// A hash of the app's sources (`app/`, `src/`, `public/`, `Cargo.toml`, `Cargo.lock`).
+pub fn build_id(root: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = vec![root.join("Cargo.toml"), root.join("Cargo.lock")];
+    for dir in ["app", "src", "public"] {
+        walk(&root.join(dir), &mut files);
+    }
+    files.sort();
+    let mut hash = Sha256::new();
+    for file in files {
+        if let Ok(bytes) = std::fs::read(&file) {
+            hash.update(
+                file.strip_prefix(root)
+                    .unwrap_or(&file)
+                    .to_string_lossy()
+                    .as_bytes(),
+            );
+            hash.update([0]);
+            hash.update(&bytes);
+        }
+    }
+    hash.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// A new `wrangler.jsonc`: the Worker, its static assets and the D1 database bound as `DB`.
 pub fn wrangler_config(name: &str) -> String {
     format!(
@@ -251,6 +294,9 @@ pub fn wrangler_config(name: &str) -> String {
       "migrations_dir": "migrations"
     }}
   ]
+  // Optional: page-cache revalidations (rusty::cache::revalidate_path/_tag) are kept in the
+  // Cache API, per location. To share them across every location, bind a KV namespace:
+  // "kv_namespaces": [{{ "binding": "RUSTY_CACHE", "id": "<namespace id>" }}]
 }}
 "#
     )

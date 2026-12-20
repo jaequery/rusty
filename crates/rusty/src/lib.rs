@@ -14,6 +14,8 @@
 //!   the merged tags are inserted into `<head>`.
 //! * `<Suspense fallback={..}>..</Suspense>` (or [`suspense`]) streams a slow section
 //!   after the shell; see [`App::handle_stream`].
+//! * `page.rs` may export `REVALIDATE` / `DYNAMIC` to cache its HTML, ISR-style;
+//!   [`cache`] also has on-demand revalidation and a data cache.
 //! * `#[island]` components are server-rendered and hydrate in the browser from WASM, with
 //!   [`signal`], [`memo`], [`effect`] and `on:event` handlers in `view!`.
 //!
@@ -25,6 +27,7 @@
 extern crate self as rusty;
 
 mod app;
+pub mod cache;
 mod dev;
 mod error;
 mod http;

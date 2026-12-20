@@ -177,7 +177,11 @@ impl State {
                 return to_hyper(Response::text("Payload Too Large").status(413));
             }
         };
-        let request = request.with_body(body.to_vec());
+        let mut request = request.with_body(body.to_vec());
+        // Stale cached pages are re-rendered after the response is sent.
+        request.background = Some(crate::cache::Background::new(|job| {
+            tokio::spawn(job);
+        }));
         stream_to_hyper(self.app.handle_stream(request).await)
     }
 

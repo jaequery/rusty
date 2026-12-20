@@ -92,6 +92,10 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E087", "the database is unavailable", "natively check RUSTY_DB and that .rusty/ is writable; on Workers bind D1 as `DB` under `d1_databases` in wrangler.jsonc"),
     e("RUSTY-E088", "a row does not match the requested type", "make the struct's fields match the selected columns (names and types), or read `rusty::serde_json::Value`"),
     e("RUSTY-E089", "a migration failed", "fix the SQL in the named file and run it again; nothing from it was applied, and it must not contain BEGIN/COMMIT"),
+    e("RUSTY-E090", "`REVALIDATE` or `DYNAMIC` is not a `pub const`", "write `pub const REVALIDATE: Option<u64> = Some(60);` or `pub const DYNAMIC: rusty::cache::Dynamic = rusty::cache::Dynamic::ForceStatic;` in page.rs"),
+    e("RUSTY-E091", "the page cache could not store or read an entry", "the response was still served; check that RUSTY_CACHE_DISK is a writable directory, or the Cache API / `RUSTY_CACHE` KV binding on Workers"),
+    e("RUSTY-E092", "a cached fetch failed", "read the URL and status in the message; errors are never cached, so the next call tries again"),
+    e("RUSTY-E093", "a background revalidation failed", "the stale copy is still served and the next request retries; fix the error in the page named in the log line"),
     e("RUSTY-E099", "an internal I/O error", "check file permissions in the project; report it if it persists"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),

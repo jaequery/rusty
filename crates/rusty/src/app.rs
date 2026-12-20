@@ -10,6 +10,8 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::http::{percent_decode, Method, Request, Response};
+use crate::metadata::{inject_head, Metadata};
+use crate::stream::{self, BodyStream, Mode, Registry, Scoped, SectionErrors, StreamResponse};
 use crate::view::View;
 
 /// A boxed future. `Send` on native targets, not on `wasm32`.
@@ -23,13 +25,54 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 pub type PageFn = for<'a> fn(&'a Request) -> BoxFuture<'a, Result<View>>;
 /// A method handler from `route.rs`.
 pub type ApiFn = fn(Request) -> BoxFuture<'static, Response>;
-/// The `error.rs` page with the root layout applied.
+/// An `error.rs` page: with its layouts applied for whole-page errors, bare for
+/// a failed `<Suspense>` section.
 pub type ErrorPageFn = for<'a> fn(&'a Request, &'a Error) -> BoxFuture<'a, Result<View>>;
+/// A page's merged `metadata()` chain (generated from `layout.rs` and `page.rs`).
+pub type MetadataFn = for<'a> fn(&'a Request) -> BoxFuture<'a, Result<Metadata>>;
+
+/// A page route: its renderer plus the optional metadata chain and nearest `error.rs`.
+#[derive(Clone, Copy)]
+pub struct Page {
+    /// Renders the page with its layouts applied.
+    pub render: PageFn,
+    /// Resolves the merged metadata of the layouts and the page.
+    pub metadata: Option<MetadataFn>,
+    /// The nearest `error.rs`, wrapped in the layouts at or above its folder.
+    pub error: Option<ErrorPageFn>,
+    /// The nearest `error.rs` without layouts, for failed `<Suspense>` sections.
+    pub section_error: Option<ErrorPageFn>,
+}
+
+impl Page {
+    /// A page with no metadata and the app-wide error page.
+    pub const fn new(render: PageFn) -> Self {
+        Page {
+            render,
+            metadata: None,
+            error: None,
+            section_error: None,
+        }
+    }
+
+    /// Sets the metadata chain.
+    pub const fn with_metadata(mut self, metadata: MetadataFn) -> Self {
+        self.metadata = Some(metadata);
+        self
+    }
+
+    /// Sets the nearest `error.rs`: `page` with layouts, `section` without.
+    pub const fn with_error(mut self, page: ErrorPageFn, section: ErrorPageFn) -> Self {
+        self.error = Some(page);
+        self.section_error = Some(section);
+        self
+    }
+}
 
 /// The handler for one entry of [`Manifest::routes`].
 pub enum Handler {
     /// A page (`GET`/`HEAD` only).
-    Page(PageFn),
+    Page(Page),
     /// An API route with one handler per method.
     Api(Vec<(Method, ApiFn)>),
 }
@@ -186,6 +229,7 @@ pub struct App {
     order: Vec<usize>,
     not_found: Option<PageFn>,
     error: Option<ErrorPageFn>,
+    error_section: Option<ErrorPageFn>,
 }
 
 impl App {
@@ -217,6 +261,7 @@ impl App {
             order,
             not_found: None,
             error: None,
+            error_section: None,
         }
     }
 
@@ -229,6 +274,13 @@ impl App {
     /// Uses `page` (from `app/error.rs`) when a page fails.
     pub fn with_error(mut self, page: ErrorPageFn) -> Self {
         self.error = Some(page);
+        self
+    }
+
+    /// Uses `section` (`app/error.rs` without layouts) when a `<Suspense>` section
+    /// fails and the page has no nearer `error.rs`.
+    pub fn with_section_error(mut self, section: ErrorPageFn) -> Self {
+        self.error_section = Some(section);
         self
     }
 
@@ -245,8 +297,21 @@ impl App {
         })
     }
 
-    /// Answers one request.
-    pub async fn handle(&self, mut req: Request) -> Response {
+    /// Answers one request with a fully buffered response: `<Suspense>` sections
+    /// are resolved and placed in order. Use [`App::handle_stream`] to stream.
+    pub async fn handle(&self, req: Request) -> Response {
+        self.respond(req, false).await.collect().await
+    }
+
+    /// Answers one request, streaming pages that contain `<Suspense>` sections:
+    /// the shell first, each section when its future resolves. `HEAD`, bots and
+    /// `Accept: text/markdown` requests still get a buffered body. The stream is
+    /// `'static` and runtime-agnostic; server adapters send it chunked.
+    pub async fn handle_stream(&self, req: Request) -> StreamResponse {
+        self.respond(req, true).await
+    }
+
+    async fn respond(&self, mut req: Request, allow_stream: bool) -> StreamResponse {
         req.manifest = Some(self.manifest);
         let is_head = *req.method() == Method::Head;
         let segments: Vec<String> = req
@@ -262,41 +327,119 @@ impl App {
             .iter()
             .find_map(|&i| match_pattern(&self.patterns[i], &segments).map(|params| (i, params)));
 
-        let mut response = match found {
+        let response = match found {
             None => self.render_not_found(&req).await,
             Some((i, params)) => {
                 req.params = params;
                 let info = &self.manifest.routes[i];
                 match &self.handlers[i] {
                     Handler::Page(page) => match req.method() {
-                        Method::Get | Method::Head => self.render_page(*page, info, &req).await,
+                        Method::Get | Method::Head => {
+                            return self.render_page(*page, info, req, allow_stream).await;
+                        }
                         _ => method_not_allowed("GET, HEAD"),
                     },
                     Handler::Api(methods) => self.call_api(methods, info, req).await,
                 }
             }
         };
-        if is_head {
-            response = response.body(Vec::new());
-        }
-        response
+        let response = if is_head {
+            response.body(Vec::new())
+        } else {
+            response
+        };
+        StreamResponse::full(response)
     }
 
-    async fn render_page(&self, page: PageFn, info: &RouteInfo, req: &Request) -> Response {
-        let result = AssertUnwindSafe(page(req)).catch_unwind().await;
-        match result {
-            Ok(Ok(view)) => html_response(200, view),
-            Ok(Err(err)) if err.status() == 404 => self.render_not_found(req).await,
+    async fn render_page(
+        &self,
+        page: Page,
+        info: &'static RouteInfo,
+        req: Request,
+        allow_stream: bool,
+    ) -> StreamResponse {
+        let reg = Registry::shared();
+        let render = async {
+            let metadata = async {
+                match page.metadata {
+                    Some(f) => f(&req).await.map(Some),
+                    None => Ok(None),
+                }
+            };
+            let (metadata, view) = futures_util::future::join(metadata, (page.render)(&req)).await;
+            Ok::<_, Error>((metadata?, view?))
+        };
+        let result = AssertUnwindSafe(Scoped::new(reg.clone(), render))
+            .catch_unwind()
+            .await;
+        let (metadata, view) = match result {
+            Ok(Ok(rendered)) => rendered,
+            Ok(Err(err)) if err.status() == 404 => {
+                return StreamResponse::full(self.render_not_found(&req).await)
+            }
             Ok(Err(err)) => {
-                log_error(req, info.file, &err);
-                self.render_error(req, err).await
+                log_error(&req, info.file, &err);
+                return StreamResponse::full(self.render_error(&req, err, page.error).await);
             }
             Err(panic) => {
                 let err = Error::internal(panic_message(&panic));
-                log_error(req, info.file, &err);
-                self.render_error(req, err).await
+                log_error(&req, info.file, &err);
+                return StreamResponse::full(self.render_error(&req, err, page.error).await);
             }
+        };
+
+        let mut html = view.into_string();
+        if let Some(metadata) = metadata {
+            let tags = metadata.render();
+            let has_title = metadata.title.is_some() || metadata.absolute_title.is_some();
+            inject_head(&mut html, &tags, has_title);
         }
+        add_doctype(&mut html);
+        let is_head = *req.method() == Method::Head;
+        if !stream::has_pending(&reg) {
+            let response = Response::html(html);
+            return StreamResponse::full(if is_head {
+                response.body(Vec::new())
+            } else {
+                response
+            });
+        }
+
+        let errors = SectionErrors {
+            page: page.section_error.or(self.error_section),
+            file: info.file,
+        };
+        if !allow_stream || stream::wants_buffered(&req) {
+            let mut body = String::new();
+            stream::drive(html, reg, Mode::Buffered, &req, &errors, |c| {
+                body.push_str(&c)
+            })
+            .await;
+            let response = Response::html(body).header("x-rusty-render", "buffered");
+            return StreamResponse::full(if is_head {
+                response.body(Vec::new())
+            } else {
+                response
+            });
+        }
+        let mode = if stream::has_js(&req) {
+            Mode::OutOfOrder
+        } else {
+            Mode::InOrder
+        };
+        let head = Response::html(String::new()).header(
+            "x-rusty-render",
+            if mode == Mode::OutOfOrder {
+                "streamed-out-of-order"
+            } else {
+                "streamed-in-order"
+            },
+        );
+        let body = BodyStream::new(move |sink| async move {
+            let req = req;
+            stream::drive(html, reg, mode, &req, &errors, |c| sink.push(c)).await;
+        });
+        StreamResponse::streaming(head, body)
     }
 
     async fn call_api(
@@ -359,13 +502,18 @@ impl App {
         )
     }
 
-    async fn render_error(&self, req: &Request, err: Error) -> Response {
+    async fn render_error(
+        &self,
+        req: &Request,
+        err: Error,
+        nearest: Option<ErrorPageFn>,
+    ) -> Response {
         let status = if err.status() >= 400 {
             err.status()
         } else {
             500
         };
-        if let Some(page) = self.error {
+        if let Some(page) = nearest.or(self.error) {
             match AssertUnwindSafe(page(req, &err)).catch_unwind().await {
                 Ok(Ok(view)) => return html_response(status, view),
                 Ok(Err(e)) => log_error(req, "app/error.rs", &e),
@@ -389,11 +537,15 @@ fn method_not_allowed(allow: &str) -> Response {
         .header("allow", allow)
 }
 
-fn html_response(status: u16, view: View) -> Response {
-    let mut html = view.into_string();
+fn add_doctype(html: &mut String) {
     if html.trim_start().starts_with("<html") {
         html.insert_str(0, "<!DOCTYPE html>");
     }
+}
+
+fn html_response(status: u16, view: View) -> Response {
+    let mut html = view.into_string();
+    add_doctype(&mut html);
     Response::html(html).status(status)
 }
 
@@ -407,7 +559,7 @@ fn log_error(req: &Request, file: &str, err: &Error) {
     );
 }
 
-fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+pub(crate) fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
     if let Some(s) = panic.downcast_ref::<&str>() {
         format!("panic: {s}")
     } else if let Some(s) = panic.downcast_ref::<String>() {

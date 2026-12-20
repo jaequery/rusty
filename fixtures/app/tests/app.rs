@@ -156,3 +156,224 @@ fn manifest_lists_routes_layouts_and_files() {
     assert_eq!(MANIFEST.public, ["public/robots.txt"]);
     assert!(MANIFEST.files.contains(&"app/not_found.rs"));
 }
+
+// ---------------------------------------------------------------- metadata
+
+#[tokio::test]
+async fn metadata_merges_through_the_layout_chain() {
+    let html = get("/blog/hello").await.body_text();
+    // The root layout's template wraps the page's title; the literal <title> is replaced.
+    assert!(html.contains("<title>hello · Fixture</title>"), "{html}");
+    assert_eq!(html.matches("<title>").count(), 1, "{html}");
+    // Root layout default, blog layout's Open Graph, the page's overrides.
+    assert!(
+        html.contains("<meta name=\"description\" content=\"A fixture app\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<link rel=\"canonical\" href=\"/blog/hello\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<meta property=\"og:title\" content=\"Post hello\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<meta property=\"og:site_name\" content=\"Fixture Blog\">"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<meta property=\"og:type\" content=\"article\">"),
+        "{html}"
+    );
+    assert!(!html.contains("content=\"website\""), "{html}");
+    // Tags go inside <head>.
+    let head_end = html.find("</head>").unwrap();
+    assert!(html.find("og:title").unwrap() < head_end, "{html}");
+}
+
+#[tokio::test]
+async fn metadata_layout_default_title_is_not_templated() {
+    let html = get("/").await.body_text();
+    assert!(
+        html.starts_with("<!DOCTYPE html><html lang=\"en\"><head><title>Fixture</title><meta name=\"description\""),
+        "{html}"
+    );
+    // Pages outside /blog do not get the blog layout's Open Graph tags.
+    assert!(!html.contains("og:site_name"), "{html}");
+}
+
+#[tokio::test]
+async fn metadata_is_escaped() {
+    let html = get("/blog/%3Cscript%3E%22x").await.body_text();
+    assert!(
+        html.contains("<title>&lt;script&gt;&quot;x · Fixture</title>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<link rel=\"canonical\" href=\"/blog/&lt;script&gt;&quot;x\">"),
+        "{html}"
+    );
+    assert!(!html.contains("<script>"), "{html}");
+}
+
+// ---------------------------------------------------------------- streaming
+
+use futures_util::StreamExt;
+
+/// The body of a streamed response, chunk by chunk.
+async fn chunks(req: Request) -> (rusty::Response, Vec<String>) {
+    let res = app().handle_stream(req).await;
+    assert!(res.is_streaming(), "expected a streamed body");
+    let (head, body) = res.into_parts();
+    let chunks: Vec<String> = body
+        .unwrap()
+        .map(|c| String::from_utf8(c).unwrap())
+        .collect()
+        .await;
+    (head, chunks)
+}
+
+fn order(html: &str, needles: &[&str]) {
+    let mut at = 0;
+    for n in needles {
+        let i = html[at..]
+            .find(n)
+            .unwrap_or_else(|| panic!("`{n}` missing or out of order in {html}"));
+        at += i + n.len();
+    }
+}
+
+#[tokio::test]
+async fn stream_buffered_handle_places_sections_in_order() {
+    let res = get("/stream?who=%3Cb%3E").await;
+    assert_eq!(res.status_code(), 200);
+    assert_eq!(res.header_value("x-rusty-render"), Some("buffered"));
+    let html = res.body_text();
+    order(
+        &html,
+        &[
+            "<title>Stream · Fixture</title>",
+            "<h1>Streaming</h1>",
+            "<p class=\"slow\">Slow: &lt;b&gt;</p>",
+            "<p class=\"nested\">nested</p>",
+            "<p class=\"fast\">fast</p>",
+            "<p class=\"section-err\">Section failed: feed is down</p>",
+            "<footer>end</footer></body></html>",
+        ],
+    );
+    assert!(!html.contains("Loading"), "{html}");
+    assert!(!html.contains("<template"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(!html.contains("rusty:suspense"), "{html}");
+}
+
+#[tokio::test]
+async fn stream_in_order_without_js() {
+    let (head, chunks) = chunks(Request::get("/stream")).await;
+    assert_eq!(head.status_code(), 200);
+    assert_eq!(
+        head.header_value("x-rusty-render"),
+        Some("streamed-in-order")
+    );
+    // The shell (head, layout, everything before the first section) comes first, alone.
+    assert!(chunks[0].contains("<h1>Streaming</h1>"), "{chunks:?}");
+    assert!(chunks[0].contains("<title>Stream · Fixture</title>"));
+    assert!(!chunks[0].contains("Slow:"), "{chunks:?}");
+    assert!(chunks[0].contains("rusty-js=1"), "the JS cookie script");
+    assert_eq!(chunks.last().unwrap(), "</body></html>");
+    let html = chunks.concat();
+    order(
+        &html,
+        &[
+            "<p class=\"slow\">Slow: world</p>",
+            "<p class=\"nested\">nested</p>",
+            "<p class=\"fast\">fast</p>",
+            "Section failed: feed is down",
+            "<footer>end</footer>",
+        ],
+    );
+    // No fallbacks, no swapping: correct with JavaScript off.
+    assert!(!html.contains("Loading"), "{html}");
+    assert!(!html.contains("<template"), "{html}");
+}
+
+#[tokio::test]
+async fn stream_out_of_order_with_js_cookie() {
+    let (head, chunks) =
+        chunks(Request::get("/stream").with_header("cookie", "theme=dark; rusty-js=1")).await;
+    assert_eq!(
+        head.header_value("x-rusty-render"),
+        Some("streamed-out-of-order")
+    );
+    // The whole shell, with fallbacks in place, comes first.
+    order(
+        &chunks[0],
+        &[
+            "<h1>Streaming</h1>",
+            "<template data-rs=\"0\"></template><p class=\"loading\">Loading slow…</p><!--/rs:0-->",
+            "Loading fast…",
+            "Loading feed…",
+            "<footer>end</footer>",
+        ],
+    );
+    assert!(!chunks[0].contains("</body>"), "suffix held back");
+    // The fast section resolves first and is sent first, then swapped in by script.
+    let pos = |needle: &str| chunks.iter().position(|c| c.contains(needle)).unwrap();
+    assert!(
+        pos("<p class=\"fast\">") < pos("<p class=\"slow\">"),
+        "{chunks:?}"
+    );
+    assert!(chunks[pos("<p class=\"fast\">")].contains("window.$rs="));
+    assert!(
+        chunks[pos("<p class=\"slow\">")]
+            .contains("<template data-rs=\"3\"></template>Loading nested…"),
+        "{chunks:?}"
+    );
+    assert!(
+        pos("<p class=\"slow\">") < pos("<p class=\"nested\">"),
+        "{chunks:?}"
+    );
+    assert!(chunks
+        .iter()
+        .any(|c| c.contains("Section failed: feed is down")));
+    assert_eq!(chunks.last().unwrap(), "</body></html>");
+}
+
+#[tokio::test]
+async fn stream_bots_markdown_and_head_are_buffered() {
+    for req in [
+        Request::get("/stream")
+            .with_header("user-agent", "Mozilla/5.0 (compatible; Googlebot/2.1)"),
+        Request::get("/stream").with_header("accept", "text/markdown"),
+    ] {
+        let res = app().handle_stream(req).await;
+        assert!(!res.is_streaming());
+        let html = res.collect().await.body_text();
+        assert!(html.contains("<p class=\"slow\">Slow: world</p>"), "{html}");
+        assert!(!html.contains("<script"), "{html}");
+    }
+    let head = app()
+        .handle_stream(Request::new(rusty::Method::Head, "/stream"))
+        .await;
+    assert!(!head.is_streaming());
+    assert!(head.collect().await.body_bytes().is_empty());
+}
+
+#[tokio::test]
+async fn stream_pages_without_sections_are_not_streamed() {
+    let res = app().handle_stream(Request::get("/about")).await;
+    assert!(!res.is_streaming());
+    assert_eq!(res.header_value("x-rusty-render"), None);
+}
+
+#[tokio::test]
+async fn nested_error_rs_handles_failed_pages_below_it() {
+    let res = get("/stream/broken").await;
+    assert_eq!(res.status_code(), 500);
+    let html = res.body_text();
+    assert!(
+        html.contains("<body data-layout=\"root\"><p class=\"section-err\">Section failed: stream page broke</p></body>"),
+        "{html}"
+    );
+}

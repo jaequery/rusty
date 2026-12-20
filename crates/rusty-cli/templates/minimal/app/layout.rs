@@ -1,5 +1,14 @@
 use rusty::prelude::*;
 
+/// `<head>` defaults for every page. A page's `metadata()` overrides them; a
+/// title it sets becomes "Title · {{name}}" through the template.
+pub fn metadata() -> Metadata {
+    Metadata::new()
+        .title("{{name}} · rusty")
+        .title_template("%s · {{name}}")
+        .description("A Rusty app")
+}
+
 /// The root layout: wraps every page.
 pub fn layout(children: View) -> View {
     view! {
@@ -7,7 +16,6 @@ pub fn layout(children: View) -> View {
             <head>
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
-                <title>"{{name}} · rusty"</title>
                 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
                 <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
                 <link rel="preload" href="/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin />

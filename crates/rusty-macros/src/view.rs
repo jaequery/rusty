@@ -619,7 +619,52 @@ fn render_attr(attr: &Attr, out: &mut Out) {
     }
 }
 
+/// `<Suspense fallback={..}>children</Suspense>`: the children render inside an
+/// `async move` block (so `{load().await?}` works) registered with `rusty::suspense`.
+fn render_suspense(c: &Component) -> TokenStream {
+    let span = c.path.span();
+    let mut fallback = quote_spanned! {span=> ::rusty::View::empty() };
+    for prop in &c.props {
+        if prop.name != "fallback" {
+            let msg = format!(
+                "[RUSTY-V014] <Suspense> takes only `fallback`, found `{}`",
+                prop.name
+            );
+            return quote_spanned! {prop.span=> ::core::compile_error!(#msg); };
+        }
+        fallback = match &prop.value {
+            Some(AttrValue::Expr(expr, s)) => quote_spanned! {*s=> #expr },
+            Some(AttrValue::Lit(lit)) => lit.to_token_stream(),
+            None => {
+                return quote_spanned! {prop.span=>
+                    ::core::compile_error!("[RUSTY-V014] `fallback` needs a value: fallback={view! { .. }}");
+                };
+            }
+        };
+    }
+    let Some(children) = &c.children else {
+        return quote_spanned! {span=>
+            ::core::compile_error!("[RUSTY-V014] <Suspense> needs children: <Suspense fallback={..}>..</Suspense>");
+        };
+    };
+    let body = render_nodes(children, false);
+    quote_spanned! {span=>
+        ::rusty::__private::push(
+            &mut __rusty_buf,
+            ::rusty::suspense(#fallback, async move {
+                #[allow(unused_mut)]
+                let mut __rusty_buf = ::std::string::String::new();
+                #body
+                ::rusty::__private::section_ok(::rusty::View::from_trusted_html(__rusty_buf))
+            }),
+        );
+    }
+}
+
 fn render_component(c: &Component) -> TokenStream {
+    if path_string(&c.path) == "Suspense" {
+        return render_suspense(c);
+    }
     let path = &c.path;
     let span = path.span();
     let mut fields = Vec::new();

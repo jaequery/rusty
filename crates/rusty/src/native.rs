@@ -4,7 +4,8 @@
 //! 1. `/_rusty/globals.css` from `.rusty/globals.css` (the Tailwind output),
 //! 2. `/AGENTS.md` from the project root,
 //! 3. files in `public/` at `/`,
-//! 4. the app's routes.
+//! 4. the app's routes. Pages with `<Suspense>` sections are sent with chunked
+//!    transfer encoding as they render (see [`App::handle_stream`]).
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -12,7 +13,10 @@ use std::path::{Component as PathComponent, Path, PathBuf};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
+use futures_util::StreamExt;
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt, Full, Limited, StreamBody};
+use hyper::body::Frame;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -20,6 +24,10 @@ use tokio::net::TcpListener;
 
 use crate::app::App;
 use crate::http::{Method, Request, Response};
+use crate::stream::StreamResponse;
+
+/// The body type the native server sends: buffered or streamed.
+type Body = UnsyncBoxBody<Bytes, Infallible>;
 
 /// Largest request body the server reads (10 MiB).
 pub const MAX_BODY: usize = 10 * 1024 * 1024;
@@ -136,10 +144,7 @@ struct State {
 }
 
 impl State {
-    async fn respond(
-        &self,
-        req: hyper::Request<hyper::body::Incoming>,
-    ) -> hyper::Response<Full<Bytes>> {
+    async fn respond(&self, req: hyper::Request<hyper::body::Incoming>) -> hyper::Response<Body> {
         let method: Method = req.method().as_str().parse().unwrap_or(Method::Get);
         let uri = req
             .uri()
@@ -172,7 +177,7 @@ impl State {
             }
         };
         let request = request.with_body(body.to_vec());
-        to_hyper(self.app.handle(request).await)
+        stream_to_hyper(self.app.handle_stream(request).await)
     }
 
     async fn static_file(&self, path: &str) -> Option<Response> {
@@ -238,20 +243,32 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-fn to_hyper(resp: Response) -> hyper::Response<Full<Bytes>> {
-    let (status, headers, body) = resp.into_parts();
+fn to_hyper(resp: Response) -> hyper::Response<Body> {
+    stream_to_hyper(StreamResponse::full(resp))
+}
+
+fn stream_to_hyper(resp: StreamResponse) -> hyper::Response<Body> {
+    let (head, stream) = resp.into_parts();
+    let (status, headers, body) = head.into_parts();
     let mut builder = hyper::Response::builder().status(status);
     for (k, v) in headers {
         builder = builder.header(k, v);
     }
-    builder
-        .body(Full::new(Bytes::from(body)))
-        .unwrap_or_else(|_| {
-            let mut r =
-                hyper::Response::new(Full::new(Bytes::from_static(b"Internal Server Error")));
-            *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
-            r
-        })
+    let body = match stream {
+        // No content-length: hyper sends `transfer-encoding: chunked`, one chunk per section.
+        Some(stream) => StreamBody::new(
+            stream.map(|chunk| Ok::<_, Infallible>(Frame::data(Bytes::from(chunk)))),
+        )
+        .boxed_unsync(),
+        None => Full::new(Bytes::from(body)).boxed_unsync(),
+    };
+    builder.body(body).unwrap_or_else(|_| {
+        let mut r = hyper::Response::new(
+            Full::new(Bytes::from_static(b"Internal Server Error")).boxed_unsync(),
+        );
+        *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+        r
+    })
 }
 
 #[cfg(test)]

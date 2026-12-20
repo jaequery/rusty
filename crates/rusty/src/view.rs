@@ -107,6 +107,11 @@ pub trait IntoView {
     }
 }
 
+/// `()` renders nothing, so `{save().await}` can sit in `view!` for its effect.
+impl IntoView for () {
+    fn render_to(self, _buf: &mut String) {}
+}
+
 impl IntoView for View {
     fn render_to(self, buf: &mut String) {
         buf.push_str(&self.0);

@@ -27,15 +27,30 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
 1. A user's `build.rs` calls `rusty_build::generate()`. It scans `app/`, reads every `page.rs`,
    `layout.rs`, `route.rs`, `not_found.rs` and `error.rs` with `syn` (sync or async, argument count) and
    writes `$OUT_DIR/rusty_routes.rs`: `#[path]` modules for each file, a static `MANIFEST`, and one
-   adapter fn per page (layouts applied) or method.
+   adapter fn per page (layouts applied) or method. A page is a `rusty::Page`: the renderer, plus a
+   `metaN` fn merging every `metadata()` in its layout chain, plus its nearest `error.rs`
+   (`error_pageK` wrapped in that folder's layouts, `error_sectionK` bare). `error.rs` may sit in any folder.
 2. `rusty::routes!()` includes that file. `app()` returns a `rusty::App`.
 3. `App::handle(Request) -> Response` matches routes (static > `:param` > `*catch_all`), renders pages
    and layouts, calls API handlers, and renders `not_found.rs` / `error.rs`. It catches panics. It is
-   runtime-agnostic: no tokio, no hyper.
+   runtime-agnostic: no tokio, no hyper. It injects the merged `Metadata` before `</head>`
+   (`crates/rusty/src/metadata.rs`).
+   `App::handle_stream(Request) -> StreamResponse` is the streaming variant (`crates/rusty/src/stream.rs`):
+   - `<Suspense>`/`suspense()` registers a `'static` future in a request-scoped registry. A thread-local
+     is set by the `Scoped` wrapper on every poll. A marker is left in the shell.
+   - The shell is sent first and `</body></html>` is held back.
+   - Sections run concurrently. Without the `rusty-js=1` cookie they are placed in order (correct with JS
+     off; the inline script sets the cookie). With the cookie they go out of order as `<template>` plus a
+     `$rs(n)` swap script.
+   - Bots, `HEAD` and `Accept: text/markdown` are buffered (`wants_buffered`). `App::handle` always
+     buffers.
+   - A failed section renders the nearest bare `error.rs` (`RUSTY-E050`).
+   - `BodyStream` is a plain `futures` `Stream<Item = Vec<u8>>`, so the Workers adapter can feed it into
+     a `ReadableStream`.
 4. `rusty::run(app())` (feature `native`) serves it with hyper, plus `public/`, `/AGENTS.md` and
-   `/_rusty/globals.css`.
+   `/_rusty/globals.css`. Streamed pages go out with chunked transfer encoding.
 5. `rusty dev` builds with `cargo build --message-format=json`, runs the app on a private port and
-   proxies `--port` to it. It injects the reload script into HTML, streams `reload`/`css` events on
+   proxies `--port` to it. It injects the reload script into HTML chunk by chunk (streams stay streamed), streams `reload`/`css` events on
    `/_rusty/dev/events`, and serves an error overlay while the build is broken. It passes
    `RUSTY_DEV*` environment variables so pages can show what changed (`rusty::dev_status()`).
 6. Tailwind v4: `crates/rusty-cli/src/tailwind.rs` pins one standalone CLI version with SHA-256 checksums
@@ -49,7 +64,7 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
   `feature = "native"`. A Cloudflare Workers (wasm32) adapter builds on the same core; `BoxFuture` is not
   `Send` on wasm32 for that reason.
 - Public surfaces other tickets build on: `Manifest`/`RouteInfo` (serializable route table),
-  `App::handle`, `Request`/`Response`, `IntoView`/`IntoResponse`, the `RUSTY-*` error codes, and the
+  `App::handle`/`App::handle_stream`/`StreamResponse`/`BodyStream`, `Metadata`, `Request`/`Response`, `IntoView`/`IntoResponse`, the `RUSTY-*` error codes, and the
   generated `app()`/`MANIFEST`. Change them deliberately and update both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`).
   Never renumber an existing code; add new ones.
@@ -63,8 +78,10 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
 ## Tests
 
 - `crates/rusty/tests/view.rs`: the `view!` macro, components and escaping.
+- `crates/rusty/src/{metadata,stream}.rs`: metadata merging and `<head>` injection; markers, bot detection.
 - `fixtures/app/tests/app.rs`: generated routing end to end: static, dynamic, catch-all, groups, nested
-  layouts, API methods, 404/405, error pages.
+  layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,
+  out-of-order, buffered, section errors; `app/stream/`).
 - `crates/rusty-build/src/lib.rs`: scanning and coded errors.
 - `crates/rusty-cli/src/{new,dev}.rs`: the template contents and change classification.
 

@@ -718,6 +718,7 @@ dependencies = [
 name = "rusty-fixture-app"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "rusty",
  "rusty-build",
  "serde",

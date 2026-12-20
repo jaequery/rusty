@@ -6,7 +6,8 @@
 //! * `/_rusty/dev/events` is a Server-Sent Events stream: `reload` after a rebuild
 //!   (or a failed one), `css` after Tailwind rewrites the stylesheet.
 //! * HTML responses get a small reload script injected before `</body>`. The app
-//!   itself never ships it.
+//!   itself never ships it. Bodies are passed through chunk by chunk, so streamed
+//!   pages (`<Suspense>`) stay streamed.
 //! * While the last build failed, every request gets the error overlay (500).
 
 use std::convert::Infallible;
@@ -16,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http_body_util::{combinators::BoxBody, BodyExt, Full, StreamBody};
+use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, StreamBody};
 use hyper::body::Frame;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -30,7 +31,7 @@ use crate::{project, tailwind, Result};
 /// The dev-only live reload script (no other JavaScript is added to pages).
 const RELOAD_SCRIPT: &str = r#"<script data-rusty-dev>(()=>{let id;const es=new EventSource("/_rusty/dev/events");es.onmessage=e=>{const d=e.data;if(d.startsWith("hello:")){if(id&&id!==d)location.reload();id=d}else if(d==="reload")location.reload();else if(d==="css")for(const l of document.querySelectorAll('link[rel="stylesheet"]')){const u=new URL(l.href);u.searchParams.set("t",Date.now());l.href=u.href}}})()</script>"#;
 
-type Body = BoxBody<Bytes, Infallible>;
+type Body = UnsyncBoxBody<Bytes, Infallible>;
 
 #[derive(Default)]
 struct Status {
@@ -377,7 +378,7 @@ fn now_ms() -> u128 {
 }
 
 fn full(body: impl Into<Bytes>) -> Body {
-    Full::new(body.into()).boxed()
+    Full::new(body.into()).boxed_unsync()
 }
 
 async fn handle(
@@ -429,7 +430,7 @@ fn events(shared: &Arc<Shared>) -> hyper::Response<Body> {
     hyper::Response::builder()
         .header("content-type", "text/event-stream")
         .header("cache-control", "no-cache")
-        .body(BodyExt::boxed(StreamBody::new(stream)))
+        .body(BodyExt::boxed_unsync(StreamBody::new(stream)))
         .expect("valid response")
 }
 
@@ -486,21 +487,60 @@ async fn inject(resp: hyper::Response<hyper::body::Incoming>) -> hyper::Response
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/html"));
-    let bytes = body
-        .collect()
-        .await
-        .map(|b| b.to_bytes())
-        .unwrap_or_default();
-    if !is_html {
-        return hyper::Response::from_parts(parts, full(bytes));
+    if is_html {
+        parts.headers.remove("content-length");
     }
-    let mut html = String::from_utf8_lossy(&bytes).into_owned();
-    match html.rfind("</body>") {
-        Some(i) => html.insert_str(i, RELOAD_SCRIPT),
-        None => html.push_str(RELOAD_SCRIPT),
+    // Forward chunk by chunk (streamed pages stay streamed). In HTML, the reload
+    // script goes before the first `</body>`, or at the end if none was seen.
+    struct Pass {
+        body: hyper::body::Incoming,
+        inject: bool,
+        done: bool,
     }
-    parts.headers.remove("content-length");
-    hyper::Response::from_parts(parts, full(html))
+    let state = Pass {
+        body,
+        inject: is_html,
+        done: false,
+    };
+    let stream = futures_util::stream::unfold(state, |mut st| async move {
+        if st.done {
+            return None;
+        }
+        loop {
+            match st.body.frame().await {
+                Some(Ok(frame)) => {
+                    let Ok(data) = frame.into_data() else {
+                        continue; // trailers
+                    };
+                    let mut data = data.to_vec();
+                    if st.inject {
+                        if let Some(i) = find(&data, b"</body>") {
+                            data.splice(i..i, RELOAD_SCRIPT.bytes());
+                            st.inject = false;
+                        }
+                    }
+                    return Some((Ok::<_, Infallible>(Frame::data(Bytes::from(data))), st));
+                }
+                // The app closed the stream (or failed mid-way): finish the body.
+                Some(Err(_)) | None => {
+                    st.done = true;
+                    if st.inject {
+                        st.inject = false;
+                        return Some((
+                            Ok(Frame::data(Bytes::from_static(RELOAD_SCRIPT.as_bytes()))),
+                            st,
+                        ));
+                    }
+                    return None;
+                }
+            }
+        }
+    });
+    hyper::Response::from_parts(parts, BodyExt::boxed_unsync(StreamBody::new(stream)))
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).rposition(|w| w == needle)
 }
 
 fn html(status: u16, body: &str) -> hyper::Response<Body> {

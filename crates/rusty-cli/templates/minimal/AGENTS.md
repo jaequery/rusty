@@ -47,7 +47,7 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 | `app/**/layout.rs` | wraps every page in that folder and below, outermost first |
 | `app/api/**/route.rs` | API handlers: `GET`, `POST`, `PUT`, `PATCH`, `DELETE` (and `HEAD`, `OPTIONS`) |
 | `app/not_found.rs` | the 404 page (inside the root layout) |
-| `app/error.rs` | shown when a page returns an error (inside the root layout) |
+| `app/**/error.rs` | shown when a page at or below that folder fails (inside the layouts at or above it), and in place of a failed `<Suspense>` section (without layouts). The nearest one wins. |
 
 - Static segments win over `[param]`, which wins over `[...rest]`. A trailing slash is ignored.
 - A folder has either a `page.rs` or a `route.rs`, never both.
@@ -77,6 +77,10 @@ pub fn page() -> View                                // or page(req: &Request)
 
 // error.rs
 pub fn page(err: &Error) -> View                     // or page(req: &Request, err: &Error)
+
+// page.rs and layout.rs may also export (sync or async, with or without `req`):
+pub fn metadata() -> Metadata
+pub async fn metadata(req: &Request) -> Result<Metadata>
 ```
 
 Return `Err(Error::not_found())` from a page to render the 404 page. Use `Error::new(status, "message")`
@@ -177,6 +181,66 @@ pub fn layout(children: View) -> View {
 
 Only the root layout (`app/layout.rs`) renders `<html>`, `<head>` and `<body>`.
 
+**Title, description and social tags.** Export `metadata()` from a `page.rs` or `layout.rs`. Do not write
+`<title>` or `<meta name="description">` by hand: Rusty inserts the merged tags (HTML-escaped) before
+`</head>`.
+
+```rust
+use rusty::prelude::*;
+
+// app/layout.rs: defaults for every page. The template applies to titles set below this file.
+pub fn metadata() -> Metadata {
+    Metadata::new().title("Acme").title_template("%s · Acme").description("Acme makes things")
+}
+
+// app/blog/[slug]/page.rs: "Hello · Acme"
+pub async fn metadata(req: &Request) -> Result<Metadata> {
+    let slug = req.param("slug").unwrap_or_default();
+    Ok(Metadata {
+        title: Some(slug.to_string()),
+        canonical: Some(format!("https://acme.dev/blog/{slug}")),
+        open_graph: Some(OpenGraph { kind: Some("article".into()), images: vec!["/og.png".into()], ..Default::default() }),
+        twitter: Some(Twitter { card: Some("summary_large_image".into()), ..Default::default() }),
+        ..Default::default()
+    })
+}
+```
+
+Fields: `title`, `absolute_title` (skips templates), `title_template`, `description`, `keywords`, `robots`,
+`canonical`, `open_graph`, `twitter`, `icons` (`Icon::new("/favicon.svg").mime("image/svg+xml")`) and
+`other` (`.meta(name, content)`). Merging goes from the outermost layout to the page: the deeper file wins
+field by field (`open_graph`/`twitter` too). `metadata()` runs alongside the page; an `Err` fails the page.
+
+**A slow section (streaming).** Wrap it in `<Suspense>`. The page shell (layouts, `<head>`, everything
+outside `<Suspense>`) is sent at once; the section follows when its data is ready.
+
+```rust
+use rusty::prelude::*;
+
+pub fn page(req: &Request) -> View {
+    let id = req.param("id").unwrap_or_default().to_string();   // owned: the section outlives `req`
+    view! {
+        <h1>"Dashboard"</h1>
+        <Suspense fallback={view! { <p class="animate-pulse">"Loading stats…"</p> }}>
+            <Stats stats={load_stats(&id).await?} />           // `.await` and `?` work here
+        </Suspense>
+    }
+}
+```
+
+- The children of `<Suspense>` render in an `async move` block: use `.await`, and `?` for anything that
+  converts into `Error`. Move owned values in (clone `String`s out of `req` first).
+- Browsers with JavaScript see the `fallback`, and then the section is swapped in by a tiny inline script.
+  Without JavaScript, and on the first visit, the response pauses at the section and continues in order,
+  so the page is correct without JavaScript. Bots, `HEAD` and `Accept: text/markdown` get the whole page at
+  once. The response header `x-rusty-render` says which happened (`streamed-in-order`,
+  `streamed-out-of-order`, `buffered`).
+- If a section fails (`Err` or panic), the nearest `error.rs` renders in its place, without layouts, and the
+  log shows `RUSTY-E050`. The status stays 200 because the shell was already sent.
+- Function form: `{suspense(fallback, async move { .. })}`. Several sections load concurrently, and they
+  may nest.
+- Check it: `curl -sN $URL/dashboard` prints the shell at once and the section later.
+
 **An API route.** Create `app/api/<name>/route.rs`:
 
 ```rust
@@ -226,8 +290,10 @@ file and line. Common ones:
 | `RUSTY-E009` | wrong number of arguments |
 | `RUSTY-E012` | the port is in use |
 | `RUSTY-E032` | Tailwind could not be downloaded (set `RUSTY_TAILWIND_BIN` to use a local binary) |
+| `RUSTY-E050` | a `<Suspense>` section failed; the nearest `error.rs` was rendered in its place |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
+| `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
 
 ## Templates
 

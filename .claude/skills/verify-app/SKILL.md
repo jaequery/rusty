@@ -51,6 +51,7 @@ says what to check for each area:
 | Dev reload: rebuild on save, SSE `reload`, error overlay | [features/dev-reload.md](features/dev-reload.md) |
 | Tailwind v4: pinned CLI, compiled utilities | [features/tailwind.md](features/tailwind.md) |
 | Welcome page (C2): real route table, screenshot | [features/welcome-page.md](features/welcome-page.md) |
+| Metadata (`<head>` tags) and streaming SSR (`<Suspense>`, chunk timings, JS off) | [features/metadata-streaming.md](features/metadata-streaming.md) |
 
 The core loop for any change:
 

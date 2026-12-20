@@ -15,3 +15,4 @@ rusty-build.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true }
+futures-util.workspace = true

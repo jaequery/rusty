@@ -22,7 +22,9 @@
 //! | `app/api/hello/route.rs`      | `/api/hello` handlers         |
 //! | `app/**/layout.rs`            | wraps every page below it     |
 //! | `app/not_found.rs`            | 404 page                      |
-//! | `app/error.rs`                | page for failed renders       |
+//! | `app/**/error.rs`             | page for failed renders below |
+//!
+//! `page.rs` and `layout.rs` may also export `metadata()` (see `rusty::Metadata`).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -107,6 +109,21 @@ pub struct Route {
     pub page: Option<FnSig>,
     /// For APIs: exported methods and their signatures.
     pub methods: Vec<(String, FnSig)>,
+    /// For pages: the page's own `metadata` function, if any.
+    pub metadata: Option<FnSig>,
+    /// For pages: the nearest `error.rs` (relative), if any.
+    pub error: Option<String>,
+}
+
+/// An `error.rs` file.
+#[derive(Clone, Debug)]
+pub struct ErrorFile {
+    /// Its `page` function.
+    pub sig: FnSig,
+    /// Absolute path.
+    pub abs: PathBuf,
+    /// Layouts at or above its folder (relative), outermost first.
+    pub layouts: Vec<String>,
 }
 
 /// Everything found under `app/` and `public/`.
@@ -120,6 +137,10 @@ pub struct Scan {
     pub not_found: Option<(FnSig, PathBuf)>,
     /// `app/error.rs`.
     pub error: Option<(FnSig, PathBuf)>,
+    /// Every `error.rs`, by relative file.
+    pub errors: BTreeMap<String, ErrorFile>,
+    /// `metadata` functions exported by layouts, by relative file.
+    pub layout_metadata: BTreeMap<String, FnSig>,
     /// Every file under `app/`, relative, sorted.
     pub files: Vec<String>,
     /// Every file under `public/`, relative, sorted.
@@ -174,30 +195,21 @@ pub fn scan(root: &Path) -> Result<Scan, BuildError> {
     }
     scan.files.sort();
     scan.public.sort();
-    scan_dir(root, &app, &[], &[], &mut scan)?;
+    scan_dir(root, &app, &[], &[], None, &mut scan)?;
 
     // Root-only special files.
-    for (name, slot) in [("not_found.rs", 0), ("error.rs", 1)] {
-        let abs = app.join(name);
-        if abs.is_file() {
-            let rel = format!("app/{name}");
-            let sig = find_fn(&abs, &rel, "page", &[0, 1])?.unwrap_or(FnSig {
-                is_async: false,
-                args: 0,
-            });
-            if slot == 0 {
-                scan.not_found = Some((sig, abs));
-            } else {
-                scan.error = Some((
-                    find_fn(&abs, &rel, "page", &[1, 2])?.unwrap_or(FnSig {
-                        is_async: false,
-                        args: 1,
-                    }),
-                    abs,
-                ));
-            }
-        }
+    let abs = app.join("not_found.rs");
+    if abs.is_file() {
+        let sig = find_fn(&abs, "app/not_found.rs", "page", &[0, 1])?.unwrap_or(FnSig {
+            is_async: false,
+            args: 0,
+        });
+        scan.not_found = Some((sig, abs));
     }
+    scan.error = scan
+        .errors
+        .get("app/error.rs")
+        .map(|e| (e.sig.clone(), e.abs.clone()));
 
     // Two files claiming the same URL pattern.
     let mut seen: BTreeMap<String, &Route> = BTreeMap::new();
@@ -264,6 +276,7 @@ fn scan_dir(
     dir: &Path,
     url: &[String],
     layouts: &[String],
+    error: Option<&str>,
     scan: &mut Scan,
 ) -> Result<(), BuildError> {
     let mut layouts = layouts.to_vec();
@@ -274,8 +287,29 @@ fn scan_dir(
             is_async: false,
             args: 1,
         });
+        if let Some(meta) = find_fn(&layout, &rel, "metadata", &[0, 1])? {
+            scan.layout_metadata.insert(rel.clone(), meta);
+        }
         scan.layouts.insert(rel.clone(), (sig, layout.clone()));
         layouts.push(rel);
+    }
+    let mut error = error.map(str::to_string);
+    let error_file = dir.join("error.rs");
+    if error_file.is_file() {
+        let rel = rel_of(root, &error_file);
+        let sig = find_fn(&error_file, &rel, "page", &[1, 2])?.unwrap_or(FnSig {
+            is_async: false,
+            args: 1,
+        });
+        scan.errors.insert(
+            rel.clone(),
+            ErrorFile {
+                sig,
+                abs: error_file,
+                layouts: layouts.clone(),
+            },
+        );
+        error = Some(rel);
     }
 
     let page = dir.join("page.rs");
@@ -320,6 +354,7 @@ fn scan_dir(
                 args: 0,
             },
         };
+        let metadata = find_fn(&page, &rel, "metadata", &[0, 1])?;
         scan.routes.push(Route {
             path: path.clone(),
             kind: Kind::Page,
@@ -329,6 +364,8 @@ fn scan_dir(
             layouts: layouts.clone(),
             page: Some(sig),
             methods: Vec::new(),
+            metadata,
+            error: error.clone(),
         });
     }
     if route.is_file() {
@@ -356,6 +393,8 @@ fn scan_dir(
             layouts: Vec::new(),
             page: None,
             methods,
+            metadata: None,
+            error: None,
         });
     }
 
@@ -410,7 +449,7 @@ fn scan_dir(
             }
             next.push(name);
         }
-        scan_dir(root, &sub, &next, &layouts, scan)?;
+        scan_dir(root, &sub, &next, &layouts, error.as_deref(), scan)?;
     }
     Ok(())
 }
@@ -475,6 +514,7 @@ fn find_fn(
                 }
                 "page" => "`page()` or `page(req: &Request)`",
                 "layout" => "`layout(children: View)` or `layout(req: &Request, children: View)`",
+                "metadata" => "`metadata()` or `metadata(req: &Request)`",
                 _ => "no arguments or `(req: Request)`",
             };
             return Err(err(
@@ -512,7 +552,7 @@ pub fn codegen(scan: &Scan) -> String {
     let mut files: Vec<&PathBuf> = scan.routes.iter().map(|r| &r.abs).collect();
     files.extend(scan.layouts.values().map(|(_, abs)| abs));
     files.extend(scan.not_found.iter().map(|(_, abs)| abs));
-    files.extend(scan.error.iter().map(|(_, abs)| abs));
+    files.extend(scan.errors.values().map(|e| &e.abs));
     let mut modules: BTreeMap<PathBuf, String> = BTreeMap::new();
     for abs in files {
         let n = modules.len();
@@ -526,6 +566,8 @@ pub fn codegen(scan: &Scan) -> String {
     let mut handlers = String::new();
     let mut infos = String::new();
     let root_layout = scan.layouts.get("app/layout.rs");
+
+    let error_index = |rel: &str| scan.errors.keys().position(|k| k == rel).unwrap_or(0);
 
     for (i, route) in scan.routes.iter().enumerate() {
         let module = module_for(&route.abs);
@@ -576,7 +618,41 @@ pub fn codegen(scan: &Scan) -> String {
                     fns,
                     "            let _ = req;\n            Ok(view)\n        }})\n    }}"
                 );
-                let _ = writeln!(handlers, "            ::rusty::Handler::Page(page{i}),");
+                let mut page = format!("::rusty::Page::new(page{i})");
+                // The metadata chain: layouts outermost first, then the page.
+                let mut chain: Vec<(String, &FnSig)> = route
+                    .layouts
+                    .iter()
+                    .filter_map(|l| {
+                        let sig = scan.layout_metadata.get(l)?;
+                        Some((module_for(&scan.layouts[l].1), sig))
+                    })
+                    .collect();
+                if let Some(sig) = &route.metadata {
+                    chain.push((module.clone(), sig));
+                }
+                if !chain.is_empty() {
+                    let _ = writeln!(fns, "    fn meta{i}<'a>(req: &'a ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::Metadata>> {{");
+                    let _ = writeln!(fns, "        ::std::boxed::Box::pin(async move {{");
+                    let _ = writeln!(fns, "            let meta = ::rusty::Metadata::default();");
+                    for (m, sig) in &chain {
+                        let _ = writeln!(
+                            fns,
+                            "            let meta = meta.merge(::rusty::IntoMetadata::into_metadata({})?);",
+                            call(m, "metadata", sig, &["req"])
+                        );
+                    }
+                    let _ = writeln!(
+                        fns,
+                        "            let _ = req;\n            Ok(meta)\n        }})\n    }}"
+                    );
+                    let _ = write!(page, ".with_metadata(meta{i})");
+                }
+                if let Some(err) = &route.error {
+                    let k = error_index(err);
+                    let _ = write!(page, ".with_error(error_page{k}, error_section{k})");
+                }
+                let _ = writeln!(handlers, "            ::rusty::Handler::Page({page}),");
             }
             Kind::Api => {
                 let mut entries = Vec::new();
@@ -638,21 +714,39 @@ pub fn codegen(scan: &Scan) -> String {
         );
         extra.push_str(".with_not_found(not_found)");
     }
-    if let Some((sig, abs)) = &scan.error {
-        let module = module_for(abs);
-        let _ = writeln!(fns, "    fn error_page<'a>(req: &'a ::rusty::Request, err: &'a ::rusty::Error) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::View>> {{");
-        let _ = writeln!(fns, "        ::std::boxed::Box::pin(async move {{");
-        let _ = writeln!(
-            fns,
-            "            let view = ::rusty::IntoPage::into_page({})?;",
-            call(&module, "page", sig, &["req", "err"])
-        );
-        wrap_root(&mut fns, "            ");
-        let _ = writeln!(
-            fns,
-            "            let _ = (req, err);\n            Ok(view)\n        }})\n    }}"
-        );
-        extra.push_str(".with_error(error_page)");
+    // Each error.rs: `error_pageK` wrapped in the layouts at or above its folder
+    // (whole-page errors), `error_sectionK` bare (failed `<Suspense>` sections).
+    for (k, (rel, file)) in scan.errors.iter().enumerate() {
+        let module = module_for(&file.abs);
+        for (name, wrapped) in [("error_page", true), ("error_section", false)] {
+            let _ = writeln!(fns, "    fn {name}{k}<'a>(req: &'a ::rusty::Request, err: &'a ::rusty::Error) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::View>> {{");
+            let _ = writeln!(fns, "        ::std::boxed::Box::pin(async move {{");
+            let _ = writeln!(
+                fns,
+                "            let view = ::rusty::IntoPage::into_page({})?;",
+                call(&module, "page", &file.sig, &["req", "err"])
+            );
+            if wrapped {
+                for layout in file.layouts.iter().rev() {
+                    let (lsig, labs) = &scan.layouts[layout];
+                    let _ = writeln!(
+                        fns,
+                        "            let view = ::rusty::IntoPage::into_page({})?;",
+                        call(&module_for(labs), "layout", lsig, &["req", "view"])
+                    );
+                }
+            }
+            let _ = writeln!(
+                fns,
+                "            let _ = (req, err);\n            Ok(view)\n        }})\n    }}"
+            );
+        }
+        if rel == "app/error.rs" {
+            let _ = write!(
+                extra,
+                ".with_error(error_page{k}).with_section_error(error_section{k})"
+            );
+        }
     }
 
     let mut out = String::new();

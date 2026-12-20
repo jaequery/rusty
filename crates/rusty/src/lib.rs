@@ -10,6 +10,11 @@
 //! * The route table is generated at build time by `rusty-build` (from `build.rs`)
 //!   and included with [`routes!`].
 //!
+//! * `page.rs` and `layout.rs` may export `metadata()` returning a [`Metadata`];
+//!   the merged tags are inserted into `<head>`.
+//! * `<Suspense fallback={..}>..</Suspense>` (or [`suspense`]) streams a slow section
+//!   after the shell; see [`App::handle_stream`].
+//!
 //! The core of this crate is runtime-agnostic. The `native` feature (on by default)
 //! adds the tokio + hyper server in [`native`].
 
@@ -19,18 +24,23 @@ mod app;
 mod dev;
 mod error;
 mod http;
+mod metadata;
+mod stream;
 mod view;
 
 #[cfg(feature = "native")]
 pub mod native;
 
 pub use app::{
-    ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest, PageFn, RouteInfo, RouteKind,
+    ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest, MetadataFn, Page, PageFn,
+    RouteInfo, RouteKind,
 };
 pub use dev::{dev_status, DevStatus};
 pub use error::{Error, Result};
 pub use http::{IntoResponse, Json, Method, Request, Response};
+pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
 pub use rusty_macros::{component, view};
+pub use stream::{suspense, wants_buffered, BodyStream, StreamResponse, JS_COOKIE};
 pub use view::{escape, raw, AttrValue, Component, IntoView, View};
 
 pub use serde;
@@ -44,8 +54,8 @@ pub use native::run;
 /// Everything a page, layout, component or route handler usually needs.
 pub mod prelude {
     pub use crate::{
-        component, json, raw, view, Component, Error, IntoResponse, IntoView, Json, Method,
-        Request, Response, Result, View,
+        component, json, raw, suspense, view, Component, Error, Icon, IntoResponse, IntoView, Json,
+        Metadata, Method, OpenGraph, Request, Response, Result, Twitter, View,
     };
 }
 
@@ -70,4 +80,10 @@ macro_rules! routes {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::view::{attr, push};
+
+    /// `Ok::<View, Error>`: the result of a `<Suspense>` body in `view!`.
+    #[inline]
+    pub fn section_ok(view: crate::View) -> crate::Result<crate::View> {
+        Ok(view)
+    }
 }

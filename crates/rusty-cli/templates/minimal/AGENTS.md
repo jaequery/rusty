@@ -11,6 +11,7 @@ files in `app/`. This file is the contract for coding agents; follow it exactly.
 | `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `public/` and CSS, rebuilds and reloads the browser. Compile errors appear in the terminal and in the browser. |
 | `rusty build` | Minified CSS plus `cargo build --release`. |
 | `rusty start` | Runs the release build (`--port N`). Run it from the project root. |
+| `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. |
 
@@ -264,6 +265,23 @@ Design tokens live in the `@theme` block of `app/globals.css`: `--color-accent` 
 self-hosted in `public/fonts/`. Class names must appear literally in the source: build them with
 `if`/`match` choosing between complete strings, never by concatenating fragments.
 
+**To match a site's look.** Run `rusty capture https://example.com` (it needs Chrome or Chromium; see
+`RUSTY-E060`), then read `design/refs/example.com/README.md` and follow it:
+
+1. Look at `desktop.png` and `mobile.png`. Read `layout.md`: one entry per section, with its height,
+   columns, alignment, background, headings and buttons. The text there is placeholder text of the
+   same length.
+2. Add `@import "../design/refs/example.com/theme.css";` to `app/globals.css` on the line after
+   `@import "tailwindcss"`. Delete clashing tokens from the template's own `@theme` block (it comes
+   later and wins). The tokens become utilities: `bg-background`, `text-foreground`, `bg-accent`,
+   `font-sans`, `text-4xl`, `rounded-lg`, `md:` and so on.
+3. Build one `#[component]` per section in `src/`, in the same order, using those utilities.
+4. Fill it with the person's own content. The pack never contains the site's text, images, logos or
+   fonts. Do not fetch them, and do not reproduce the site's logo or trademarks.
+
+`rusty capture` obeys `robots.txt` (`--respect-robots=false` turns that off; use it only with the
+owner's permission). It sends no cookies and downloads no assets.
+
 **Static files.** Put them in `public/`. `public/img/logo.svg` is served at `/img/logo.svg`.
 
 ## Conventions
@@ -291,6 +309,8 @@ file and line. Common ones:
 | `RUSTY-E012` | the port is in use |
 | `RUSTY-E032` | Tailwind could not be downloaded (set `RUSTY_TAILWIND_BIN` to use a local binary) |
 | `RUSTY-E050` | a `<Suspense>` section failed; the nearest `error.rs` was rendered in its place |
+| `RUSTY-E060` | `rusty capture` found no Chrome or Chromium (install one, or set `RUSTY_CHROME`) |
+| `RUSTY-E063` | `robots.txt` does not allow capturing that page |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -308,3 +328,4 @@ global CSS and an example API route.
 | `RUSTY_ROOT` | the app binary | project root holding `public/` and `.rusty/` (default: the current directory) |
 | `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind binary is cached (default: the user cache directory) |
 | `RUSTY_TAILWIND_BIN` | `rusty` | use this Tailwind binary instead of downloading one |
+| `RUSTY_CHROME` | `rusty capture` | the Chrome or Chromium binary to drive (default: found on `PATH`, in the usual install locations or in Playwright's cache) |

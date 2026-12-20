@@ -22,3 +22,7 @@ hyper-util.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
+# `rusty capture`: a sync WebSocket for the Chrome DevTools Protocol, and screenshot decoding.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+base64 = "0.23"
+serde.workspace = true

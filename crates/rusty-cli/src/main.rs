@@ -1,6 +1,7 @@
 //! `rusty`: create, develop, build and run Rusty apps.
 
 mod build;
+mod capture;
 mod dev;
 mod new;
 mod project;
@@ -8,7 +9,7 @@ mod tailwind;
 
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{ArgAction, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
@@ -46,6 +47,20 @@ enum Command {
         #[arg(long, short, default_value_t = 3000, env = "PORT")]
         port: u16,
     },
+    /// Save a site's look (screenshots, layout outline, design tokens) to design/refs/<domain>/
+    ///
+    /// Drives a headless Chrome or Chromium (system install, Playwright's, or RUSTY_CHROME). Never
+    /// copies the site's text, images, logos or fonts.
+    Capture {
+        /// The page to capture, e.g. https://example.com
+        url: String,
+        /// Print one JSON object (`ok`, `dir`, `files` or `error.code`) instead of text
+        #[arg(long)]
+        json: bool,
+        /// Obey the site's robots.txt (on by default; `--respect-robots=false` to skip)
+        #[arg(long, default_value_t = true, action = ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
+        respect_robots: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -55,6 +70,17 @@ fn main() -> ExitCode {
         Command::Dev { port } => dev::run(port),
         Command::Build => build::run().map(|_| ()),
         Command::Start { port } => build::start(port),
+        Command::Capture {
+            url,
+            json,
+            respect_robots,
+        } => {
+            return capture::main(capture::Options {
+                url,
+                json,
+                respect_robots,
+            })
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

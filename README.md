@@ -38,6 +38,7 @@ pub async fn page(req: &Request) -> View {
 | `rusty dev [--port 3000]` | dev server with live reload and an error overlay |
 | `rusty build` | minified CSS plus a release binary |
 | `rusty start [--port 3000]` | run the release binary |
+| `rusty capture <url> [--json]` | save a site's look (screenshots, layout outline, design tokens, Tailwind `@theme`) to `design/refs/<domain>/`; needs Chrome or Chromium |
 
 Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/checkout` or
 `RUSTY_GIT=<url>` before `rusty new` to choose another source.

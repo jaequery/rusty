@@ -16,7 +16,8 @@ crates/
     src/native.rs   tokio + hyper server behind the `native` feature (default on)
   rusty-macros/     proc macros: view! (src/view.rs) and #[component] (src/component.rs)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
-  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build, start
+  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build, start, capture
+    src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     templates/minimal/   the starter project, embedded into the binary by build.rs
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
 .claude/skills/verify-app/   how to launch and drive a real Rusty app (also .agents/skills/verify-app/)
@@ -56,6 +57,19 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
 6. Tailwind v4: `crates/rusty-cli/src/tailwind.rs` pins one standalone CLI version with SHA-256 checksums
    per platform. It downloads into the per-user cache, then runs `--watch` (dev) or `--minify` (build).
 
+7. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
+   Chromium headless with a throwaway profile and drives it over CDP with a sync WebSocket. It finds the
+   browser through `RUSTY_CHROME`, then `PATH`, then the usual install locations, then Playwright's cache.
+   `extract.js` runs in the page at 1440 px and 390 px and returns only lengths, sizes, roles and
+   computed styles, never text or asset URLs. `mod.rs` turns that into `design/refs/<domain>/`:
+   `desktop.png`, `mobile.png`, `layout.md`, `tokens.json`, `theme.css` (Tailwind v4 `@theme`) and
+   `README.md`. Codes: E060 no browser, E061 browser/CDP failure, E062 robots.txt unreachable, E063
+   disallowed by robots.txt, E064 bad URL, E065 page failed to load, E066 cannot write the pack.
+
+To match a site's look: run `rusty capture <url>`, then follow `design/refs/<domain>/README.md`. Import
+`theme.css` in `app/globals.css`, rebuild each `layout.md` section as a component with the token
+utilities, and fill it with the person's own content.
+
 ## Rules
 
 - Stable Rust only. Before every commit, run and pass:
@@ -68,6 +82,8 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
   generated `app()`/`MANIFEST`. Change them deliberately and update both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`).
   Never renumber an existing code; add new ones.
+- `rusty capture` must never copy content: no page text (only lengths), no downloaded images, logos or
+  fonts, no cookies, and `robots.txt` is obeyed unless `--respect-robots=false`.
 - `view!` output must stay escaped by default. `raw()` is the only escape hatch.
 - Spans matter: macro errors must point at the user's tokens (`quote_spanned!` with the input span).
 - To bump Tailwind, update `VERSION` and every checksum in `tailwind.rs` from the release's

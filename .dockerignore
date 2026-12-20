@@ -1,0 +1,6 @@
+# This checkout is sent as the `rusty-src` build context when a generated project
+# depends on it by path (see `rusty docker`). Only crates/ and the manifests matter.
+target
+.git
+.fredrin
+fixtures/app/target

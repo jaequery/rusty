@@ -43,7 +43,7 @@ pub async fn page(req: &Request) -> View {
 
 | Command | |
 |---|---|
-| `rusty new <name> [--template minimal]` | create a project |
+| `rusty new <name> [--template minimal\|blog\|api-sqlite]` | create a project: the welcome page (default), a Markdown blog, or a CRUD API over SQLite/D1 |
 | `rusty dev [--port 3000] [--json]` | dev server with live reload and an error overlay; `--json` prints NDJSON events |
 | `rusty build [--json]` | minified CSS, island WASM and a release binary; `--json` reports coded diagnostics |
 | `rusty start [--port 3000]` | run the release binary |
@@ -52,7 +52,8 @@ pub async fn page(req: &Request) -> View {
 | `rusty capture <url> [--json]` | save a site's look (screenshots, layout outline, design tokens, Tailwind `@theme`) to `design/refs/<domain>/`; needs Chrome or Chromium |
 | `rusty build --target workers` | a Cloudflare Worker (wasm32) in `.rusty/workers/`, plus `wrangler.jsonc` |
 | `rusty preview --target workers [--port 8787]` | the Worker under `wrangler dev`, with a local D1 database |
-| `rusty db migrate` | apply `migrations/*.sql` to the native SQLite database |
+| `rusty db migrate` | apply `migrations/*.sql` to the native SQLite database (the app also applies them on start) |
+| `rusty docker [--json]` | print the `docker build` / `docker run` commands for the project's multi-stage `Dockerfile` |
 
 Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/checkout` or
 `RUSTY_GIT=<url>` before `rusty new` to choose another source.
@@ -64,7 +65,7 @@ Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/
 | `crates/rusty` | runtime: views, routing, requests and responses, islands and signals, the native server (`native`), the browser runtime (`hydrate`), the Workers adapter (`workers`) and `rusty::db` (`db`) |
 | `crates/rusty-macros` | `view!`, `#[component]` and `#[island]` |
 | `crates/rusty-build` | build-time route codegen from `app/` |
-| `crates/rusty-cli` | the `rusty` binary and the embedded `minimal` template |
+| `crates/rusty-cli` | the `rusty` binary and the embedded templates (`minimal` base, `blog` and `api-sqlite` overlays) |
 | `site` | Rusty's own site and docs, built with Rusty (`cd site && ../target/debug/rusty dev`) |
 
 See [`AGENTS.md`](AGENTS.md) to work on Rusty itself. Run `cargo fmt --all`,

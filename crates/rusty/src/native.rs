@@ -75,17 +75,87 @@ impl ServeConfig {
 /// Runs `app` on the native server until Ctrl-C. Configured from the environment
 /// (see [`ServeConfig::from_env`]). Exits the process with status 1 if the server cannot start.
 pub fn run(app: App) {
+    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
+        std::process::exit(healthcheck());
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("rusty: failed to start the tokio runtime");
     let result = runtime.block_on(async {
         let config = ServeConfig::from_env()?;
+        #[cfg(feature = "db")]
+        migrate_on_start(&config.root)?;
         serve(app, config).await
     });
     if let Err(err) = result {
         eprintln!("rusty: {err}");
         std::process::exit(1);
+    }
+}
+
+/// Applies pending `migrations/*.sql` before the server listens (feature `db`),
+/// unless `RUSTY_MIGRATE=0`.
+#[cfg(feature = "db")]
+fn migrate_on_start(root: &Path) -> std::io::Result<()> {
+    let dir = root.join("migrations");
+    if std::env::var("RUSTY_MIGRATE").as_deref() == Ok("0") || !dir.is_dir() {
+        return Ok(());
+    }
+    let applied =
+        crate::db::migrate(&dir).map_err(|e| std::io::Error::other(e.message().to_string()))?;
+    for name in applied {
+        println!("rusty: applied migrations/{name}");
+    }
+    Ok(())
+}
+
+/// `<app binary> --healthcheck`: requests `GET /` (or `RUSTY_HEALTHCHECK_PATH`) from
+/// the server on `127.0.0.1:$PORT` and returns the exit code: 0 for a 2xx or 3xx
+/// answer within 5 seconds, 1 otherwise. For container health checks in images
+/// without a shell or curl (the generated Dockerfile uses it).
+fn healthcheck() -> i32 {
+    use std::io::{Read, Write};
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(3000);
+    let path = std::env::var("RUSTY_HEALTHCHECK_PATH").unwrap_or_else(|_| "/".into());
+    let timeout = std::time::Duration::from_secs(5);
+    let result = (|| -> std::io::Result<u16> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        write!(
+            stream,
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: rusty-healthcheck\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut head = [0u8; 64];
+        let mut len = 0;
+        while len < 12 {
+            let n = stream.read(&mut head[len..])?;
+            if n == 0 {
+                break;
+            }
+            len += n;
+        }
+        let line = String::from_utf8_lossy(&head[..len]);
+        line.split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| std::io::Error::other(format!("not an HTTP response: {line:?}")))
+    })();
+    match result {
+        Ok(status) if (200..400).contains(&status) => 0,
+        Ok(status) => {
+            eprintln!("rusty: healthcheck: GET {path} answered {status}");
+            1
+        }
+        Err(e) => {
+            eprintln!("rusty: healthcheck: GET {path} on port {port} failed: {e}");
+            1
+        }
     }
 }
 

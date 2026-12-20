@@ -44,23 +44,14 @@ rusty build                    # minified CSS + cargo build --release
 rusty start --port 3000        # runs the release build from the project root
 ```
 
-The binary reads `PORT` and `HOST` (default `127.0.0.1:3000`; use `HOST=0.0.0.0` in a container) and `RUSTY_ROOT` (the directory holding `public/` and `.rusty/`). A container image therefore needs the release binary, `public/`, `.rusty/globals.css` and `AGENTS.md`:
+The binary reads `PORT` and `HOST` (default `127.0.0.1:3000`; use `HOST=0.0.0.0` in a container) and `RUSTY_ROOT` (the directory holding `public/` and `.rusty/`).
 
-```dockerfile
-FROM rust:1 AS build
-WORKDIR /app
-COPY . .
-RUN cargo install --path /path/to/rusty/crates/rusty-cli && rusty build
+Every project from `rusty new` has a multi-stage `Dockerfile` and `.dockerignore`. `rusty docker` prints the commands:
 
-FROM debian:stable-slim
-WORKDIR /app
-COPY --from=build /app/target/release/my-app /usr/local/bin/my-app
-COPY --from=build /app/public ./public
-COPY --from=build /app/.rusty/globals.css ./.rusty/globals.css
-COPY --from=build /app/AGENTS.md ./AGENTS.md
-ENV HOST=0.0.0.0 PORT=3000
-EXPOSE 3000
-CMD ["my-app"]
+```sh
+rusty docker                                  # prints these, with --build-context for a local Rusty checkout
+docker build -t my-app .
+docker run --rm -p 3000:3000 my-app           # -v my-app-data:/app/data keeps a rusty::db database
 ```
 
-A ready-made multi-stage Dockerfile in every template is planned for v1; until then, adapt the one above (replace `my-app` with your crate name and point the install at your Rusty checkout).
+The image caches dependencies with cargo-chef, builds the CSS with the same pinned Tailwind as `rusty build` (checksum-verified), and runs on `gcr.io/distroless/cc-debian12:nonroot` as a non-root user. Its `HEALTHCHECK` runs `/app/server --healthcheck`, and apps using `rusty::db` apply `migrations/` when the container starts. Islands are not compiled to WebAssembly in the image yet; they render as static HTML there.

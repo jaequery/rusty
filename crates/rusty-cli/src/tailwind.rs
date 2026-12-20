@@ -46,6 +46,12 @@ const CHECKSUMS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The pinned SHA-256 of a release asset (`tailwindcss-linux-x64`, ...). The
+/// generated Dockerfile checks the binary it downloads against these.
+pub fn checksum(asset: &str) -> Option<&'static str> {
+    CHECKSUMS.iter().find(|(a, _)| *a == asset).map(|(_, s)| *s)
+}
+
 /// Input stylesheet, relative to the project root.
 pub const INPUT: &str = "app/globals.css";
 /// Output stylesheet, relative to the project root.

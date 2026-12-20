@@ -53,9 +53,11 @@ pub fn page() -> View {
                 }
             </div>
             <p class="mt-10 max-w-[40rem] text-[14px] leading-relaxed text-faint">
-                "Templates marked “coming in v1” are being built now; until they land, "
-                <code class="font-mono text-[0.85em] text-accent">"rusty new"</code>
-                " accepts " <code class="font-mono text-[0.85em] text-accent">"minimal"</code> " only. See "
+                "Every template also ships the starter components in "
+                <code class="font-mono text-[0.85em] text-accent">"src/components.rs"</code>
+                ", styled by the "
+                <code class="font-mono text-[0.85em] text-accent">"@theme"</code>
+                " tokens, and a multi-stage Dockerfile. See "
                 <a href="/docs/getting-started" class="text-paper underline decoration-accent underline-offset-4">"Getting started"</a> "."
             </p>
         </main>

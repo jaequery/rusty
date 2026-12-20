@@ -2,13 +2,14 @@
 
 This is a Rusty app: a Next.js-style web framework written in Rust. Pages are
 Rust functions that return HTML built with the `view!` macro and rendered on the server. Routes come from
-files in `app/`. This file is the contract for coding agents; follow it exactly.
+files in `app/`. This file is the contract for coding agents; follow it exactly. This project was created
+from the `{{template}}` template (see [Templates](#templates)).
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `public/` and CSS, rebuilds and reloads the browser. Compile errors appear in the terminal and in the browser. |
+| `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `public/`, `content/`, `migrations/` and CSS, rebuilds and reloads the browser. Compile errors appear in the terminal and in the browser. |
 | `rusty dev --json` | The same, printing one JSON event per line on stdout: `ready`, `change`, `build` (`ok`, `ms`, or `diagnostics`), `css`, `stopping`. |
 | `rusty build [--json]` | Minified CSS, the islands' WASM (see Islands) and `cargo build --release`. `--json` prints `{"ok","binary","diagnostics"}` on stdout. |
 | `rusty start` | Runs the release build (`--port N`). Run it from the project root. |
@@ -17,7 +18,9 @@ files in `app/`. This file is the contract for coding agents; follow it exactly.
 | `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
 | `rusty build --target workers` | Builds the app as a Cloudflare Worker (wasm32) into `.rusty/workers/`, and writes `wrangler.jsonc` if it is missing. See "Cloudflare Workers". |
 | `rusty preview --target workers` | Builds the Worker, applies `migrations/` to a local D1 database, then runs `wrangler dev` (default port 8787, `--port N`). Edits under `app/`, `src/` and `public/` rebuild it. |
-| `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). |
+| `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). The app also applies them when it starts. |
+| `rusty docker [--json]` | Prints the `docker build` and `docker run` commands for this project's `Dockerfile` (runs nothing). See "Docker". |
+| `rusty new <name> --template T` | Creates a project from `minimal` (default), `blog` or `api-sqlite`. See "Templates". |
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
@@ -34,11 +37,14 @@ app/                      routes (one folder per URL segment)
   counter/page.rs         GET /counter: an example page with an island
 src/lib.rs                the app: declares modules and includes the route table
 src/main.rs               native entry point (`rusty::run(<crate>::app())`); rarely edited
-src/islands.rs            interactive components (#[island]); also compiled to WebAssembly
-src/welcome.rs            components for the welcome page (delete when you replace it)
+src/components.rs         starter components: Nav, Hero, Button, FeatureGrid, Card, CtaBand, Footer
+src/islands.rs            interactive components (#[island]); also compiled to WebAssembly (minimal template)
+src/welcome.rs            components for the welcome page (minimal template; delete when you replace it)
 public/                   static files served at / (public/favicon.svg → /favicon.svg)
 build.rs                  generates the route table from app/ on every build
 migrations/               plain SQL migrations (0001_init.sql, ...), when the app has a database
+content/posts/            Markdown posts (blog template)
+Dockerfile                multi-stage image for the native server; .dockerignore beside it
 wrangler.jsonc            Cloudflare Workers config, written by `rusty build --target workers`
 .rusty/                   generated (compiled CSS, island WASM, Worker build, SQLite file); git-ignored
 ```
@@ -280,6 +286,47 @@ Design tokens live in the `@theme` block of `app/globals.css`: `--color-accent` 
 self-hosted in `public/fonts/`. Class names must appear literally in the source: build them with
 `if`/`match` choosing between complete strings, never by concatenating fragments.
 
+**Starter components.** `src/components.rs` has a polished set in the welcome page's style. Import them
+with `use crate::components::{Nav, Hero, Button, GhostButton, FeatureGrid, Feature, Card, CardGrid, CtaBand, Footer, Link};`:
+
+```rust
+let links = vec![Link::new("Docs", "/docs"), Link::new("Pricing", "/pricing")];
+view! {
+    <Nav brand="Acme" links={links.clone()} />
+    <Hero eyebrow="New" title="Ship it." lead="One sentence about the product.">
+        <Button href="/start" label="Get started" />
+        <GhostButton href="/docs" label="Read the docs" />
+    </Hero>
+    <FeatureGrid title="Why" features={vec![Feature::new("Fast", "Rendered on the server.")]} />
+    <CardGrid>
+        <Card eyebrow="Guide" title="Install" href="/docs/install"><p>"Two commands."</p></Card>
+    </CardGrid>
+    <CtaBand title="Try it today." body="Free while in beta."><Button href="/start" label="Start" /></CtaBand>
+    <Footer brand="Acme" links={links} note="© Acme" />
+}
+```
+
+Every prop is required (`children` is the markup between the tags). The components use only the `@theme`
+tokens (`ink`, `panel`, `line`, `paper`, `muted`, `faint`, `accent`, `rounded-card`, the two fonts).
+**To restyle the whole app, change token values in `app/globals.css`, not classes**: keep the names,
+change the values. For example, a light theme:
+
+```css
+@theme {
+  --color-ink: #fafaf9;    /* page background */
+  --color-panel: #f4f4f1;  /* cards, panels */
+  --color-line: #e2e0da;   /* borders */
+  --color-paper: #1c1b19;  /* main text */
+  --color-muted: #5f5d57;  /* secondary text */
+  --color-faint: #8a877f;
+  --color-accent: #2f5bea; /* buttons, links, highlights */
+  --radius-card: 0.75rem;  /* rounder cards and buttons */
+}
+```
+
+Edit a component's classes only to change that one component. Add new tokens to `@theme` rather than
+hard-coding colors (`bg-[#123456]`).
+
 **An interactive component.** Add an `#[island]` to `src/islands.rs` and render it from a page. See
 [Islands](#islands).
 
@@ -343,8 +390,11 @@ rusty = { ..., features = ["workers", "db"] }
 
 Write the schema as plain SQL files in `migrations/`, applied in name order and recorded in
 `d1_migrations`: `0001_init.sql`, `0002_add_tags.sql`, and so on. Never edit a migration that has
-shipped; add a new one. `rusty db migrate` applies them natively, `rusty preview --target workers`
-applies them to the local D1, and the host applies them on deploy.
+shipped; add a new one. Natively the app applies new ones when it starts (`rusty dev`, `rusty start`,
+Docker; `RUSTY_MIGRATE=0` turns that off; `rusty db migrate` applies them without starting it), and
+`rusty dev` restarts the app when a file in `migrations/` changes. `rusty preview --target workers`
+applies them to the local D1, and the host applies them on deploy. The `api-sqlite` template is a
+complete example.
 
 ```sql
 -- migrations/0001_init.sql
@@ -597,6 +647,7 @@ The most common:
 | `RUSTY-E089` | a migration failed; nothing from it was applied |
 | `RUSTY-E090` | `REVALIDATE` or `DYNAMIC` in `page.rs` is not a `pub const` |
 | `RUSTY-E093` | a cached page failed to re-render in the background; the stale copy is still served |
+| `RUSTY-E094` | `rusty docker` found no `Dockerfile` |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -610,10 +661,74 @@ The most common:
 
 Every code is listed in the [error index](#error-index) at the end of this file.
 
+## Docker
+
+Every project has a `Dockerfile` and `.dockerignore` for the native server. `rusty docker` prints the
+commands for this project:
+
+```sh
+docker build -t {{name}} .
+docker run --rm -p 3000:3000 {{name}}        # add -v {{name}}-data:/app/data when the app has a database
+```
+
+- Stages: `cargo-chef` caches dependencies in their own layer (rebuilt only when `Cargo.toml` or
+  `Cargo.lock` change), the pinned Tailwind CLI (SHA-256 checked) builds minified CSS, and the runtime is
+  `gcr.io/distroless/cc-debian12:nonroot`: no shell, user `nonroot`, files in `/app`.
+- It listens on `0.0.0.0:$PORT` (default 3000): `docker run -e PORT=8080 -p 8080:8080 {{name}}`.
+- `HEALTHCHECK` runs `/app/server --healthcheck`, which requests `GET /` on `127.0.0.1:$PORT` and exits 0
+  for a 2xx/3xx answer (`RUSTY_HEALTHCHECK_PATH` to check another path).
+- SQLite lives in `/app/data/db.sqlite` (`RUSTY_DB=data/db.sqlite`); mount a volume on `/app/data` to keep
+  it. Migrations are applied when the container starts.
+- When `Cargo.toml` depends on Rusty by `path` (a CLI built from a checkout), the build needs that
+  checkout: `rusty docker` adds `--build-context rusty-src=<checkout> --build-arg RUSTY_SRC=<checkout>`.
+- `rusty docker --json` prints `{"image","build","run","rusty_src"}`.
+
+- Islands are not compiled to WebAssembly in the image yet: pages render, and `#[island]` components
+  stay static HTML there (as they do when the wasm32 toolchain is missing). Use `rusty build` + `rusty start`
+  or Workers for interactive islands.
+
+Docker runs the native server. For Cloudflare Workers (Fredrin hosting), use `rusty build --target workers`.
+
 ## Templates
 
-`rusty new <name> --template minimal` (the default) creates this project: the welcome page, one layout,
-the global CSS, an example API route and an example island (`/counter`).
+`rusty new <name> --template <T>`. Every template has the same base: the root layout, `app/globals.css`
+with the design tokens, `src/components.rs`, `public/` with the fonts, this file, and the `Dockerfile`.
+
+| Template | What it adds |
+|---|---|
+| `minimal` (default) | the welcome page (`src/welcome.rs`, real data from the route table), `app/api/hello/route.rs` and an example island (`src/islands.rs`, `/counter`) |
+| `blog` | Markdown posts in `content/posts/*.md`, the index at `/`, posts at `/blog/[slug]` with per-post metadata |
+| `api-sqlite` | `migrations/0001_init.sql`, CRUD routes in `app/api/items/`, a page at `/` listing the rows, `rusty::db` on |
+
+**blog.** A post is `content/posts/<slug>.md`, served at `/blog/<slug>`. It starts with front matter:
+
+```markdown
+---
+title: Hello, world
+date: 2026-12-01
+description: One sentence for the index, <meta name="description"> and link previews.
+---
+
+The body, in Markdown.
+```
+
+`build.rs` embeds every post at compile time (so the blog runs on Workers too); `rusty dev` rebuilds when
+`content/` changes. `src/posts.rs` parses the front matter (`all()` newest first, `find(slug)`), and
+`src/markdown.rs` renders headings, paragraphs, lists, quotes, fenced code, rules, `code`, **bold**,
+*italic* and links, with Tailwind classes, escaping everything (HTML in a post shows as text).
+
+**api-sqlite.** `src/items.rs` holds the queries; the routes stay thin:
+
+| Method and path | Body | Answer |
+|---|---|---|
+| `GET /api/items` | | `200` `[{"id","title","done","created_at"}]`, newest first |
+| `POST /api/items` | `{"title": "..."}` (or an HTML form) | `201` the new item (a form gets `303` to `/`) |
+| `GET /api/items/:id` | | `200` the item, or `404` |
+| `PUT /api/items/:id` | `{"title"?: "...", "done"?: true}` | `200` the updated item, or `404` |
+| `DELETE /api/items/:id` | | `204`, or `404` |
+
+A missing or empty `title` is `400`. To add a column, add `migrations/0002_<name>.sql` with
+`ALTER TABLE items ADD COLUMN ...`, then update `Item` and `COLUMNS` in `src/items.rs`.
 
 ## Environment
 
@@ -625,6 +740,8 @@ the global CSS, an example API route and an example island (`/counter`).
 | `RUSTY_CACHE` | the app binary | `off` turns the page and data cache off |
 | `RUSTY_CACHE_MAX_ENTRIES`, `RUSTY_CACHE_MAX_BYTES` | the app binary | in-memory cache bounds (default 1000 entries, 64 MiB) |
 | `RUSTY_CACHE_DISK` | the app binary | also store cached pages and data in this directory |
+| `RUSTY_MIGRATE` | the app binary | `0` skips applying `migrations/` at start (apps using `rusty::db`) |
+| `RUSTY_HEALTHCHECK_PATH` | `<app binary> --healthcheck` | the path the health check requests (default `/`) |
 | `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind binary is cached (default: the user cache directory) |
 | `RUSTY_TAILWIND_BIN` | `rusty` | use this Tailwind binary instead of downloading one |
 | `RUSTY_WASM_BINDGEN_BIN` | `rusty` | use this wasm-bindgen binary (same version as the `rusty` crate's) instead of downloading one |
@@ -754,7 +871,7 @@ Invalid project name. Fix: start with a letter, then letters, digits, `-` or `_`
 
 #### RUSTY-E041
 
-Unknown template. Fix: use `--template minimal`.
+Unknown template. Fix: use `--template minimal` (the default), `blog` or `api-sqlite`.
 
 #### RUSTY-E042
 
@@ -883,6 +1000,10 @@ A cached fetch failed. Fix: read the URL and status in the message; errors are n
 #### RUSTY-E093
 
 A background revalidation failed. Fix: the stale copy is still served and the next request retries; fix the error in the page named in the log line.
+
+#### RUSTY-E094
+
+No Dockerfile in the project. Fix: copy Dockerfile and .dockerignore from a fresh `rusty new` project into the project root.
 
 #### RUSTY-E099
 

@@ -4,6 +4,8 @@
 //! Workers (`rusty build --target workers` compiles this crate to WebAssembly).
 //! Declare shared modules here and import them with `use crate::module::Item;`.
 
+/// Starter components (nav, hero, feature grid, cards, CTA band, footer).
+pub mod components;
 mod islands;
 mod welcome;
 

@@ -58,7 +58,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E035", "Tailwind failed on app/globals.css", "fix the CSS error it reports in app/globals.css"),
     // rusty new.
     e("RUSTY-E040", "invalid project name", "start with a letter, then letters, digits, `-` or `_`"),
-    e("RUSTY-E041", "unknown template", "use `--template minimal`"),
+    e("RUSTY-E041", "unknown template", "use `--template minimal` (the default), `blog` or `api-sqlite`"),
     e("RUSTY-E042", "the directory is not empty", "choose a new name, or remove the directory"),
     // Streaming SSR.
     e("RUSTY-E050", "a <Suspense> section failed", "the nearest error.rs was rendered in its place; read the message and the file in the log line"),
@@ -96,6 +96,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E091", "the page cache could not store or read an entry", "the response was still served; check that RUSTY_CACHE_DISK is a writable directory, or the Cache API / `RUSTY_CACHE` KV binding on Workers"),
     e("RUSTY-E092", "a cached fetch failed", "read the URL and status in the message; errors are never cached, so the next call tries again"),
     e("RUSTY-E093", "a background revalidation failed", "the stale copy is still served and the next request retries; fix the error in the page named in the log line"),
+    e("RUSTY-E094", "no Dockerfile in the project", "copy Dockerfile and .dockerignore from a fresh `rusty new` project into the project root"),
     e("RUSTY-E099", "an internal I/O error", "check file permissions in the project; report it if it persists"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),

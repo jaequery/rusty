@@ -31,3 +31,13 @@ jobs:
         run: cargo clippy -p rusty --target wasm32-unknown-unknown --no-default-features --features workers,db -- -D warnings
       - name: cargo test
         run: cargo test --workspace
+
+  templates:
+    name: templates build and serve
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: rusty new + build + GET / for minimal, blog, api-sqlite
+        run: bash scripts/check-templates.sh

@@ -142,7 +142,7 @@ async fn dev(root: PathBuf, port: u16) -> Result {
     });
     say(
         || {
-            format!("rusty dev: ready on http://localhost:{port} (watching app/, src/, public/ and CSS; Ctrl-C to stop)")
+            format!("rusty dev: ready on http://localhost:{port} (watching app/, src/, public/, content/, migrations/ and CSS; Ctrl-C to stop)")
         },
         serde_json::json!({"event": "ready", "url": format!("http://localhost:{port}")}),
     );
@@ -150,7 +150,9 @@ async fn dev(root: PathBuf, port: u16) -> Result {
     // Watch files.
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher = notify::recommended_watcher(tx).map_err(|e| e.to_string())?;
-    for dir in ["app", "src", "public", ".rusty"] {
+    // content/ (the blog template's posts, compiled in) and migrations/ (applied when
+    // the app starts) rebuild and restart the app like source files.
+    for dir in ["app", "src", "public", "content", "migrations", ".rusty"] {
         let path = root.join(dir);
         if path.exists() {
             let _ = watcher.watch(&path, RecursiveMode::Recursive);
@@ -277,6 +279,7 @@ fn classify(root: &Path, batch: &[notify::Event]) -> Action {
             }
             let rebuild = r.ends_with(".rs")
                 || r == "Cargo.toml"
+                || ((r.starts_with("content/") || r.starts_with("migrations/")) && !path.is_dir())
                 || (r.starts_with("public/") && verb != "Edited")
                 || (r.starts_with("app/") && !path.is_dir());
             if rebuild {

@@ -5,6 +5,7 @@ mod capture;
 mod db;
 mod dev;
 mod diag;
+mod docker;
 mod doctor;
 mod islands;
 mod new;
@@ -35,7 +36,7 @@ enum Command {
     New {
         /// Project directory (and crate) name
         name: String,
-        /// Starter template
+        /// Starter template: minimal, blog or api-sqlite
         #[arg(long, default_value = "minimal")]
         template: String,
     },
@@ -66,6 +67,12 @@ enum Command {
     /// Check the toolchain, Tailwind, project layout, routes and build (read-only); exit 0 or 1
     Doctor {
         /// Print a JSON report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the `docker build` and `docker run` commands for the project's Dockerfile
+    Docker {
+        /// Print JSON: `image`, `build`, `run`, `rusty_src`
         #[arg(long)]
         json: bool,
     },
@@ -139,6 +146,7 @@ fn main() -> ExitCode {
         } => Err("`--json` is not supported with `--target workers` yet".into()),
         Command::Routes { json } => routes::run(json),
         Command::Doctor { json } => doctor::run(json),
+        Command::Docker { json } => docker::run(json),
         Command::Start { port } => build::start(port),
         Command::Preview {
             target: Target::Workers,

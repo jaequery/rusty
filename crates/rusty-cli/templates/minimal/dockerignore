@@ -1,0 +1,6 @@
+# Not sent to `docker build`: build output and local state are rebuilt in the image.
+target
+.rusty
+.wrangler
+.git
+node_modules

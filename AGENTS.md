@@ -25,12 +25,17 @@ crates/
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
   rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers],
-                    start, preview (wrangler dev), db migrate, routes, doctor, capture
+                    start, preview (wrangler dev), db migrate, routes, doctor, capture, docker
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
-    templates/minimal/   the starter project, embedded into the binary by build.rs
+    src/docker.rs   `rusty docker [--json]`: prints docker build/run for the generated Dockerfile
+    templates/minimal/   the base starter project (every template starts from it), embedded by build.rs:
+                         welcome page, src/components.rs (starter components), Dockerfile, .dockerignore
+    templates/blog/      overlay: content/posts/*.md, src/posts.rs, src/markdown.rs, /blog/[slug]
+    templates/api-sqlite/  overlay: migrations/0001_init.sql, src/items.rs, app/api/items/ CRUD
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
+scripts/check-templates.sh   CI: `rusty new` every template, build, serve, GET / = 200 plus per-template checks
 site/               Rusty's own site (home, docs from site/content/*.md, templates, changelog), built with
                     Rusty; a workspace member. When framework behaviour changes, update its docs too.
 .claude/skills/verify-app/   how to launch and drive a real Rusty app (also .agents/skills/verify-app/)
@@ -124,7 +129,19 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    `params!`). Rows go through `serde_json` objects so both backends deserialize the same way.
    `rusty db migrate` applies `migrations/*.sql` natively and records them in `d1_migrations`, the
    table wrangler and Fredrin hosting use on D1.
-11. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
+11. Templates (`crates/rusty-cli/src/new.rs`): `TEMPLATE_LIST` names each template, the base files it
+   drops and its `rusty` features. `templates/minimal/` is written first, then the template's overlay
+   directory on top (same path replaces). Placeholders: `{{name}}`, `{{crate_ident}}`, `{{rusty_dep}}`,
+   `{{rusty_build_dep}}`, `{{template}}`, `{{tailwind_version}}` and the Tailwind Linux checksums (the
+   Dockerfile pins the same Tailwind as `tailwind.rs`). A new directory under `templates/` must be added
+   to `TEMPLATE_LIST`, or `rusty new` cannot reach it.
+12. Docker: the template `Dockerfile` is cargo-chef → builder → css (pinned Tailwind) → distroless
+   `cc-debian12:nonroot`. `rusty::run` handles `--healthcheck` (GET / on 127.0.0.1:$PORT, exit 0/1) for
+   the `HEALTHCHECK`, and with feature `db` applies pending `migrations/*.sql` before listening
+   (`rusty::db::migrate`, same `d1_migrations` table; `RUSTY_MIGRATE=0` skips). Path dependencies on a
+   checkout are passed as the `rusty-src` build context (`rusty docker` prints it; `.dockerignore` at
+   the repo root keeps `target/` out). The image does not build islands yet (they render as static HTML).
+13. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
    Chromium headless with a throwaway profile and drives it over CDP with a sync WebSocket. It finds the
    browser through `RUSTY_CHROME`, then `PATH`, then the usual install locations, then Playwright's cache.
    `extract.js` runs in the page at 1440 px and 390 px and returns only lengths, sizes, roles and
@@ -192,6 +209,8 @@ utilities, and fill it with the person's own content.
 - `crates/rusty-build/src/{lib,errors}.rs`: scanning, coded errors and the error index.
 - `crates/rusty-cli/src/{new,dev,diag,doctor,routes}.rs`: the template contents (every code documented),
   change classification, diagnostics parsing, doctor checks and the routes table.
+- `scripts/check-templates.sh` (CI job `templates`): every template builds and serves `/`, the blog post
+  and 404, the api-sqlite create/list round-trip, and `--healthcheck`.
 
 To see a change in a real app, follow `.claude/skills/verify-app/SKILL.md` (build the CLI, `rusty new`
 in a temp directory, `rusty dev`, then curl or take a screenshot). Islands need a real browser:

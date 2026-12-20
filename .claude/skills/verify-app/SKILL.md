@@ -23,9 +23,10 @@ and a running verify session if there is one. It changes nothing. Exit code 0 me
 
 ```sh
 bash .claude/skills/verify-app/scripts/launch.sh          # PORT=3000 by default
+TEMPLATE=blog bash .claude/skills/verify-app/scripts/launch.sh       # or api-sqlite; default minimal
 ```
 
-It runs `cargo build -p rusty-cli` and `rusty new demo` in a new temp directory, then starts `rusty dev` in
+It runs `cargo build -p rusty-cli` and `rusty new demo --template $TEMPLATE` in a new temp directory, then starts `rusty dev` in
 the background. It waits until `GET /` returns **200** (the first build compiles dependencies: allow about
 2 minutes) and prints:
 
@@ -56,6 +57,7 @@ says what to check for each area:
 | Agent tooling: `/llms.txt`, `/_rusty/routes.json`, Markdown pages, `rusty doctor/routes`, coded `--json` diagnostics | [features/agent-tooling.md](features/agent-tooling.md) |
 | Islands: `#[island]`, WASM hydration, zero JS elsewhere, mismatch errors | [features/islands.md](features/islands.md) |
 | Cloudflare Workers build, `rusty preview`, `rusty::db` + migrations (native and D1) | [features/workers.md](features/workers.md) |
+| Templates (blog, api-sqlite), starter components, Docker (`rusty docker`, `--healthcheck`) | [features/templates.md](features/templates.md) |
 | Caching / ISR: `REVALIDATE`, `x-rusty-cache` HIT/MISS/STALE/BYPASS, `revalidate_path`/`revalidate_tag`, native and Workers | [features/caching.md](features/caching.md) |
 | Rusty's own site in `site/`: every page 200, docs from `content/`, `/llms.txt`, Markdown, Open Graph, Workers build | [features/site.md](features/site.md) |
 

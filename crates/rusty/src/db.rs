@@ -7,8 +7,9 @@
 //!   database bound as `DB` (`env.DB`), which Fredrin hosting provides.
 //!
 //! The schema lives in plain SQL files in `migrations/` (`0001_init.sql`, …),
-//! applied by `rusty db migrate` natively, by `rusty preview --target workers`
-//! locally, and by the host on deploy.
+//! applied natively when the app starts ([`migrate`], from `rusty::run`) and by
+//! `rusty db migrate`, by `rusty preview --target workers` locally, and by the
+//! host on deploy. All of them record applied files in `d1_migrations`.
 //!
 //! ```ignore
 //! use rusty::db::{db, params};
@@ -147,6 +148,18 @@ impl Db {
     }
 }
 
+/// Applies the `*.sql` files in `dir` that are not yet recorded in `d1_migrations`,
+/// in name order, each in its own transaction, and returns their names. Native only:
+/// on Workers the host (or wrangler) applies migrations to D1.
+///
+/// `rusty::run` calls it with `<root>/migrations` before listening, unless
+/// `RUSTY_MIGRATE=0`. A missing directory applies nothing. Fails with `RUSTY-E089`
+/// naming the file; nothing from that file is applied.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn migrate(dir: &std::path::Path) -> Result<Vec<String>> {
+    backend::migrate(&db()?, dir)
+}
+
 fn from_row<T: DeserializeOwned>(sql: &str, row: serde_json::Value) -> Result<T> {
     serde_json::from_value(row).map_err(|e| {
         Error::internal(format!(
@@ -252,6 +265,61 @@ mod backend {
                 "[RUSTY-E087] database unavailable: {e}"
             ))),
         }
+    }
+
+    pub(super) fn migrate(db: &Db, dir: &std::path::Path) -> Result<Vec<String>> {
+        let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
+            Ok(entries) => entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "sql"))
+                .collect(),
+            Err(_) => return Ok(Vec::new()),
+        };
+        files.sort();
+        with_conn(db, |conn| {
+            let open_err = |e: rusqlite::Error| {
+                Error::internal(format!("[RUSTY-E087] database unavailable: {e}"))
+            };
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS d1_migrations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT UNIQUE,
+                    applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
+                );",
+            )
+            .map_err(open_err)?;
+            let mut applied = Vec::new();
+            for file in files {
+                let name = file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let done: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM d1_migrations WHERE name = ?1)",
+                        [&name],
+                        |row| row.get(0),
+                    )
+                    .map_err(open_err)?;
+                if done {
+                    continue;
+                }
+                let fail = |e: &dyn std::fmt::Display| {
+                    Error::internal(format!(
+                        "[RUSTY-E089] migration migrations/{name} failed, nothing from it was applied: {e}"
+                    ))
+                };
+                let sql = std::fs::read_to_string(&file).map_err(|e| fail(&e))?;
+                let tx = conn.unchecked_transaction().map_err(|e| fail(&e))?;
+                tx.execute_batch(&sql).map_err(|e| fail(&e))?;
+                tx.execute("INSERT INTO d1_migrations (name) VALUES (?1)", [&name])
+                    .map_err(|e| fail(&e))?;
+                tx.commit().map_err(|e| fail(&e))?;
+                applied.push(name);
+            }
+            Ok(applied)
+        })
     }
 
     fn with_conn<T>(db: &Db, f: impl FnOnce(&Connection) -> T) -> T {

@@ -1,4 +1,8 @@
-//! `rusty new <name> [--template minimal]`.
+//! `rusty new <name> [--template minimal|blog|api-sqlite]`.
+//!
+//! `templates/minimal/` is the base every project starts from. Other templates are
+//! overlays: their files are written over the base (replacing files with the same
+//! path), and the base files they list in [`Template::drop`] are left out.
 
 use std::path::{Path, PathBuf};
 
@@ -6,24 +10,104 @@ use crate::Result;
 
 include!(concat!(env!("OUT_DIR"), "/templates.rs"));
 
+/// A starter template.
+pub struct Template {
+    /// `--template` value, and the directory under `templates/`.
+    pub name: &'static str,
+    /// One line for `rusty new --help`-style listings and AGENTS.md.
+    pub about: &'static str,
+    /// Base (minimal) files this template leaves out.
+    pub drop: &'static [&'static str],
+    /// Cargo features of the `rusty` dependency.
+    pub features: &'static [&'static str],
+}
+
+/// Every template, the default first.
+pub const TEMPLATE_LIST: &[Template] = &[
+    Template {
+        name: "minimal",
+        about: "the welcome page, one layout, an example API route and an example island",
+        drop: &[],
+        features: &["workers"],
+    },
+    Template {
+        name: "blog",
+        about: "Markdown posts in content/posts/ with front matter, an index and /blog/[slug] pages",
+        drop: &[
+            "src/welcome.rs",
+            "src/islands.rs",
+            "app/api/hello/route.rs",
+            "app/counter/page.rs",
+        ],
+        features: &["workers"],
+    },
+    Template {
+        name: "api-sqlite",
+        about: "CRUD API routes over rusty::db (SQLite natively, D1 on Workers) and a page listing rows",
+        drop: &[
+            "src/welcome.rs",
+            "src/islands.rs",
+            "app/api/hello/route.rs",
+            "app/counter/page.rs",
+        ],
+        features: &["workers", "db"],
+    },
+];
+
+fn embedded(name: &str) -> &'static [(&'static str, &'static [u8])] {
+    TEMPLATES
+        .iter()
+        .find(|(t, _)| *t == name)
+        .map(|(_, files)| *files)
+        .unwrap_or(&[])
+}
+
+/// The files of `template` (base plus overlay), sorted by path.
+pub fn template_files(template: &str) -> Result<Vec<(&'static str, &'static [u8])>> {
+    let Some(info) = TEMPLATE_LIST.iter().find(|t| t.name == template) else {
+        let names: Vec<&str> = TEMPLATE_LIST.iter().map(|t| t.name).collect();
+        return Err(format!(
+            "[RUSTY-E041] unknown template `{template}`; available: {}",
+            names.join(", ")
+        ));
+    };
+    let mut files: std::collections::BTreeMap<&str, &[u8]> = embedded("minimal")
+        .iter()
+        .filter(|(rel, _)| !info.drop.contains(rel))
+        .map(|(rel, bytes)| (*rel, *bytes))
+        .collect();
+    if info.name != "minimal" {
+        for (rel, bytes) in embedded(info.name) {
+            files.insert(rel, bytes);
+        }
+    }
+    Ok(files.into_iter().collect())
+}
+
 /// Files renamed on the way out (cargo would treat a real `Cargo.toml` inside the CLI crate as a package).
 fn output_name(rel: &str) -> String {
     match rel {
         "Cargo.toml.tmpl" => "Cargo.toml".into(),
         "gitignore" => ".gitignore".into(),
+        "dockerignore" => ".dockerignore".into(),
         other => other.into(),
     }
 }
 
 /// How a generated project depends on Rusty. The `rusty` dependency enables the
-/// `workers` feature: inert natively, it adds the Cloudflare Workers adapter when
+/// template's features (always `workers`; `db` for api-sqlite). `workers` is: inert natively, it adds the Cloudflare Workers adapter when
 /// `rusty build --target workers` compiles the app to wasm32.
 ///
 /// * `RUSTY_PATH=/path/to/rusty-checkout`: path dependencies on that checkout.
 /// * `RUSTY_GIT=https://...`: git dependencies.
 /// * otherwise, when this CLI was built from a checkout that still exists: path dependencies on it.
 /// * otherwise: the crates.io release matching this CLI.
-fn dependencies() -> (String, String) {
+fn dependencies(features: &[&str]) -> (String, String) {
+    let features = features
+        .iter()
+        .map(|f| format!("\"{f}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     let path_deps = |root: &Path| {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let p = |c: &str| {
@@ -34,7 +118,7 @@ fn dependencies() -> (String, String) {
         };
         (
             format!(
-                "rusty = {{ path = \"{}\", features = [\"workers\"] }}",
+                "rusty = {{ path = \"{}\", features = [{features}] }}",
                 p("rusty")
             ),
             format!("rusty-build = {{ path = \"{}\" }}", p("rusty-build")),
@@ -45,7 +129,7 @@ fn dependencies() -> (String, String) {
     }
     if let Ok(git) = std::env::var("RUSTY_GIT") {
         return (
-            format!("rusty = {{ git = \"{git}\", features = [\"workers\"] }}"),
+            format!("rusty = {{ git = \"{git}\", features = [{features}] }}"),
             format!("rusty-build = {{ git = \"{git}\" }}"),
         );
     }
@@ -55,7 +139,7 @@ fn dependencies() -> (String, String) {
     }
     let version = env!("CARGO_PKG_VERSION");
     (
-        format!("rusty = {{ version = \"{version}\", features = [\"workers\"] }}"),
+        format!("rusty = {{ version = \"{version}\", features = [{features}] }}"),
         format!("rusty-build = \"{version}\""),
     )
 }
@@ -79,16 +163,19 @@ fn crate_name(name: &str) -> Result<String> {
 
 /// Writes the template into `dir`, replacing placeholders.
 pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<PathBuf>> {
-    let Some((_, files)) = TEMPLATES.iter().find(|(t, _)| *t == template) else {
-        let names: Vec<&str> = TEMPLATES.iter().map(|(t, _)| *t).collect();
-        return Err(format!(
-            "[RUSTY-E041] unknown template `{template}`; available: {}",
-            names.join(", ")
-        ));
-    };
-    let (rusty_dep, build_dep) = dependencies();
+    let files = template_files(template)?;
+    let features = TEMPLATE_LIST
+        .iter()
+        .find(|t| t.name == template)
+        .map(|t| t.features)
+        .unwrap_or(&["workers"]);
+    let (rusty_dep, build_dep) = dependencies(features);
+    let (tw_x64, tw_arm64) = (
+        crate::tailwind::checksum("tailwindcss-linux-x64").unwrap_or_default(),
+        crate::tailwind::checksum("tailwindcss-linux-arm64").unwrap_or_default(),
+    );
     let mut written = Vec::new();
-    for (rel, bytes) in files.iter() {
+    for (rel, bytes) in files {
         let path = dir.join(output_name(rel));
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -103,6 +190,10 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
                 .replace("{{rusty_dep}}", &rusty_dep)
                 .replace("{{rusty_build_dep}}", &build_dep)
                 .replace("{{rusty_version}}", env!("CARGO_PKG_VERSION"))
+                .replace("{{template}}", template)
+                .replace("{{tailwind_version}}", crate::tailwind::VERSION)
+                .replace("{{tailwind_sha256_linux_x64}}", tw_x64)
+                .replace("{{tailwind_sha256_linux_arm64}}", tw_arm64)
                 .into_bytes()
         } else {
             bytes.to_vec()
@@ -127,14 +218,20 @@ pub fn run(name: &str, template: &str) -> Result {
         ));
     }
     let written = write_template(&dir, template, &crate_name)?;
+    let about = TEMPLATE_LIST
+        .iter()
+        .find(|t| t.name == template)
+        .map(|t| t.about)
+        .unwrap_or_default();
     println!(
-        "rusty: created {} ({} files, template `{template}`)",
+        "rusty: created {} ({} files, template `{template}`: {about})",
         dir.display(),
         written.len()
     );
     println!();
     println!("  cd {name}");
     println!("  rusty dev        # http://localhost:3000, reloads on save");
+    println!("  rusty docker     # the docker build / docker run commands");
     println!();
     println!("Read AGENTS.md for the conventions. The first build compiles dependencies (about a minute).");
     Ok(())

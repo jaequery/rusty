@@ -69,9 +69,10 @@ Shared code (components, data access) goes in `src/` modules declared in `src/li
 
 | Command | What it does |
 |---|---|
-| `rusty new <name> [--template minimal]` | create a project |
+| `rusty new <name> [--template minimal\|blog\|api-sqlite]` | create a project |
 | `rusty dev [--port 3000] [--json]` | dev server with live reload and an error overlay |
 | `rusty build [--json]` | minified CSS plus a release binary |
+| `rusty docker [--json]` | print the `docker build` / `docker run` commands for the project's Dockerfile |
 | `rusty start [--port 3000]` | run the release build |
 | `rusty routes [--json]` | the route table |
 | `rusty doctor [--json]` | read-only health check; exit 0 or 1 |

@@ -5,7 +5,11 @@
 @source "./";
 @source "../src";
 
-/* Design tokens: each becomes utilities, e.g. --color-accent → bg-accent, text-accent. */
+/* Design tokens: each becomes utilities, e.g. --color-accent → bg-accent, text-accent.
+   The welcome page and every starter component in src/components.rs use only these,
+   so changing a value here restyles the whole app. Keep the names; change the values.
+   ink = page background, panel = raised surfaces, line = borders, paper = main text,
+   muted/faint = secondary text, accent = links, buttons and highlights. */
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -17,6 +21,9 @@
   --color-muted: #9b988f;
   --color-faint: #6c6a64;
   --color-accent: #e8553a;
+
+  /* Corner radius of cards, buttons and panels (rounded-card). */
+  --radius-card: 0.375rem;
 
   /* `desk:` = the two-column layout from 900px up. */
   --breakpoint-desk: 56.25rem;

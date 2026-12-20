@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::diag::{self, Diagnostic};
 use crate::Result;
 
 /// The project root: the nearest directory (from the current one up) with `Cargo.toml` and `app/`.
@@ -26,14 +27,43 @@ pub fn root() -> Result<PathBuf> {
 pub struct BuildOutput {
     /// The app binary, when the build succeeded.
     pub binary: Option<PathBuf>,
-    /// Errors (rendered compiler messages, failed build-script output), plain text.
+    /// Errors (coded headline plus rendered compiler messages, failed build-script output), plain text.
     pub errors: String,
+    /// The same errors as coded diagnostics.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The `[package] name` from `Cargo.toml`, if it can be read.
+pub fn package_name(root: &Path) -> Option<String> {
+    let toml = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
+    let mut in_package = false;
+    for line in toml.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+        } else if in_package {
+            if let Some(value) = line.strip_prefix("name") {
+                let value = value.trim_start().strip_prefix('=')?.trim();
+                return Some(value.trim_matches('"').to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Runs `cargo build` (plus `--release` when asked), printing compiler messages as they come.
 pub fn cargo_build(root: &Path, release: bool) -> Result<BuildOutput> {
+    cargo(root, "build", release, true)
+}
+
+/// Runs `cargo check` without printing anything; for `rusty doctor`.
+pub fn cargo_check(root: &Path) -> Result<BuildOutput> {
+    cargo(root, "check", false, false)
+}
+
+fn cargo(root: &Path, subcommand: &str, release: bool, echo: bool) -> Result<BuildOutput> {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    cmd.arg("build")
+    cmd.arg(subcommand)
         .arg("--message-format=json")
         .current_dir(root);
     if release {
@@ -69,10 +99,12 @@ pub fn cargo_build(root: &Path, release: bool) -> Result<BuildOutput> {
             .iter()
             .any(|p| trimmed.starts_with(p));
             if !progress {
-                eprintln!("{line}");
+                if echo {
+                    eprintln!("{line}");
+                }
                 captured.push_str(&line);
                 captured.push('\n');
-            } else if trimmed.starts_with("Compiling") && !trimmed.contains("rusty") {
+            } else if echo && trimmed.starts_with("Compiling") && !trimmed.contains("rusty") {
                 // Keep the terminal quiet but show that dependencies are compiling.
                 eprintln!("{line}");
             }
@@ -81,6 +113,7 @@ pub fn cargo_build(root: &Path, release: bool) -> Result<BuildOutput> {
     });
 
     let mut errors = String::new();
+    let mut diagnostics = Vec::new();
     let mut binary = None;
     let prefix = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
     let stdout = child.stdout.take().expect("piped stdout");
@@ -93,16 +126,24 @@ pub fn cargo_build(root: &Path, release: bool) -> Result<BuildOutput> {
         };
         match msg["reason"].as_str() {
             Some("compiler-message") => {
-                let level = msg["message"]["level"].as_str().unwrap_or("");
+                let coded = Diagnostic::from_rustc(&msg["message"], &prefix);
                 if let Some(rendered) = msg["message"]["rendered"].as_str() {
                     // App files are compiled through absolute `#[path]`s; show them relative.
                     let rendered = rendered.replace(&prefix, "");
-                    let rendered = rendered.as_str();
-                    eprint!("{rendered}");
-                    if level == "error" {
-                        errors.push_str(rendered);
+                    let mut text = String::new();
+                    if let Some(d) = &coded {
+                        text.push_str(&d.human());
+                        text.push('\n');
+                    }
+                    text.push_str(&rendered);
+                    if echo {
+                        eprint!("{text}");
+                    }
+                    if coded.is_some() {
+                        errors.push_str(&text);
                     }
                 }
+                diagnostics.extend(coded);
             }
             Some("compiler-artifact") => {
                 let is_bin = msg["target"]["kind"]
@@ -120,22 +161,49 @@ pub fn cargo_build(root: &Path, release: bool) -> Result<BuildOutput> {
     let status = child.wait().map_err(|e| e.to_string())?;
     let captured = stderr_thread.join().unwrap_or_default();
     if status.success() {
+        if subcommand == "check" {
+            return Ok(BuildOutput {
+                binary: None,
+                errors: String::new(),
+                diagnostics: Vec::new(),
+            });
+        }
         if binary.is_none() {
             return Err("[RUSTY-E022] cargo built no binary: does src/main.rs exist?".into());
         }
         return Ok(BuildOutput {
             binary,
             errors: String::new(),
+            diagnostics: Vec::new(),
         });
+    }
+    // A failed build script (routing errors from rusty-build) reports on stderr.
+    for d in diag::from_stderr(&captured) {
+        if !diagnostics.contains(&d) {
+            errors.push_str(&d.human());
+            errors.push('\n');
+            diagnostics.push(d);
+        }
     }
     if !captured.trim().is_empty() {
         errors.push_str(&captured);
     }
     if errors.trim().is_empty() {
-        errors = format!("cargo build failed ({status})");
+        errors = format!("cargo {subcommand} failed ({status})");
+    }
+    if diagnostics.is_empty() {
+        let first = captured
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("error"))
+            .unwrap_or("see the cargo output");
+        diagnostics.push(Diagnostic::from_message(&format!(
+            "[RUSTY-E023] cargo {subcommand} failed: {first}"
+        )));
     }
     Ok(BuildOutput {
         binary: None,
         errors,
+        diagnostics,
     })
 }

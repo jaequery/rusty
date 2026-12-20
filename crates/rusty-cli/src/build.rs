@@ -3,26 +3,67 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use crate::diag::{self, Diagnostic};
 use crate::{project, tailwind, Result};
 
 /// Where `rusty build` records the release binary for `rusty start`.
 const BIN_RECORD: &str = ".rusty/release-bin";
 
+/// `rusty build [--json]`. With `--json`, stdout gets one JSON report:
+/// `{"ok": bool, "binary": path|null, "diagnostics": [...]}`; people's output goes to stderr.
+pub fn run(json: bool) -> Result {
+    let result = build(json);
+    if json {
+        let (binary, diagnostics) = match &result {
+            Ok(b) => (Some(b.to_string_lossy().to_string()), Vec::new()),
+            Err(d) => (None, d.clone()),
+        };
+        let report = serde_json::json!({
+            "ok": result.is_ok(),
+            "binary": binary,
+            "diagnostics": diag::to_json(&diagnostics),
+        });
+        println!("{report}");
+        return result.map(|_| ()).map_err(|_| String::new());
+    }
+    match result {
+        Ok(_) => Ok(()),
+        // Compiler errors were already printed as they came; finish with the summary.
+        Err(diagnostics) => Err(diagnostics
+            .last()
+            .map(Diagnostic::human)
+            .unwrap_or_default()),
+    }
+}
+
 /// Minified CSS plus `cargo build --release`. Returns the binary path.
-pub fn run() -> Result<PathBuf> {
-    let root = project::root()?;
-    tailwind::build(&root, true)?;
-    println!("rusty: built {} (minified)", tailwind::OUTPUT);
-    let out = project::cargo_build(&root, true)?;
-    let Some(binary) = out.binary else {
-        return Err("[RUSTY-E023] release build failed (errors above)".into());
+fn build(json: bool) -> std::result::Result<PathBuf, Vec<Diagnostic>> {
+    let coded = |e: String| vec![Diagnostic::from_message(&e)];
+    let say = |line: String| {
+        if json {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
     };
-    std::fs::create_dir_all(root.join(".rusty")).map_err(|e| e.to_string())?;
-    std::fs::write(root.join(BIN_RECORD), binary.to_string_lossy().as_bytes())
-        .map_err(|e| e.to_string())?;
-    println!("rusty: built {}", binary.display());
-    println!(
+    let root = project::root().map_err(coded)?;
+    tailwind::build(&root, true).map_err(coded)?;
+    say(format!("rusty: built {} (minified)", tailwind::OUTPUT));
+    let out = project::cargo_build(&root, true).map_err(coded)?;
+    let Some(binary) = out.binary else {
+        let mut diagnostics = out.diagnostics;
+        diagnostics.push(Diagnostic::from_message(
+            "[RUSTY-E023] release build failed (errors above)",
+        ));
+        return Err(diagnostics);
+    };
+    let io = |e: std::io::Error| coded(format!("[RUSTY-E099] {e}"));
+    std::fs::create_dir_all(root.join(".rusty")).map_err(io)?;
+    std::fs::write(root.join(BIN_RECORD), binary.to_string_lossy().as_bytes()).map_err(io)?;
+    say(format!("rusty: built {}", binary.display()));
+    say(
         "rusty: run it with `rusty start` (from this directory, so public/ and .rusty/ are found)"
+            .into(),
     );
     Ok(binary)
 }

@@ -9,10 +9,16 @@
 //!   itself never ships it. Bodies are passed through chunk by chunk, so streamed
 //!   pages (`<Suspense>`) stay streamed.
 //! * While the last build failed, every request gets the error overlay (500).
+//!
+//! With `--json`, stdout carries one JSON object per line instead of the usual messages:
+//! `{"event":"ready","url":..}`, `{"event":"change","change":..,"file":..}`,
+//! `{"event":"build","ok":true,"ms":..}`, `{"event":"build","ok":false,"diagnostics":[..]}`,
+//! `{"event":"css"}`, `{"event":"warning","diagnostics":[..]}` and `{"event":"stopping"}`.
 
 use std::convert::Infallible;
 use std::net::{SocketAddr, TcpListener as StdListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,7 +32,20 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use notify::{EventKind, RecursiveMode, Watcher};
 use tokio::sync::broadcast;
 
+use crate::diag::{self, Diagnostic};
 use crate::{project, tailwind, Result};
+
+/// `--json`: print NDJSON events instead of messages.
+static JSON: AtomicBool = AtomicBool::new(false);
+
+/// Prints `human` to stdout, or `event` as one JSON line under `--json`.
+fn say(human: impl FnOnce() -> String, event: serde_json::Value) {
+    if JSON.load(Ordering::Relaxed) {
+        println!("{event}");
+    } else {
+        println!("{}", human());
+    }
+}
 
 /// The dev-only live reload script (no other JavaScript is added to pages).
 const RELOAD_SCRIPT: &str = r#"<script data-rusty-dev>(()=>{let id;const es=new EventSource("/_rusty/dev/events");es.onmessage=e=>{const d=e.data;if(d.startsWith("hello:")){if(id&&id!==d)location.reload();id=d}else if(d==="reload")location.reload();else if(d==="css")for(const l of document.querySelectorAll('link[rel="stylesheet"]')){const u=new URL(l.href);u.searchParams.set("t",Date.now());l.href=u.href}}})()</script>"#;
@@ -55,7 +74,8 @@ struct Change {
     rebuild_ms: u128,
 }
 
-pub fn run(port: u16) -> Result {
+pub fn run(port: u16, json: bool) -> Result {
+    JSON.store(json, Ordering::Relaxed);
     let root = project::root()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -74,7 +94,16 @@ async fn dev(root: PathBuf, port: u16) -> Result {
     let mut _tailwind = None;
     match tailwind::build(&root, false).and_then(|_| tailwind::watch(&root)) {
         Ok(child) => _tailwind = child,
-        Err(e) => eprintln!("rusty: warning: {e}\nrusty: continuing without Tailwind CSS"),
+        Err(e) => {
+            eprintln!("rusty: warning: {e}\nrusty: continuing without Tailwind CSS");
+            if JSON.load(Ordering::Relaxed) {
+                let d = [Diagnostic::from_message(&e)];
+                println!(
+                    "{}",
+                    serde_json::json!({"event": "warning", "diagnostics": diag::to_json(&d)})
+                );
+            }
+        }
     }
 
     let (events, _) = broadcast::channel(16);
@@ -84,7 +113,10 @@ async fn dev(root: PathBuf, port: u16) -> Result {
         session: format!("{}-{}", std::process::id(), now_ms()),
     });
 
-    println!("rusty dev: building {}", root.display());
+    say(
+        || format!("rusty dev: building {}", root.display()),
+        serde_json::json!({"event": "building", "root": root}),
+    );
     let mut app: Option<tokio::process::Child> = None;
     rebuild(&root, &shared, &mut app, Change::default()).await;
 
@@ -107,7 +139,12 @@ async fn dev(root: PathBuf, port: u16) -> Result {
             });
         }
     });
-    println!("rusty dev: ready on http://localhost:{port} (watching app/, src/, public/ and CSS; Ctrl-C to stop)");
+    say(
+        || {
+            format!("rusty dev: ready on http://localhost:{port} (watching app/, src/, public/ and CSS; Ctrl-C to stop)")
+        },
+        serde_json::json!({"event": "ready", "url": format!("http://localhost:{port}")}),
+    );
 
     // Watch files.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -144,18 +181,27 @@ async fn dev(root: PathBuf, port: u16) -> Result {
         match classify(&root, &batch) {
             Action::None => {}
             Action::Css => {
+                if JSON.load(Ordering::Relaxed) {
+                    println!("{}", serde_json::json!({"event": "css"}));
+                }
                 let _ = shared.events.send("css".into());
             }
             Action::Reload => {
                 let _ = shared.events.send("reload".into());
             }
             Action::Rebuild(change) => {
-                println!("rusty dev: {}, rebuilding", change.description);
+                say(
+                    || format!("rusty dev: {}, rebuilding", change.description),
+                    serde_json::json!({"event": "change", "change": change.description, "file": change.file}),
+                );
                 rebuild(&root, &shared, &mut app, change).await;
             }
         }
     }
-    println!("rusty dev: stopping");
+    say(
+        || "rusty dev: stopping".into(),
+        serde_json::json!({"event": "stopping"}),
+    );
     if let Some(mut child) = app {
         let _ = child.kill().await;
     }
@@ -282,12 +328,12 @@ async fn rebuild(
         Ok(out) => match out.binary {
             Some(b) => b,
             None => {
-                fail(shared, out.errors);
+                fail(shared, out.errors, out.diagnostics);
                 return;
             }
         },
         Err(e) => {
-            fail(shared, e);
+            fail_coded(shared, e);
             return;
         }
     };
@@ -296,7 +342,7 @@ async fn rebuild(
         let _ = old.kill().await;
     }
     let Some(port) = free_port() else {
-        fail(shared, "[RUSTY-E013] no free local port for the app".into());
+        fail_coded(shared, "[RUSTY-E013] no free local port for the app".into());
         return;
     };
     let mut cmd = tokio::process::Command::new(&binary);
@@ -319,7 +365,7 @@ async fn rebuild(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            fail(
+            fail_coded(
                 shared,
                 format!("[RUSTY-E025] cannot run {}: {e}", binary.display()),
             );
@@ -334,14 +380,14 @@ async fn rebuild(
             break;
         }
         if let Ok(Some(status)) = child.try_wait() {
-            fail(
+            fail_coded(
                 shared,
                 format!("[RUSTY-E026] the app exited during startup ({status}); see the terminal"),
             );
             return;
         }
         if Instant::now() > deadline {
-            fail(
+            fail_coded(
                 shared,
                 "[RUSTY-E027] the app did not start listening within 30 s".into(),
             );
@@ -356,16 +402,35 @@ async fn rebuild(
     }
     *app = Some(child);
     let ms = started.elapsed().as_millis();
-    if change.description.is_empty() {
-        println!("rusty dev: built in {ms} ms");
-    } else {
-        println!("rusty dev: {} → reloaded in {ms} ms", change.description);
-    }
+    say(
+        || {
+            if change.description.is_empty() {
+                format!("rusty dev: built in {ms} ms")
+            } else {
+                format!("rusty dev: {} → reloaded in {ms} ms", change.description)
+            }
+        },
+        serde_json::json!({"event": "build", "ok": true, "ms": ms, "change": change.description, "file": change.file}),
+    );
     let _ = shared.events.send("reload".into());
 }
 
-fn fail(shared: &Arc<Shared>, errors: String) {
+/// A failure described by one coded CLI message.
+fn fail_coded(shared: &Arc<Shared>, message: String) {
+    let d = Diagnostic::from_message(&message);
+    // Compiler errors are printed as cargo reports them; these come from the CLI itself.
+    eprintln!("rusty dev: {}", d.human());
+    fail(shared, d.human(), vec![d]);
+}
+
+fn fail(shared: &Arc<Shared>, errors: String, diagnostics: Vec<Diagnostic>) {
     eprintln!("rusty dev: build failed; the browser shows the error until the next good build");
+    if JSON.load(Ordering::Relaxed) {
+        println!(
+            "{}",
+            serde_json::json!({"event": "build", "ok": false, "diagnostics": diag::to_json(&diagnostics)})
+        );
+    }
     shared.status.lock().unwrap().error = Some(errors);
     let _ = shared.events.send("reload".into());
 }

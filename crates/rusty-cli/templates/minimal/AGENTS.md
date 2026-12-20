@@ -9,11 +9,14 @@ files in `app/`. This file is the contract for coding agents; follow it exactly.
 | Command | What it does |
 |---|---|
 | `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `public/` and CSS, rebuilds and reloads the browser. Compile errors appear in the terminal and in the browser. |
-| `rusty build` | Minified CSS plus `cargo build --release`. |
+| `rusty dev --json` | The same, printing one JSON event per line on stdout: `ready`, `change`, `build` (`ok`, `ms`, or `diagnostics`), `css`, `stopping`. |
+| `rusty build [--json]` | Minified CSS plus `cargo build --release`. `--json` prints `{"ok","binary","diagnostics"}` on stdout. |
 | `rusty start` | Runs the release build (`--port N`). Run it from the project root. |
+| `rusty routes [--json]` | The route table: every page, API route and layout with its methods, params and file. `--json` is exactly what `/_rusty/routes.json` serves. |
+| `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
 | `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
 | `cargo check` | The fastest way to type-check without running anything. |
-| `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. |
+| `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
 The first build compiles dependencies (about a minute); later rebuilds take about a second.
 
@@ -284,6 +287,35 @@ owner's permission). It sends no cookies and downloads no assets.
 
 **Static files.** Put them in `public/`. `public/img/logo.svg` is served at `/img/logo.svg`.
 
+## Machine-readable endpoints
+
+| Endpoint | What it serves |
+|---|---|
+| `/AGENTS.md` | this file |
+| `/llms.txt` | an index of the docs, every page and every API route ([llms.txt](https://llmstxt.org) format). Always served. |
+| `/_rusty/routes.json` | the route table (same as `rusty routes --json`). Served under `rusty dev`; in production only with `RUSTY_EXPOSE_ROUTES=1`. |
+| any page with `Accept: text/markdown` | the page converted to Markdown (headings, links, lists, tables, code), `content-type: text/markdown`. Pages send `Vary: Accept`. |
+
+`/_rusty/routes.json` looks like this. `kind` is `page`, `route` (API) or `layout`; `layouts` is the chain that wraps
+the entry, outermost first:
+
+```json
+{
+  "app": "{{name}}",
+  "routes": [
+    { "path": "/", "kind": "layout", "methods": [], "params": [], "file": "app/layout.rs", "layouts": [], "async": false },
+    { "path": "/", "kind": "page", "methods": ["GET", "HEAD"], "params": [], "file": "app/page.rs", "layouts": ["app/layout.rs"], "async": false },
+    { "path": "/api/hello", "kind": "route", "methods": ["GET"], "params": [], "file": "app/api/hello/route.rs", "layouts": [], "async": true }
+  ],
+  "not_found": null,
+  "error": null
+}
+```
+
+To add to `/llms.txt`, create `app/llms.txt`: its contents are appended to the generated index (use `## Section`
+headings and `- [name](url): notes` lists). To replace the index, call `app().with_llms_txt(include_str!("../llms.txt"))`
+in `src/main.rs`. A file at `public/llms.txt` is served instead of both.
+
 ## Conventions
 
 - Start every route file with `use rusty::prelude::*;`.
@@ -294,8 +326,20 @@ owner's permission). It sends no cookies and downloads no assets.
 
 ## Error codes
 
-`RUSTY-E0xx` codes come from routing and the CLI, `RUSTY-V0xx` from `view!`. Each message names the
-file and line. Common ones:
+`RUSTY-E0xx` codes come from routing, the CLI and the runtime, `RUSTY-V0xx` from `view!` and `#[component]`.
+Codes are stable: a code never changes its meaning. Every diagnostic names the file and line, a hint and a docs
+anchor into this file (`AGENTS.md#rusty-e005`):
+
+```
+[RUSTY-E070] app/page.rs:10:23: mismatched types (rustc E0308)
+  hint: fix the Rust error at the file and line shown; `rustc --explain <code>` explains the rustc code
+  docs: AGENTS.md#rusty-e070
+```
+
+With `--json` (`rusty build`, `rusty dev`, `rusty routes`, `rusty doctor`) the same diagnostic is
+`{"code","message","file","line","column","rustc_code","hint","docs"}`. Any Rust compile error in your code is
+`RUSTY-E070` (the rustc code is kept in `rustc_code`); `view!` errors keep their `RUSTY-V0xx` code.
+The most common:
 
 | Code | Meaning |
 |---|---|
@@ -311,9 +355,12 @@ file and line. Common ones:
 | `RUSTY-E050` | a `<Suspense>` section failed; the nearest `error.rs` was rendered in its place |
 | `RUSTY-E060` | `rusty capture` found no Chrome or Chromium (install one, or set `RUSTY_CHROME`) |
 | `RUSTY-E063` | `robots.txt` does not allow capturing that page |
+| `RUSTY-E070` | the app does not compile (any rustc error; see the file and line) |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
+
+Every code is listed in the [error index](#error-index) at the end of this file.
 
 ## Templates
 
@@ -326,6 +373,233 @@ global CSS and an example API route.
 |---|---|---|
 | `PORT`, `HOST` | the app binary | listen address (default `127.0.0.1:3000`; use `HOST=0.0.0.0` in containers) |
 | `RUSTY_ROOT` | the app binary | project root holding `public/` and `.rusty/` (default: the current directory) |
+| `RUSTY_EXPOSE_ROUTES` | the app binary | `1` serves `/_rusty/routes.json` outside `rusty dev` |
 | `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind binary is cached (default: the user cache directory) |
 | `RUSTY_TAILWIND_BIN` | `rusty` | use this Tailwind binary instead of downloading one |
 | `RUSTY_CHROME` | `rusty capture` | the Chrome or Chromium binary to drive (default: found on `PATH`, in the usual install locations or in Playwright's cache) |
+
+## Error index
+
+#### RUSTY-E001
+
+No app/ directory. Fix: create app/page.rs with `pub fn page() -> View`.
+
+#### RUSTY-E002
+
+Page.rs has no `pub fn page`. Fix: add `pub fn page() -> View` or `pub async fn page(req: &Request) -> View`.
+
+#### RUSTY-E003
+
+Route.rs exports no handlers. Fix: add `pub async fn GET(req: Request) -> Response` (or POST, PUT, PATCH, DELETE, HEAD, OPTIONS).
+
+#### RUSTY-E004
+
+The function is not public. Fix: write `pub fn` instead of `fn`.
+
+#### RUSTY-E005
+
+Two files map to the same URL. Fix: rename or remove one of the folders; `[a]` and `[b]` at the same level are the same route.
+
+#### RUSTY-E006
+
+Page.rs and route.rs in the same folder. Fix: a URL is either a page or an API route: move one of them into another folder.
+
+#### RUSTY-E007
+
+A catch-all folder is not last. Fix: `[...rest]` must be the last segment: move the folders below it elsewhere.
+
+#### RUSTY-E008
+
+Invalid folder name. Fix: use letters, digits, `-`, `.`, `[param]`, `[...rest]` or `(group)`; parameter names must be identifiers.
+
+#### RUSTY-E009
+
+Wrong number of arguments. Fix: use one of the signatures in AGENTS.md: `page()`, `page(req: &Request)`, `layout(children: View)`, `GET(req: Request)`.
+
+#### RUSTY-E010
+
+PORT is not a number. Fix: set PORT to a port number, e.g. `PORT=3000`.
+
+#### RUSTY-E011
+
+HOST is not an IP address. Fix: set HOST to an IP address, e.g. `HOST=0.0.0.0` in containers.
+
+#### RUSTY-E012
+
+The port is in use. Fix: stop the other server, or pass `--port 3001`.
+
+#### RUSTY-E013
+
+No free local port. Fix: free some local ports and run `rusty dev` again.
+
+#### RUSTY-E020
+
+Not inside a Rusty project. Fix: run the command from a directory with Cargo.toml and app/, or create one with `rusty new my-app`.
+
+#### RUSTY-E021
+
+Cargo is not installed. Fix: install Rust from https://rustup.rs.
+
+#### RUSTY-E022
+
+Cargo built no binary. Fix: make sure src/main.rs exists and calls `rusty::run(app())`.
+
+#### RUSTY-E023
+
+The build failed. Fix: fix the errors listed with it; `rusty build --json` lists them as JSON.
+
+#### RUSTY-E024
+
+No release build. Fix: run `rusty build` before `rusty start`.
+
+#### RUSTY-E025
+
+The app binary could not run. Fix: rebuild with `rusty build`; check that the binary exists and is executable.
+
+#### RUSTY-E026
+
+The app exited during startup. Fix: read the panic or error in the terminal; often a bad PORT/HOST or a panic in main.
+
+#### RUSTY-E027
+
+The app did not start listening. Fix: make sure src/main.rs calls `rusty::run(app())` and does not block before it.
+
+#### RUSTY-E028
+
+A required project file is missing. Fix: restore it from a fresh `rusty new` project: Cargo.toml, build.rs, src/main.rs and app/ are required.
+
+#### RUSTY-E030
+
+No Tailwind binary for this platform. Fix: set RUSTY_TAILWIND_BIN to a tailwindcss v4 binary.
+
+#### RUSTY-E031
+
+No cache directory. Fix: set RUSTY_CACHE_DIR to a writable directory.
+
+#### RUSTY-E032
+
+Tailwind could not be downloaded. Fix: check the network, or set RUSTY_TAILWIND_BIN to a local tailwindcss binary.
+
+#### RUSTY-E033
+
+Tailwind failed its checksum. Fix: delete the cached binary and run `rusty dev` again; never skip the checksum.
+
+#### RUSTY-E034
+
+Tailwind could not run. Fix: check the binary in the cache (or RUSTY_TAILWIND_BIN) is executable.
+
+#### RUSTY-E035
+
+Tailwind failed on app/globals.css. Fix: fix the CSS error it reports in app/globals.css.
+
+#### RUSTY-E040
+
+Invalid project name. Fix: start with a letter, then letters, digits, `-` or `_`.
+
+#### RUSTY-E041
+
+Unknown template. Fix: use `--template minimal`.
+
+#### RUSTY-E042
+
+The directory is not empty. Fix: choose a new name, or remove the directory.
+
+#### RUSTY-E050
+
+A <Suspense> section failed. Fix: the nearest error.rs was rendered in its place; read the message and the file in the log line.
+
+#### RUSTY-E060
+
+No Chrome or Chromium for `rusty capture`. Fix: install Chrome or Chromium, or set RUSTY_CHROME to its binary.
+
+#### RUSTY-E061
+
+The browser failed during `rusty capture`. Fix: read the browser output in the message; try again, or point RUSTY_CHROME at another Chrome or Chromium.
+
+#### RUSTY-E062
+
+Robots.txt could not be read. Fix: capturing is not allowed without it; pass --respect-robots=false only for a site you own or may crawl.
+
+#### RUSTY-E063
+
+Robots.txt does not allow capturing that page. Fix: capture a page you may crawl.
+
+#### RUSTY-E064
+
+Not a page URL. Fix: pass a full http(s) URL, e.g. `rusty capture https://example.com`.
+
+#### RUSTY-E065
+
+The page could not be captured. Fix: check the URL loads in a browser; slow pages must finish loading within 30 s.
+
+#### RUSTY-E066
+
+The capture could not be written. Fix: check that design/refs/ in the project is writable.
+
+#### RUSTY-E070
+
+The app does not compile. Fix: fix the Rust error at the file and line shown; `rustc --explain <code>` explains the rustc code.
+
+#### RUSTY-E099
+
+An internal I/O error. Fix: check file permissions in the project; report it if it persists.
+
+#### RUSTY-E500
+
+A page or handler failed at runtime. Fix: read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures.
+
+#### RUSTY-V001
+
+Closing tag without an opening tag. Fix: remove the stray `</tag>` or add the opening tag.
+
+#### RUSTY-V002
+
+Unquoted text in view!. Fix: quote text (`<p>"Hello"</p>`) and put expressions in braces (`{value}`).
+
+#### RUSTY-V003
+
+Malformed doctype. Fix: write exactly `<!DOCTYPE html>`.
+
+#### RUSTY-V004
+
+Unclosed element, fragment or component. Fix: add the closing tag, or write `<tag />`.
+
+#### RUSTY-V005
+
+Mismatched closing tag. Fix: close the innermost open tag first.
+
+#### RUSTY-V006
+
+Invalid component prop name. Fix: props must be Rust identifiers like `title`.
+
+#### RUSTY-V007
+
+Expected an attribute. Fix: write `name="value"`, a bare `name`, `>` or `/>`.
+
+#### RUSTY-V008
+
+Invalid attribute value. Fix: use a "string", a literal, a name, or {expression}.
+
+#### RUSTY-V009
+
+Unsupported literal in an attribute. Fix: use a string, number or bool, or an {expression}.
+
+#### RUSTY-V010
+
+#[component] takes no arguments. Fix: write `#[component]` on its own.
+
+#### RUSTY-V011
+
+Async component. Fix: components are synchronous: load data in the page and pass it as a prop.
+
+#### RUSTY-V012
+
+A component cannot take self. Fix: write a free function: `#[component] pub fn Card(title: String) -> View`.
+
+#### RUSTY-V013
+
+Invalid component prop pattern. Fix: props must be plain names, like `title: String`.
+
+#### RUSTY-V014
+
+<Suspense> misuse. Fix: write `<Suspense fallback={view! { .. }}>children</Suspense>`: `fallback` is the only prop and children are required.

@@ -1,0 +1,157 @@
+//! The index of every `RUSTY-*` error code: what it means and how to fix it.
+//!
+//! Codes are stable: once published, a code keeps its meaning and is never
+//! renumbered. Add new codes at the end of their range. Each code has a heading
+//! `#### RUSTY-E005` in the project's `AGENTS.md` (the docs anchor), and a test in
+//! `rusty-cli` checks that the template documents every code listed here.
+
+/// One entry of the error index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ErrorInfo {
+    /// The stable code: `RUSTY-E005`.
+    pub code: &'static str,
+    /// What went wrong, in a few words.
+    pub title: &'static str,
+    /// How to fix it.
+    pub hint: &'static str,
+}
+
+const fn e(code: &'static str, title: &'static str, hint: &'static str) -> ErrorInfo {
+    ErrorInfo { code, title, hint }
+}
+
+/// Every code Rusty emits. `RUSTY-E0xx`: routing, the CLI and the runtime.
+/// `RUSTY-V0xx`: the `view!` and `#[component]` macros.
+pub const ERRORS: &[ErrorInfo] = &[
+    // Routing (rusty-build).
+    e("RUSTY-E001", "no app/ directory", "create app/page.rs with `pub fn page() -> View`"),
+    e("RUSTY-E002", "page.rs has no `pub fn page`", "add `pub fn page() -> View` or `pub async fn page(req: &Request) -> View`"),
+    e("RUSTY-E003", "route.rs exports no handlers", "add `pub async fn GET(req: Request) -> Response` (or POST, PUT, PATCH, DELETE, HEAD, OPTIONS)"),
+    e("RUSTY-E004", "the function is not public", "write `pub fn` instead of `fn`"),
+    e("RUSTY-E005", "two files map to the same URL", "rename or remove one of the folders; `[a]` and `[b]` at the same level are the same route"),
+    e("RUSTY-E006", "page.rs and route.rs in the same folder", "a URL is either a page or an API route: move one of them into another folder"),
+    e("RUSTY-E007", "a catch-all folder is not last", "`[...rest]` must be the last segment: move the folders below it elsewhere"),
+    e("RUSTY-E008", "invalid folder name", "use letters, digits, `-`, `.`, `[param]`, `[...rest]` or `(group)`; parameter names must be identifiers"),
+    e("RUSTY-E009", "wrong number of arguments", "use one of the signatures in AGENTS.md: `page()`, `page(req: &Request)`, `layout(children: View)`, `GET(req: Request)`"),
+    // Native server (rusty).
+    e("RUSTY-E010", "PORT is not a number", "set PORT to a port number, e.g. `PORT=3000`"),
+    e("RUSTY-E011", "HOST is not an IP address", "set HOST to an IP address, e.g. `HOST=0.0.0.0` in containers"),
+    e("RUSTY-E012", "the port is in use", "stop the other server, or pass `--port 3001`"),
+    e("RUSTY-E013", "no free local port", "free some local ports and run `rusty dev` again"),
+    // CLI: project and build.
+    e("RUSTY-E020", "not inside a Rusty project", "run the command from a directory with Cargo.toml and app/, or create one with `rusty new my-app`"),
+    e("RUSTY-E021", "cargo is not installed", "install Rust from https://rustup.rs"),
+    e("RUSTY-E022", "cargo built no binary", "make sure src/main.rs exists and calls `rusty::run(app())`"),
+    e("RUSTY-E023", "the build failed", "fix the errors listed with it; `rusty build --json` lists them as JSON"),
+    e("RUSTY-E024", "no release build", "run `rusty build` before `rusty start`"),
+    e("RUSTY-E025", "the app binary could not run", "rebuild with `rusty build`; check that the binary exists and is executable"),
+    e("RUSTY-E026", "the app exited during startup", "read the panic or error in the terminal; often a bad PORT/HOST or a panic in main"),
+    e("RUSTY-E027", "the app did not start listening", "make sure src/main.rs calls `rusty::run(app())` and does not block before it"),
+    e("RUSTY-E028", "a required project file is missing", "restore it from a fresh `rusty new` project: Cargo.toml, build.rs, src/main.rs and app/ are required"),
+    // Tailwind.
+    e("RUSTY-E030", "no Tailwind binary for this platform", "set RUSTY_TAILWIND_BIN to a tailwindcss v4 binary"),
+    e("RUSTY-E031", "no cache directory", "set RUSTY_CACHE_DIR to a writable directory"),
+    e("RUSTY-E032", "Tailwind could not be downloaded", "check the network, or set RUSTY_TAILWIND_BIN to a local tailwindcss binary"),
+    e("RUSTY-E033", "Tailwind failed its checksum", "delete the cached binary and run `rusty dev` again; never skip the checksum"),
+    e("RUSTY-E034", "Tailwind could not run", "check the binary in the cache (or RUSTY_TAILWIND_BIN) is executable"),
+    e("RUSTY-E035", "Tailwind failed on app/globals.css", "fix the CSS error it reports in app/globals.css"),
+    // rusty new.
+    e("RUSTY-E040", "invalid project name", "start with a letter, then letters, digits, `-` or `_`"),
+    e("RUSTY-E041", "unknown template", "use `--template minimal`"),
+    e("RUSTY-E042", "the directory is not empty", "choose a new name, or remove the directory"),
+    // Streaming SSR.
+    e("RUSTY-E050", "a <Suspense> section failed", "the nearest error.rs was rendered in its place; read the message and the file in the log line"),
+    // rusty capture.
+    e("RUSTY-E060", "no Chrome or Chromium for `rusty capture`", "install Chrome or Chromium, or set RUSTY_CHROME to its binary"),
+    e("RUSTY-E061", "the browser failed during `rusty capture`", "read the browser output in the message; try again, or point RUSTY_CHROME at another Chrome or Chromium"),
+    e("RUSTY-E062", "robots.txt could not be read", "capturing is not allowed without it; pass --respect-robots=false only for a site you own or may crawl"),
+    e("RUSTY-E063", "robots.txt does not allow capturing that page", "capture a page you may crawl"),
+    e("RUSTY-E064", "not a page URL", "pass a full http(s) URL, e.g. `rusty capture https://example.com`"),
+    e("RUSTY-E065", "the page could not be captured", "check the URL loads in a browser; slow pages must finish loading within 30 s"),
+    e("RUSTY-E066", "the capture could not be written", "check that design/refs/ in the project is writable"),
+    // Compiling the app.
+    e("RUSTY-E070", "the app does not compile", "fix the Rust error at the file and line shown; `rustc --explain <code>` explains the rustc code"),
+    e("RUSTY-E099", "an internal I/O error", "check file permissions in the project; report it if it persists"),
+    // Runtime.
+    e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),
+    // view! and #[component].
+    e("RUSTY-V001", "closing tag without an opening tag", "remove the stray `</tag>` or add the opening tag"),
+    e("RUSTY-V002", "unquoted text in view!", "quote text (`<p>\"Hello\"</p>`) and put expressions in braces (`{value}`)"),
+    e("RUSTY-V003", "malformed doctype", "write exactly `<!DOCTYPE html>`"),
+    e("RUSTY-V004", "unclosed element, fragment or component", "add the closing tag, or write `<tag />`"),
+    e("RUSTY-V005", "mismatched closing tag", "close the innermost open tag first"),
+    e("RUSTY-V006", "invalid component prop name", "props must be Rust identifiers like `title`"),
+    e("RUSTY-V007", "expected an attribute", "write `name=\"value\"`, a bare `name`, `>` or `/>`"),
+    e("RUSTY-V008", "invalid attribute value", "use a \"string\", a literal, a name, or {expression}"),
+    e("RUSTY-V009", "unsupported literal in an attribute", "use a string, number or bool, or an {expression}"),
+    e("RUSTY-V010", "#[component] takes no arguments", "write `#[component]` on its own"),
+    e("RUSTY-V011", "async component", "components are synchronous: load data in the page and pass it as a prop"),
+    e("RUSTY-V012", "a component cannot take self", "write a free function: `#[component] pub fn Card(title: String) -> View`"),
+    e("RUSTY-V013", "invalid component prop pattern", "props must be plain names, like `title: String`"),
+    e("RUSTY-V014", "<Suspense> misuse", "write `<Suspense fallback={view! { .. }}>children</Suspense>`: `fallback` is the only prop and children are required"),
+];
+
+/// The index entry for `code`, if there is one.
+pub fn lookup(code: &str) -> Option<&'static ErrorInfo> {
+    ERRORS.iter().find(|e| e.code == code)
+}
+
+/// The fix for `code`, or an empty string for an unknown code.
+pub fn hint(code: &str) -> &'static str {
+    lookup(code).map(|e| e.hint).unwrap_or("")
+}
+
+/// The docs anchor for `code`: `AGENTS.md#rusty-e005`. Every project serves it at `/AGENTS.md`.
+pub fn docs(code: &str) -> String {
+    format!("AGENTS.md#{}", code.to_ascii_lowercase())
+}
+
+/// Finds the first `[RUSTY-X000]` code in `text`.
+pub fn find_code(text: &str) -> Option<&str> {
+    let mut rest = text;
+    while let Some(i) = rest.find("[RUSTY-") {
+        let candidate = &rest[i + 1..];
+        let end = candidate.find(']')?;
+        let code = &candidate[..end];
+        let tail = &code["RUSTY-".len()..];
+        let mut chars = tail.chars();
+        if matches!(chars.next(), Some('E' | 'V'))
+            && tail.len() >= 4
+            && chars.all(|c| c.is_ascii_digit())
+        {
+            return Some(code);
+        }
+        rest = &rest[i + 1..];
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_unique_and_well_formed() {
+        let mut seen = std::collections::BTreeSet::new();
+        for e in ERRORS {
+            assert!(seen.insert(e.code), "duplicate {}", e.code);
+            assert_eq!(find_code(&format!("[{}]", e.code)), Some(e.code));
+            assert!(!e.title.is_empty() && !e.hint.is_empty(), "{}", e.code);
+        }
+        assert_eq!(docs("RUSTY-E005"), "AGENTS.md#rusty-e005");
+        assert!(hint("RUSTY-E005").contains("rename"));
+    }
+
+    #[test]
+    fn finds_codes_in_messages() {
+        assert_eq!(
+            find_code("error: [RUSTY-V002] unexpected `Hello`"),
+            Some("RUSTY-V002")
+        );
+        assert_eq!(
+            find_code("[RUSTY-nope] then [RUSTY-E012] x"),
+            Some("RUSTY-E012")
+        );
+        assert_eq!(find_code("no code here"), None);
+    }
+}

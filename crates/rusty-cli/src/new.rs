@@ -165,6 +165,29 @@ mod tests {
     }
 
     #[test]
+    fn agents_md_documents_every_error_code() {
+        let (_, files) = TEMPLATES.iter().find(|(t, _)| *t == "minimal").unwrap();
+        let agents = files.iter().find(|(n, _)| *n == "AGENTS.md").unwrap().1;
+        let agents = std::str::from_utf8(agents).unwrap();
+        for e in rusty_build::errors::ERRORS {
+            assert!(
+                agents.contains(&format!("\n#### {}\n", e.code)),
+                "AGENTS.md has no `#### {}` entry in its error index",
+                e.code
+            );
+        }
+        for entry in [
+            "/llms.txt",
+            "/_rusty/routes.json",
+            "text/markdown",
+            "rusty doctor [--json]",
+            "rusty routes [--json]",
+        ] {
+            assert!(agents.contains(entry), "AGENTS.md does not mention {entry}");
+        }
+    }
+
+    #[test]
     fn writes_template_with_placeholders_filled() {
         let dir = std::env::temp_dir().join(format!("rusty-new-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

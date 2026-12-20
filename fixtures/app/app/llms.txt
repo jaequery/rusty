@@ -1,0 +1,3 @@
+## Optional
+
+- [Fixture notes](/about): extra context added through app/llms.txt

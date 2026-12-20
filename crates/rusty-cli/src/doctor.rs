@@ -1,0 +1,318 @@
+//! `rusty doctor [--json]`: a read-only health check of the toolchain, the Tailwind
+//! binary, the project layout, the routes and the build. Exit 0 when nothing failed.
+//!
+//! JSON report: `{"ok": bool, "version": .., "root": path|null, "checks": [{"name", "status"
+//! ("ok" | "warn" | "fail" | "skip"), "message", "diagnostic": {code, file, line, hint, docs}|null}]}`.
+
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::{json, Value};
+
+use crate::diag::Diagnostic;
+use crate::tailwind::{self, BinaryStatus};
+use crate::{project, routes, Result};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    Warn,
+    Fail,
+    Skip,
+}
+
+impl Status {
+    fn as_str(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Warn => "warn",
+            Status::Fail => "fail",
+            Status::Skip => "skip",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Check {
+    pub name: &'static str,
+    pub status: Status,
+    pub message: String,
+    pub diagnostic: Option<Diagnostic>,
+}
+
+fn check(name: &'static str, status: Status, message: impl Into<String>) -> Check {
+    Check {
+        name,
+        status,
+        message: message.into(),
+        diagnostic: None,
+    }
+}
+
+fn failed(name: &'static str, d: Diagnostic) -> Check {
+    Check {
+        name,
+        status: Status::Fail,
+        message: match d.location() {
+            Some(loc) => format!("[{}] {loc}: {}", d.code, d.message),
+            None => format!("[{}] {}", d.code, d.message),
+        },
+        diagnostic: Some(d),
+    }
+}
+
+fn version(program: &str) -> Option<String> {
+    let out = Command::new(program).arg("--version").output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn toolchain() -> Check {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    match (version(&cargo), version("rustc")) {
+        (Some(c), Some(r)) => check("toolchain", Status::Ok, format!("{c}; {r}")),
+        _ => failed(
+            "toolchain",
+            Diagnostic::from_message("[RUSTY-E021] cargo or rustc is not installed or not on PATH"),
+        ),
+    }
+}
+
+fn tailwind_binary() -> Check {
+    let name = "tailwind";
+    match tailwind::inspect() {
+        Ok(BinaryStatus::Verified(path)) => check(
+            name,
+            Status::Ok,
+            format!(
+                "Tailwind CSS v{} at {} (checksum verified)",
+                tailwind::VERSION,
+                path.display()
+            ),
+        ),
+        Ok(BinaryStatus::Override(path, true)) => check(
+            name,
+            Status::Ok,
+            format!(
+                "RUSTY_TAILWIND_BIN={} (not checksum-verified)",
+                path.display()
+            ),
+        ),
+        Ok(BinaryStatus::Override(path, false)) => failed(
+            name,
+            Diagnostic::from_message(&format!(
+                "[RUSTY-E034] RUSTY_TAILWIND_BIN={} does not exist",
+                path.display()
+            )),
+        ),
+        Ok(BinaryStatus::Missing(path)) => check(
+            name,
+            Status::Warn,
+            format!(
+                "Tailwind CSS v{} is not downloaded yet ({}); the next `rusty dev` or `rusty build` downloads it",
+                tailwind::VERSION,
+                path.display()
+            ),
+        ),
+        Ok(BinaryStatus::BadChecksum(path, expected, actual)) => failed(
+            name,
+            Diagnostic::from_message(&format!(
+                "[RUSTY-E033] {} failed its checksum: expected {expected}, got {actual}",
+                path.display()
+            )),
+        ),
+        Err(e) => failed(name, Diagnostic::from_message(&e)),
+    }
+}
+
+/// Layout and routes: everything doctor checks without running cargo.
+pub fn inspect_project(root: &Path) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let missing: Vec<&str> = ["Cargo.toml", "build.rs", "src/main.rs", "app"]
+        .into_iter()
+        .filter(|f| !root.join(f).exists())
+        .collect();
+    if let Some(first) = missing.first() {
+        let mut d =
+            Diagnostic::from_message(&format!("[RUSTY-E028] missing {}", missing.join(", ")));
+        d.file = Some(first.to_string());
+        checks.push(failed("layout", d));
+    } else {
+        let mut notes = Vec::new();
+        if !root.join("app/page.rs").is_file() {
+            notes.push("no app/page.rs, so `/` answers 404");
+        }
+        if !root.join(tailwind::INPUT).is_file() {
+            notes.push("no app/globals.css, so Tailwind is off");
+        }
+        if notes.is_empty() {
+            checks.push(check(
+                "layout",
+                Status::Ok,
+                "Cargo.toml, build.rs, src/main.rs, app/ and app/globals.css",
+            ));
+        } else {
+            checks.push(check("layout", Status::Warn, notes.join("; ")));
+        }
+    }
+    if !root.join("app").is_dir() {
+        checks.push(check("routes", Status::Skip, "no app/ directory"));
+        return checks;
+    }
+    match routes::scan(root) {
+        Ok(scan) => {
+            let pages = scan
+                .routes
+                .iter()
+                .filter(|r| r.kind == rusty_build::Kind::Page)
+                .count();
+            let apis = scan.routes.len() - pages;
+            checks.push(check(
+                "routes",
+                Status::Ok,
+                format!(
+                    "{pages} page(s), {apis} API route(s), {} layout(s); no conflicts",
+                    scan.layouts.len()
+                ),
+            ));
+        }
+        Err(e) => checks.push(failed("routes", Diagnostic::from_build_error(&e))),
+    }
+    checks
+}
+
+fn build(root: &Path) -> Check {
+    match project::cargo_check(root) {
+        Ok(out) if out.diagnostics.is_empty() => check("build", Status::Ok, "cargo check passed"),
+        Ok(out) => {
+            let count = out.diagnostics.len();
+            let mut c = failed("build", out.diagnostics[0].clone());
+            if count > 1 {
+                c.message.push_str(&format!(" (and {} more)", count - 1));
+            }
+            c
+        }
+        Err(e) => failed("build", Diagnostic::from_message(&e)),
+    }
+}
+
+/// Runs every check, in order.
+pub fn checks() -> (Option<std::path::PathBuf>, Vec<Check>) {
+    let mut checks = vec![toolchain(), tailwind_binary()];
+    let root = match project::root() {
+        Ok(root) => root,
+        Err(e) => {
+            checks.push(failed("project", Diagnostic::from_message(&e)));
+            return (None, checks);
+        }
+    };
+    checks.push(check("project", Status::Ok, root.display().to_string()));
+    checks.extend(inspect_project(&root));
+    let blocked = checks.iter().any(|c| c.status == Status::Fail);
+    if blocked {
+        checks.push(check(
+            "build",
+            Status::Skip,
+            "skipped: fix the failures above first",
+        ));
+    } else {
+        checks.push(build(&root));
+    }
+    (Some(root), checks)
+}
+
+pub fn report(root: Option<&Path>, checks: &[Check]) -> Value {
+    json!({
+        "ok": !checks.iter().any(|c| c.status == Status::Fail),
+        "version": env!("CARGO_PKG_VERSION"),
+        "root": root,
+        "checks": checks.iter().map(|c| json!({
+            "name": c.name,
+            "status": c.status.as_str(),
+            "message": c.message,
+            "diagnostic": c.diagnostic.as_ref().map(Diagnostic::to_json),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+pub fn run(json: bool) -> Result {
+    let (root, checks) = checks();
+    let ok = !checks.iter().any(|c| c.status == Status::Fail);
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report(root.as_deref(), &checks)).unwrap_or_default()
+        );
+    } else {
+        for c in &checks {
+            println!("{:<5} {:<10} {}", c.status.as_str(), c.name, c.message);
+            if let Some(d) = &c.diagnostic {
+                println!("{:16}hint: {}", "", d.hint());
+                println!("{:16}docs: {}", "", d.docs());
+            }
+        }
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err(String::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rusty-doctor-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::new::write_template(&dir, "minimal", "demo").unwrap();
+        dir
+    }
+
+    #[test]
+    fn fresh_project_passes_layout_and_routes() {
+        let dir = project("fresh");
+        let checks = inspect_project(&dir);
+        assert!(checks.iter().all(|c| c.status == Status::Ok), "{checks:?}");
+        let report = report(Some(&dir), &checks);
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["checks"][1]["name"], "routes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn route_conflict_fails_with_a_code() {
+        let dir = project("conflict");
+        for p in ["app/[a]", "app/[b]"] {
+            std::fs::create_dir_all(dir.join(p)).unwrap();
+            std::fs::write(
+                dir.join(p).join("page.rs"),
+                "pub fn page() -> View { todo!() }",
+            )
+            .unwrap();
+        }
+        let checks = inspect_project(&dir);
+        let routes = checks.iter().find(|c| c.name == "routes").unwrap();
+        assert_eq!(routes.status, Status::Fail);
+        let report = report(Some(&dir), &checks);
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["checks"][1]["diagnostic"]["code"], "RUSTY-E005");
+        assert_eq!(
+            report["checks"][1]["diagnostic"]["docs"],
+            "AGENTS.md#rusty-e005"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_files_fail_with_e028() {
+        let dir = project("missing");
+        std::fs::remove_file(dir.join("build.rs")).unwrap();
+        let checks = inspect_project(&dir);
+        assert_eq!(checks[0].status, Status::Fail);
+        assert_eq!(checks[0].diagnostic.as_ref().unwrap().code, "RUSTY-E028");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

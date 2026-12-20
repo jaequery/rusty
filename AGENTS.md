@@ -13,10 +13,13 @@ change framework behaviour, update that file too.
 ```
 crates/
   rusty/            runtime: View, escaping, Request/Response, App router, Manifest, error pages
+    src/markdown.rs HTML → Markdown for `Accept: text/markdown`
     src/native.rs   tokio + hyper server behind the `native` feature (default on)
   rusty-macros/     proc macros: view! (src/view.rs) and #[component] (src/component.rs)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
-  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build, start, capture
+    src/errors.rs   the error index: every RUSTY-* code with its title and hint
+  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build, start, routes, doctor, capture
+    src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     templates/minimal/   the starter project, embedded into the binary by build.rs
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
@@ -31,11 +34,16 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
    adapter fn per page (layouts applied) or method. A page is a `rusty::Page`: the renderer, plus a
    `metaN` fn merging every `metadata()` in its layout chain, plus its nearest `error.rs`
    (`error_pageK` wrapped in that folder's layouts, `error_sectionK` bare). `error.rs` may sit in any folder.
+   It also bakes in the `/llms.txt` index (`rusty_build::llms_txt`, plus `app/llms.txt`) and the route
+   table (`rusty_build::routes_json`), so `rusty routes --json` and `/_rusty/routes.json` are identical.
 2. `rusty::routes!()` includes that file. `app()` returns a `rusty::App`.
 3. `App::handle(Request) -> Response` matches routes (static > `:param` > `*catch_all`), renders pages
    and layouts, calls API handlers, and renders `not_found.rs` / `error.rs`. It catches panics. It is
-   runtime-agnostic: no tokio, no hyper. It injects the merged `Metadata` before `</head>`
-   (`crates/rusty/src/metadata.rs`).
+   runtime-agnostic: no tokio, no hyper, so the Workers adapter gets everything below for free. It injects
+   the merged `Metadata` before `</head>` (`crates/rusty/src/metadata.rs`). It also serves `/llms.txt`,
+   `/_rusty/routes.json` (only when `RUSTY_DEV=1` or `RUSTY_EXPOSE_ROUTES=1`) and converts page HTML to
+   Markdown when `Accept` prefers `text/markdown` (`crates/rusty/src/markdown.rs`; pages always send
+   `Vary: Accept`).
    `App::handle_stream(Request) -> StreamResponse` is the streaming variant (`crates/rusty/src/stream.rs`):
    - `<Suspense>`/`suspense()` registers a `'static` future in a request-scoped registry. A thread-local
      is set by the `Scoped` wrapper on every poll. A marker is left in the shell.
@@ -54,7 +62,11 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
    proxies `--port` to it. It injects the reload script into HTML chunk by chunk (streams stay streamed), streams `reload`/`css` events on
    `/_rusty/dev/events`, and serves an error overlay while the build is broken. It passes
    `RUSTY_DEV*` environment variables so pages can show what changed (`rusty::dev_status()`).
-6. Tailwind v4: `crates/rusty-cli/src/tailwind.rs` pins one standalone CLI version with SHA-256 checksums
+   Compiler errors become coded diagnostics (`RUSTY-E070` + file:line, `RUSTY-V0xx` from `view!`,
+   routing codes from the build script); `--json` prints them as NDJSON events.
+6. `rusty doctor [--json]` (read-only: toolchain, Tailwind checksum, layout, `rusty_build::scan` for
+   conflicts, `cargo check`) and `rusty routes [--json]` reuse the same scan and diagnostics.
+7. Tailwind v4: `crates/rusty-cli/src/tailwind.rs` pins one standalone CLI version with SHA-256 checksums
    per platform. It downloads into the per-user cache, then runs `--watch` (dev) or `--minify` (build).
 
 7. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
@@ -81,7 +93,11 @@ utilities, and fill it with the person's own content.
   `App::handle`/`App::handle_stream`/`StreamResponse`/`BodyStream`, `Metadata`, `Request`/`Response`, `IntoView`/`IntoResponse`, the `RUSTY-*` error codes, and the
   generated `app()`/`MANIFEST`. Change them deliberately and update both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`).
-  Never renumber an existing code; add new ones.
+  Never renumber an existing code; add new ones. Every code must be in `crates/rusty-build/src/errors.rs`
+  (title + hint) and have a `#### RUSTY-…` entry in the template AGENTS.md error index (a test checks it).
+  The docs anchor of a code is `AGENTS.md#rusty-e005`.
+- Public surfaces also include `/llms.txt`, the `/_rusty/routes.json` shape (`kind`: page/route/layout),
+  the `--json` outputs of `rusty build|dev|routes|doctor` and the diagnostic JSON shape.
 - `rusty capture` must never copy content: no page text (only lengths), no downloaded images, logos or
   fonts, no cookies, and `robots.txt` is obeyed unless `--respect-robots=false`.
 - `view!` output must stay escaped by default. `raw()` is the only escape hatch.
@@ -97,9 +113,12 @@ utilities, and fill it with the person's own content.
 - `crates/rusty/src/{metadata,stream}.rs`: metadata merging and `<head>` injection; markers, bot detection.
 - `fixtures/app/tests/app.rs`: generated routing end to end: static, dynamic, catch-all, groups, nested
   layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,
-  out-of-order, buffered, section errors; `app/stream/`).
-- `crates/rusty-build/src/lib.rs`: scanning and coded errors.
-- `crates/rusty-cli/src/{new,dev}.rs`: the template contents and change classification.
+  out-of-order, buffered, section errors; `app/stream/`). It also covers `/llms.txt` (with `app/llms.txt`),
+  `/_rusty/routes.json` and `Accept: text/markdown`.
+- `crates/rusty/src/markdown.rs`: HTML → Markdown.
+- `crates/rusty-build/src/{lib,errors}.rs`: scanning, coded errors and the error index.
+- `crates/rusty-cli/src/{new,dev,diag,doctor,routes}.rs`: the template contents (every code documented),
+  change classification, diagnostics parsing, doctor checks and the routes table.
 
 To see a change in a real app, follow `.claude/skills/verify-app/SKILL.md` (build the CLI, `rusty new`
 in a temp directory, `rusty dev`, then curl or take a screenshot).

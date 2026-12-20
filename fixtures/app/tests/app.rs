@@ -157,6 +157,135 @@ fn manifest_lists_routes_layouts_and_files() {
     assert!(MANIFEST.files.contains(&"app/not_found.rs"));
 }
 
+#[tokio::test]
+async fn llms_txt_indexes_pages_and_appends_app_llms_txt() {
+    let res = get("/llms.txt").await;
+    assert_eq!(res.status_code(), 200);
+    assert_eq!(
+        res.header_value("content-type"),
+        Some("text/plain; charset=utf-8")
+    );
+    let text = res.body_text();
+    assert!(text.starts_with("# rusty-fixture-app\n\n> "), "{text}");
+    assert!(text.contains("- [AGENTS.md](/AGENTS.md)"), "{text}");
+    assert!(text.contains("\n## Pages\n"), "{text}");
+    assert!(
+        text.contains("- [/about](/about): app/(info)/about/page.rs"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- `/blog/:slug`: app/blog/[slug]/page.rs (dynamic: replace `slug`)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- `GET, POST /api/hello`: app/api/hello/route.rs"),
+        "{text}"
+    );
+    // app/llms.txt is appended last.
+    assert!(
+        text.ends_with(
+            "## Optional\n\n- [Fixture notes](/about): extra context added through app/llms.txt\n"
+        ),
+        "{text}"
+    );
+    let head = send(Request::new(Method::Head, "/llms.txt")).await;
+    assert_eq!(head.status_code(), 200);
+    assert!(head.body_bytes().is_empty());
+}
+
+#[tokio::test]
+async fn routes_json_is_gated_and_lists_every_route() {
+    // The only test that touches RUSTY_EXPOSE_ROUTES.
+    std::env::remove_var("RUSTY_EXPOSE_ROUTES");
+    assert_eq!(get("/_rusty/routes.json").await.status_code(), 404);
+
+    std::env::set_var("RUSTY_EXPOSE_ROUTES", "1");
+    let res = get("/_rusty/routes.json").await;
+    std::env::remove_var("RUSTY_EXPOSE_ROUTES");
+    assert_eq!(res.status_code(), 200);
+    assert_eq!(res.header_value("content-type"), Some("application/json"));
+    let table: rusty::serde_json::Value = rusty::serde_json::from_slice(res.body_bytes()).unwrap();
+    assert_eq!(table["app"], "rusty-fixture-app");
+    let routes = table["routes"].as_array().unwrap();
+    // Every page and API route from the manifest is listed, plus every layout.
+    for info in MANIFEST.routes {
+        assert!(
+            routes
+                .iter()
+                .any(|r| r["path"] == info.path && r["file"] == info.file),
+            "{} missing",
+            info.path
+        );
+    }
+    let blog = routes
+        .iter()
+        .find(|r| r["file"] == "app/blog/[slug]/page.rs")
+        .unwrap();
+    assert_eq!(blog["kind"], "page");
+    assert_eq!(blog["path"], "/blog/:slug");
+    assert_eq!(blog["params"], rusty::json!(["slug"]));
+    assert_eq!(blog["methods"], rusty::json!(["GET", "HEAD"]));
+    assert_eq!(
+        blog["layouts"],
+        rusty::json!(["app/layout.rs", "app/blog/layout.rs"])
+    );
+    let layout = routes
+        .iter()
+        .find(|r| r["file"] == "app/blog/layout.rs")
+        .unwrap();
+    assert_eq!(layout["kind"], "layout");
+    assert_eq!(layout["path"], "/blog");
+    assert_eq!(layout["layouts"], rusty::json!(["app/layout.rs"]));
+    let api = routes.iter().find(|r| r["path"] == "/api/hello").unwrap();
+    assert_eq!(api["kind"], "route");
+    assert_eq!(api["methods"], rusty::json!(["GET", "POST"]));
+    assert_eq!(table["not_found"], "app/not_found.rs");
+    assert_eq!(table["error"], "app/error.rs");
+}
+
+#[tokio::test]
+async fn pages_answer_markdown_when_asked() {
+    let res = send(Request::get("/").with_header("Accept", "text/markdown")).await;
+    assert_eq!(res.status_code(), 200);
+    assert_eq!(
+        res.header_value("content-type"),
+        Some("text/markdown; charset=utf-8")
+    );
+    assert_eq!(res.header_value("vary"), Some("Accept"));
+    let md = res.body_text();
+    assert!(md.starts_with("# Home\n\n- /\n"), "{md}");
+    assert!(md.contains("\n- /blog/:slug\n"), "{md}");
+    assert!(!md.contains('<'), "{md}");
+
+    // HTML stays the default, and says it varies on Accept.
+    let html = get("/").await;
+    assert_eq!(
+        html.header_value("content-type"),
+        Some("text/html; charset=utf-8")
+    );
+    assert_eq!(html.header_value("vary"), Some("Accept"));
+    let browser = send(Request::get("/").with_header(
+        "accept",
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    ))
+    .await;
+    assert!(browser.body_text().starts_with("<!DOCTYPE html>"));
+    let lower =
+        send(Request::get("/").with_header("accept", "text/html, text/markdown;q=0.5")).await;
+    assert!(lower.body_text().starts_with("<!DOCTYPE html>"));
+
+    // The 404 page too; API routes are left alone.
+    let missing = send(Request::get("/nope").with_header("accept", "text/markdown")).await;
+    assert_eq!(missing.status_code(), 404);
+    assert_eq!(
+        missing.header_value("content-type"),
+        Some("text/markdown; charset=utf-8")
+    );
+    let api = send(Request::get("/api/hello").with_header("accept", "text/markdown")).await;
+    assert_eq!(api.header_value("content-type"), Some("application/json"));
+    assert_eq!(api.header_value("vary"), None);
+}
+
 // ---------------------------------------------------------------- metadata
 
 #[tokio::test]
@@ -347,11 +476,18 @@ async fn stream_bots_markdown_and_head_are_buffered() {
             .with_header("user-agent", "Mozilla/5.0 (compatible; Googlebot/2.1)"),
         Request::get("/stream").with_header("accept", "text/markdown"),
     ] {
+        let markdown = req.header("accept") == Some("text/markdown");
         let res = app().handle_stream(req).await;
         assert!(!res.is_streaming());
-        let html = res.collect().await.body_text();
-        assert!(html.contains("<p class=\"slow\">Slow: world</p>"), "{html}");
-        assert!(!html.contains("<script"), "{html}");
+        let body = res.collect().await.body_text();
+        if markdown {
+            // Buffered, every section resolved, then converted to Markdown.
+            assert!(body.contains("\nSlow: world\n"), "{body}");
+            assert!(!body.contains('<'), "{body}");
+        } else {
+            assert!(body.contains("<p class=\"slow\">Slow: world</p>"), "{body}");
+            assert!(!body.contains("<script"), "{body}");
+        }
     }
     let head = app()
         .handle_stream(Request::new(rusty::Method::Head, "/stream"))

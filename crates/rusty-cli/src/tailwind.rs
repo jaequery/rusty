@@ -109,6 +109,47 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
+/// What `rusty doctor` finds about the Tailwind binary, without downloading anything.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BinaryStatus {
+    /// `RUSTY_TAILWIND_BIN` is set (no checksum); `bool`: the file exists.
+    Override(PathBuf, bool),
+    /// Cached and the checksum matches.
+    Verified(PathBuf),
+    /// Not downloaded yet: the next `rusty dev` or `rusty build` downloads it.
+    Missing(PathBuf),
+    /// Cached but the checksum does not match: (path, expected, actual).
+    BadChecksum(PathBuf, String, String),
+}
+
+/// Inspects the Tailwind binary: read-only (never downloads or deletes).
+pub fn inspect() -> Result<BinaryStatus> {
+    if let Ok(bin) = std::env::var("RUSTY_TAILWIND_BIN") {
+        let bin = PathBuf::from(bin);
+        let exists = bin.is_file();
+        return Ok(BinaryStatus::Override(bin, exists));
+    }
+    let asset = asset_name()?;
+    let expected = CHECKSUMS
+        .iter()
+        .find(|(n, _)| *n == asset)
+        .map(|(_, s)| *s)
+        .expect("checksum for every supported asset");
+    let bin = cache_dir()?
+        .join("tailwindcss")
+        .join(format!("v{VERSION}"))
+        .join(asset);
+    if !bin.is_file() {
+        return Ok(BinaryStatus::Missing(bin));
+    }
+    let actual = sha256_file(&bin).unwrap_or_default();
+    if actual == expected {
+        Ok(BinaryStatus::Verified(bin))
+    } else {
+        Ok(BinaryStatus::BadChecksum(bin, expected.to_string(), actual))
+    }
+}
+
 /// Returns the Tailwind binary, downloading and verifying it on first use.
 ///
 /// `RUSTY_TAILWIND_BIN` overrides it (no download, no checksum).

@@ -31,6 +31,8 @@ use std::fmt;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+pub mod errors;
+
 /// HTTP methods a `route.rs` may export.
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -62,6 +64,18 @@ impl fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+impl BuildError {
+    /// How to fix it, from the [error index](errors::ERRORS).
+    pub fn hint(&self) -> &'static str {
+        errors::hint(self.code)
+    }
+
+    /// The docs anchor: `AGENTS.md#rusty-e005`.
+    pub fn docs(&self) -> String {
+        errors::docs(self.code)
+    }
+}
 
 fn err(code: &'static str, file: &str, line: usize, message: impl Into<String>) -> BuildError {
     BuildError {
@@ -126,9 +140,28 @@ pub struct ErrorFile {
     pub layouts: Vec<String>,
 }
 
+/// A `layout.rs` and the part of the URL space it wraps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayoutEntry {
+    /// URL prefix of the folder: `/blog`, `/` for `app/layout.rs`.
+    pub path: String,
+    /// Dynamic segment names in that prefix.
+    pub params: Vec<String>,
+    /// The layouts that wrap this one, outermost first.
+    pub parents: Vec<String>,
+}
+
 /// Everything found under `app/` and `public/`.
 #[derive(Clone, Debug, Default)]
 pub struct Scan {
+    /// The project (crate) name. `generate` uses `CARGO_PKG_NAME`; `scan` uses the folder name.
+    pub name: String,
+    /// The crate description (`CARGO_PKG_DESCRIPTION`), if any.
+    pub description: String,
+    /// The contents of `app/llms.txt`, appended to the generated `/llms.txt`.
+    pub llms_extra: Option<String>,
+    /// Where each layout applies, by relative file.
+    pub layout_entries: BTreeMap<String, LayoutEntry>,
     /// Routes sorted by path.
     pub routes: Vec<Route>,
     /// Layouts by relative file, with their signature and absolute path.
@@ -160,7 +193,14 @@ pub fn generate() {
         PathBuf::from(std::env::var("OUT_DIR").expect("rusty-build: run from build.rs (OUT_DIR)"));
     println!("cargo:rerun-if-changed=app");
     println!("cargo:rerun-if-changed=public");
-    match scan(&root).map(|scan| codegen(&scan)) {
+    let scanned = scan(&root).map(|mut scan| {
+        if let Ok(name) = std::env::var("CARGO_PKG_NAME") {
+            scan.name = name;
+        }
+        scan.description = std::env::var("CARGO_PKG_DESCRIPTION").unwrap_or_default();
+        scan
+    });
+    match scanned.map(|scan| codegen(&scan)) {
         Ok(code) => {
             let target = out.join("rusty_routes.rs");
             if let Err(e) = std::fs::write(&target, code) {
@@ -169,7 +209,10 @@ pub fn generate() {
             }
         }
         Err(e) => {
+            // `rusty dev`/`rusty build` parse the first line into a coded diagnostic.
             eprintln!("error: {e}");
+            eprintln!("  hint: {}", e.hint());
+            eprintln!("  docs: {}", e.docs());
             println!("cargo:warning={e}");
             std::process::exit(1);
         }
@@ -187,7 +230,20 @@ pub fn scan(root: &Path) -> Result<Scan, BuildError> {
             "no app/ directory: create app/page.rs with `pub fn page() -> View`",
         ));
     }
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        name: root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "app".into()),
+        ..Scan::default()
+    };
+    let llms = app.join("llms.txt");
+    if llms.is_file() {
+        scan.llms_extra = Some(
+            std::fs::read_to_string(&llms)
+                .map_err(|e| err("RUSTY-E099", "app/llms.txt", 0, format!("cannot read: {e}")))?,
+        );
+    }
     walk_files(root, &app, &mut scan.files);
     let public = root.join("public");
     if public.is_dir() {
@@ -291,6 +347,14 @@ fn scan_dir(
             scan.layout_metadata.insert(rel.clone(), meta);
         }
         scan.layouts.insert(rel.clone(), (sig, layout.clone()));
+        scan.layout_entries.insert(
+            rel.clone(),
+            LayoutEntry {
+                path: url_path(url),
+                params: url_params(url),
+                parents: layouts.clone(),
+            },
+        );
         layouts.push(rel);
     }
     let mut error = error.map(str::to_string);
@@ -325,16 +389,8 @@ fn scan_dir(
             ),
         ));
     }
-    let path = if url.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", url.join("/"))
-    };
-    let params: Vec<String> = url
-        .iter()
-        .filter_map(|s| s.strip_prefix(':').or_else(|| s.strip_prefix('*')))
-        .map(str::to_string)
-        .collect();
+    let path = url_path(url);
+    let params = url_params(url);
 
     if page.is_file() {
         let rel = rel_of(root, &page);
@@ -454,6 +510,21 @@ fn scan_dir(
     Ok(())
 }
 
+fn url_path(url: &[String]) -> String {
+    if url.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", url.join("/"))
+    }
+}
+
+fn url_params(url: &[String]) -> Vec<String> {
+    url.iter()
+        .filter_map(|s| s.strip_prefix(':').or_else(|| s.strip_prefix('*')))
+        .map(str::to_string)
+        .collect()
+}
+
 fn check_ident(name: &str, rel: &str) -> Result<(), BuildError> {
     let ok = !name.is_empty()
         && name
@@ -530,6 +601,134 @@ fn find_fn(
         }));
     }
     Ok(None)
+}
+
+/// The route table served at `/_rusty/routes.json` and printed by `rusty routes --json`.
+///
+/// `{"app": name, "routes": [...], "not_found": file|null, "error": file|null}`. Each entry has
+/// `path` (pattern), `kind` (`page`, `route` or `layout`), `methods`, `params`, `file`, `layouts`
+/// (the chain that wraps it, outermost first) and `async`. Sorted by path, layouts first.
+pub fn routes_json(scan: &Scan) -> String {
+    use serde_json::{json, Value};
+    let mut entries: Vec<(String, u8, Value)> = Vec::new();
+    for (file, entry) in &scan.layout_entries {
+        let is_async = scan.layouts.get(file).is_some_and(|(sig, _)| sig.is_async);
+        entries.push((
+            entry.path.clone(),
+            0,
+            json!({
+                "path": entry.path,
+                "kind": "layout",
+                "methods": [],
+                "params": entry.params,
+                "file": file,
+                "layouts": entry.parents,
+                "async": is_async,
+            }),
+        ));
+    }
+    for route in &scan.routes {
+        let (kind, rank, methods, is_async) = match route.kind {
+            Kind::Page => (
+                "page",
+                1,
+                vec!["GET".to_string(), "HEAD".to_string()],
+                route.page.as_ref().is_some_and(|s| s.is_async),
+            ),
+            Kind::Api => (
+                "route",
+                2,
+                route.methods.iter().map(|(m, _)| m.clone()).collect(),
+                route.methods.iter().any(|(_, s)| s.is_async),
+            ),
+        };
+        entries.push((
+            route.path.clone(),
+            rank,
+            json!({
+                "path": route.path,
+                "kind": kind,
+                "methods": methods,
+                "params": route.params,
+                "file": route.file,
+                "layouts": route.layouts,
+                "async": is_async,
+            }),
+        ));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let special = |f: &Option<(FnSig, PathBuf)>, name: &str| {
+        f.as_ref()
+            .map(|_| Value::String(format!("app/{name}")))
+            .unwrap_or(Value::Null)
+    };
+    let table = json!({
+        "app": scan.name,
+        "routes": entries.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
+        "not_found": special(&scan.not_found, "not_found.rs"),
+        "error": special(&scan.error, "error.rs"),
+    });
+    serde_json::to_string_pretty(&table).unwrap_or_default() + "\n"
+}
+
+/// The index served at `/llms.txt` (the llms.txt format): the docs, every page and every
+/// API route, then the contents of `app/llms.txt` if the project has one.
+pub fn llms_txt(scan: &Scan) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# {}\n", scan.name);
+    let summary = if scan.description.trim().is_empty() {
+        "A Rusty app: Rust pages and API routes rendered on the server."
+    } else {
+        scan.description.trim()
+    };
+    let _ = writeln!(
+        out,
+        "> {summary} Every page is also served as Markdown: request it with `Accept: text/markdown`.\n"
+    );
+    out.push_str("## Docs\n\n");
+    out.push_str(
+        "- [AGENTS.md](/AGENTS.md): conventions, file layout, commands and the error index\n",
+    );
+    out.push_str("- [Route table](/_rusty/routes.json): every route with its methods, params, source file and layouts (under `rusty dev`, or with `RUSTY_EXPOSE_ROUTES=1`)\n");
+    let pages: Vec<&Route> = scan
+        .routes
+        .iter()
+        .filter(|r| r.kind == Kind::Page)
+        .collect();
+    if !pages.is_empty() {
+        out.push_str("\n## Pages\n\n");
+        for r in pages {
+            if r.params.is_empty() {
+                let _ = writeln!(out, "- [{0}]({0}): {1}", r.path, r.file);
+            } else {
+                let _ = writeln!(
+                    out,
+                    "- `{}`: {} (dynamic: replace {})",
+                    r.path,
+                    r.file,
+                    r.params
+                        .iter()
+                        .map(|p| format!("`{p}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+        }
+    }
+    let apis: Vec<&Route> = scan.routes.iter().filter(|r| r.kind == Kind::Api).collect();
+    if !apis.is_empty() {
+        out.push_str("\n## API\n\n");
+        for r in apis {
+            let methods: Vec<&str> = r.methods.iter().map(|(m, _)| m.as_str()).collect();
+            let _ = writeln!(out, "- `{} {}`: {}", methods.join(", "), r.path, r.file);
+        }
+    }
+    if let Some(extra) = scan.llms_extra.as_deref().filter(|e| !e.trim().is_empty()) {
+        out.push('\n');
+        out.push_str(extra.trim_end());
+        out.push('\n');
+    }
+    out
 }
 
 fn str_list(items: &[String]) -> String {
@@ -697,7 +896,11 @@ pub fn codegen(scan: &Scan) -> String {
         }
     };
 
-    let mut extra = String::new();
+    let mut extra = format!(
+        "\n            .with_llms_txt({:?})\n            .with_routes_json({:?})",
+        llms_txt(scan),
+        routes_json(scan)
+    );
     if let Some((sig, abs)) = &scan.not_found {
         let module = module_for(abs);
         let _ = writeln!(fns, "    fn not_found<'a>(req: &'a ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::View>> {{");

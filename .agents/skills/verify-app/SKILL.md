@@ -52,6 +52,7 @@ says what to check for each area:
 | Tailwind v4: pinned CLI, compiled utilities | [features/tailwind.md](features/tailwind.md) |
 | Welcome page (C2): real route table, screenshot | [features/welcome-page.md](features/welcome-page.md) |
 | Metadata (`<head>` tags) and streaming SSR (`<Suspense>`, chunk timings, JS off) | [features/metadata-streaming.md](features/metadata-streaming.md) |
+| Agent tooling: `/llms.txt`, `/_rusty/routes.json`, Markdown pages, `rusty doctor/routes`, coded `--json` diagnostics | [features/agent-tooling.md](features/agent-tooling.md) |
 
 The core loop for any change:
 

@@ -6,7 +6,8 @@ A Next.js-style web framework written in Rust and built for AI coding agents.
 - **File-based routing:** `app/blog/[slug]/page.rs` serves `/blog/:slug`. Nested `layout.rs` files wrap
   their children. `app/api/**/route.rs` exports `GET`/`POST`/... handlers.
 - **Tailwind v4** through the official standalone CLI, pinned, checksum-verified and managed for you.
-- **Agent-first:** every project ships an `AGENTS.md` with the conventions and stable error codes.
+- **Agent-first:** every project ships an `AGENTS.md` with the conventions and stable error codes, and
+  serves `/llms.txt`, `/_rusty/routes.json` (in dev) and any page as Markdown (`Accept: text/markdown`).
 
 ## Quick start
 
@@ -35,9 +36,11 @@ pub async fn page(req: &Request) -> View {
 | Command | |
 |---|---|
 | `rusty new <name> [--template minimal]` | create a project |
-| `rusty dev [--port 3000]` | dev server with live reload and an error overlay |
-| `rusty build` | minified CSS plus a release binary |
+| `rusty dev [--port 3000] [--json]` | dev server with live reload and an error overlay; `--json` prints NDJSON events |
+| `rusty build [--json]` | minified CSS plus a release binary; `--json` reports coded diagnostics |
 | `rusty start [--port 3000]` | run the release binary |
+| `rusty routes [--json]` | the route table (`--json` = `/_rusty/routes.json`) |
+| `rusty doctor [--json]` | read-only health check; exit 0 or 1 |
 | `rusty capture <url> [--json]` | save a site's look (screenshots, layout outline, design tokens, Tailwind `@theme`) to `design/refs/<domain>/`; needs Chrome or Chromium |
 
 Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/checkout` or

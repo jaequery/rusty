@@ -230,6 +230,8 @@ pub struct App {
     not_found: Option<PageFn>,
     error: Option<ErrorPageFn>,
     error_section: Option<ErrorPageFn>,
+    llms_txt: Option<&'static str>,
+    routes_json: Option<&'static str>,
 }
 
 impl App {
@@ -262,7 +264,23 @@ impl App {
             not_found: None,
             error: None,
             error_section: None,
+            llms_txt: None,
+            routes_json: None,
         }
+    }
+
+    /// Serves `text` at `/llms.txt`. The generated `app()` sets the index built from
+    /// `app/` (plus `app/llms.txt`); call this again to replace it.
+    pub fn with_llms_txt(mut self, text: &'static str) -> Self {
+        self.llms_txt = Some(text);
+        self
+    }
+
+    /// Serves `json` at `/_rusty/routes.json` under `rusty dev` (`RUSTY_DEV=1`) or when
+    /// `RUSTY_EXPOSE_ROUTES=1`. Set by the generated `app()`.
+    pub fn with_routes_json(mut self, json: &'static str) -> Self {
+        self.routes_json = Some(json);
+        self
     }
 
     /// Uses `page` (from `app/not_found.rs`) for 404s.
@@ -314,6 +332,17 @@ impl App {
     async fn respond(&self, mut req: Request, allow_stream: bool) -> StreamResponse {
         req.manifest = Some(self.manifest);
         let is_head = *req.method() == Method::Head;
+        if matches!(req.method(), Method::Get | Method::Head) {
+            if let Some(response) = self.agent_file(req.path()) {
+                return StreamResponse::full(if is_head {
+                    response.body(Vec::new())
+                } else {
+                    response
+                });
+            }
+        }
+        let markdown = wants_markdown(&req);
+        let mut is_page = false;
         let segments: Vec<String> = req
             .path()
             .split('/')
@@ -328,27 +357,59 @@ impl App {
             .find_map(|&i| match_pattern(&self.patterns[i], &segments).map(|params| (i, params)));
 
         let response = match found {
-            None => self.render_not_found(&req).await,
+            None => {
+                is_page = true;
+                StreamResponse::full(self.render_not_found(&req).await)
+            }
             Some((i, params)) => {
                 req.params = params;
                 let info = &self.manifest.routes[i];
                 match &self.handlers[i] {
                     Handler::Page(page) => match req.method() {
                         Method::Get | Method::Head => {
-                            return self.render_page(*page, info, req, allow_stream).await;
+                            is_page = true;
+                            self.render_page(*page, info, req, allow_stream).await
                         }
-                        _ => method_not_allowed("GET, HEAD"),
+                        _ => StreamResponse::full(method_not_allowed("GET, HEAD")),
                     },
-                    Handler::Api(methods) => self.call_api(methods, info, req).await,
+                    Handler::Api(methods) => {
+                        StreamResponse::full(self.call_api(methods, info, req).await)
+                    }
                 }
             }
         };
-        let response = if is_head {
-            response.body(Vec::new())
+        let response = if is_page {
+            negotiate(response, markdown).await
         } else {
             response
         };
-        StreamResponse::full(response)
+        if !is_head {
+            return response;
+        }
+        let (head, body) = response.into_parts();
+        match body {
+            // Pages answer HEAD buffered (and empty) themselves.
+            Some(body) => StreamResponse::streaming(head, body),
+            None => StreamResponse::full(head.body(Vec::new())),
+        }
+    }
+
+    /// `/llms.txt` and `/_rusty/routes.json`.
+    fn agent_file(&self, path: &str) -> Option<Response> {
+        match path {
+            "/llms.txt" => self.llms_txt.map(|text| {
+                Response::new(200)
+                    .header("content-type", "text/plain; charset=utf-8")
+                    .body(text)
+            }),
+            "/_rusty/routes.json" if routes_exposed() => self.routes_json.map(|json| {
+                Response::new(200)
+                    .header("content-type", "application/json")
+                    .header("cache-control", "no-store")
+                    .body(json)
+            }),
+            _ => None,
+        }
     }
 
     async fn render_page(
@@ -529,6 +590,68 @@ impl App {
         };
         html_response(status, default_page(status, &detail, req.path()))
     }
+}
+
+/// Whether `/_rusty/routes.json` is served: under `rusty dev`, or with `RUSTY_EXPOSE_ROUTES=1`.
+fn routes_exposed() -> bool {
+    crate::dev::is_dev() || std::env::var("RUSTY_EXPOSE_ROUTES").is_ok_and(|v| v == "1")
+}
+
+/// Whether the client asked for Markdown: `text/markdown` is acceptable (q > 0) and
+/// ranked at least as high as `text/html`.
+fn wants_markdown(req: &Request) -> bool {
+    let Some(accept) = req.header("accept") else {
+        return false;
+    };
+    let quality = |wanted: &str| -> Option<f32> {
+        accept.split(',').find_map(|part| {
+            let mut pieces = part.split(';');
+            let media = pieces.next()?.trim();
+            if !media.eq_ignore_ascii_case(wanted) {
+                return None;
+            }
+            let q = pieces
+                .filter_map(|p| p.trim().strip_prefix("q="))
+                .find_map(|q| q.trim().parse::<f32>().ok())
+                .unwrap_or(1.0);
+            Some(q)
+        })
+    };
+    match quality("text/markdown") {
+        Some(md) if md > 0.0 => quality("text/html").is_none_or(|html| md >= html),
+        _ => false,
+    }
+}
+
+/// Adds `Vary: Accept` to a page response and converts its HTML to Markdown when asked.
+/// Markdown requests are always rendered buffered (`stream::wants_buffered`), so a
+/// streaming body only reaches here for HTML; it is collected first just in case.
+async fn negotiate(response: StreamResponse, markdown: bool) -> StreamResponse {
+    let (head, body) = response.into_parts();
+    let head = head.header("vary", "Accept");
+    let is_html = head
+        .header_value("content-type")
+        .is_some_and(|t| t.starts_with("text/html"));
+    if !markdown || !is_html {
+        return match body {
+            Some(body) => StreamResponse::streaming(head, body),
+            None => StreamResponse::full(head),
+        };
+    }
+    let full = match body {
+        Some(body) => StreamResponse::streaming(head, body).collect().await,
+        None => head,
+    };
+    // HEAD keeps its empty body.
+    let md = if full.body_bytes().is_empty() {
+        String::new()
+    } else {
+        crate::markdown::html_to_markdown(&full.body_text())
+    };
+    StreamResponse::full(
+        full.header("content-type", "text/markdown; charset=utf-8")
+            .body(md),
+    )
 }
 
 fn method_not_allowed(allow: &str) -> Response {

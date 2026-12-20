@@ -24,6 +24,7 @@ mod app;
 mod dev;
 mod error;
 mod http;
+mod markdown;
 mod metadata;
 mod stream;
 mod view;
@@ -38,6 +39,7 @@ pub use app::{
 pub use dev::{dev_status, DevStatus};
 pub use error::{Error, Result};
 pub use http::{IntoResponse, Json, Method, Request, Response};
+pub use markdown::html_to_markdown;
 pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
 pub use rusty_macros::{component, view};
 pub use stream::{suspense, wants_buffered, BodyStream, StreamResponse, JS_COOKIE};

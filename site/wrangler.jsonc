@@ -1,0 +1,27 @@
+// Cloudflare Workers config for this Rusty app, written by `rusty build --target workers`.
+// rusty never overwrites it: edit freely (rate limits, R2, vars). See AGENTS.md.
+{
+  "name": "rusty-site",
+  // The Worker module that worker-build emits (the app's src/lib.rs compiled to wasm32).
+  "main": ".rusty/workers/build/index.js",
+  "compatibility_date": "2026-12-01",
+  // Builds the Worker before `wrangler dev` / `wrangler deploy` (needs the rusty CLI,
+  // worker-build 0.9.0 and the wasm32-unknown-unknown target).
+  "build": {
+    "command": "rusty build --target workers",
+    "watch_dir": ["app", "src", "public"]
+  },
+  // public/**, /_rusty/globals.css and /AGENTS.md, served before the Worker runs.
+  "assets": {
+    "directory": ".rusty/workers/assets"
+  },
+  // SQLite on Cloudflare D1, read by `rusty::db` as env.DB. No database_id: the host
+  // binds the real database at deploy; `wrangler dev` uses a local one.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rusty-site",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

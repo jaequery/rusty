@@ -56,6 +56,7 @@ says what to check for each area:
 | Agent tooling: `/llms.txt`, `/_rusty/routes.json`, Markdown pages, `rusty doctor/routes`, coded `--json` diagnostics | [features/agent-tooling.md](features/agent-tooling.md) |
 | Islands: `#[island]`, WASM hydration, zero JS elsewhere, mismatch errors | [features/islands.md](features/islands.md) |
 | Cloudflare Workers build, `rusty preview`, `rusty::db` + migrations (native and D1) | [features/workers.md](features/workers.md) |
+| Rusty's own site in `site/`: every page 200, docs from `content/`, `/llms.txt`, Markdown, Open Graph, Workers build | [features/site.md](features/site.md) |
 
 The core loop for any change:
 

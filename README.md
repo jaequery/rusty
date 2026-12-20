@@ -62,6 +62,7 @@ Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/
 | `crates/rusty-macros` | `view!`, `#[component]` and `#[island]` |
 | `crates/rusty-build` | build-time route codegen from `app/` |
 | `crates/rusty-cli` | the `rusty` binary and the embedded `minimal` template |
+| `site` | Rusty's own site and docs, built with Rusty (`cd site && ../target/debug/rusty dev`) |
 
 See [`AGENTS.md`](AGENTS.md) to work on Rusty itself. Run `cargo fmt --all`,
 `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` before sending a change.

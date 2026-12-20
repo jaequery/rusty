@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rusty", "crates/rusty-macros", "crates/rusty-build", "crates/rusty-cli", "fixtures/app"]
+members = ["crates/rusty", "crates/rusty-macros", "crates/rusty-build", "crates/rusty-cli", "fixtures/app", "site"]
 
 [workspace.package]
 version = "0.1.0"

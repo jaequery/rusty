@@ -1,0 +1,185 @@
+/* Tailwind v4. `rusty dev` and `rusty build` compile this to /_rusty/globals.css. */
+@import "tailwindcss" source(none);
+
+/* Where Tailwind looks for class names (the Rust sources; Markdown is styled by `.doc`). */
+@source "./";
+@source "../src";
+
+/* Design tokens: each becomes utilities, e.g. --color-accent → bg-accent, text-accent. */
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-ink: #121211;
+  --color-panel: #141413;
+  --color-line: #34332f;
+  --color-paper: #edece7;
+  --color-muted: #9b988f;
+  --color-faint: #6c6a64;
+  --color-accent: #e8553a;
+
+  /* `desk:` = the two-column layout from 900px up. */
+  --breakpoint-desk: 56.25rem;
+}
+
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+@layer components {
+  /* Film grain over the page: an SVG noise tile, no image file. */
+  .grain::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    pointer-events: none;
+    opacity: 0.07;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+}
+
+@layer components {
+  /* Rendered Markdown (docs, changelog): plain elements styled once, here. */
+  .doc {
+    color: var(--color-muted);
+    font-size: 15.5px;
+    line-height: 1.75;
+  }
+  .doc > :first-child {
+    margin-top: 0;
+  }
+  .doc h1 {
+    color: var(--color-paper);
+    font-size: clamp(2.25rem, 4.5vw, 3rem);
+    line-height: 1;
+    letter-spacing: -0.02em;
+    text-transform: uppercase;
+    margin: 0 0 1.75rem;
+  }
+  .doc h2 {
+    color: var(--color-paper);
+    font-size: 1.45rem;
+    font-weight: 400;
+    letter-spacing: -0.01em;
+    margin: 3rem 0 1rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--color-line);
+  }
+  .doc h3 {
+    color: var(--color-paper);
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    margin: 2.25rem 0 0.75rem;
+  }
+  .doc h4 {
+    color: var(--color-paper);
+    font-weight: 500;
+    margin: 1.5rem 0 0.5rem;
+  }
+  .doc p,
+  .doc ul,
+  .doc ol,
+  .doc pre,
+  .doc table,
+  .doc blockquote {
+    margin: 0 0 1.1rem;
+  }
+  .doc ul {
+    list-style: none;
+    padding-left: 1.1rem;
+  }
+  .doc ul > li::before {
+    content: "·";
+    color: var(--color-accent);
+    margin-left: -1.1rem;
+    width: 1.1rem;
+    display: inline-block;
+  }
+  .doc ol {
+    list-style: decimal;
+    padding-left: 1.4rem;
+  }
+  .doc ol > li::marker {
+    color: var(--color-faint);
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+  }
+  .doc li {
+    margin: 0.3rem 0;
+  }
+  .doc strong {
+    color: var(--color-paper);
+    font-weight: 500;
+  }
+  .doc a {
+    color: var(--color-paper);
+    text-decoration: underline;
+    text-decoration-color: var(--color-accent);
+    text-underline-offset: 3px;
+  }
+  .doc a:hover {
+    color: var(--color-accent);
+  }
+  .doc code {
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    color: var(--color-accent);
+  }
+  .doc pre {
+    background: var(--color-panel);
+    border: 1px solid var(--color-line);
+    border-radius: 6px;
+    padding: 1rem 1.25rem;
+    overflow-x: auto;
+    line-height: 1.6;
+  }
+  .doc pre code {
+    color: var(--color-paper);
+    font-size: 13px;
+  }
+  .doc table {
+    display: block;
+    overflow-x: auto;
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  .doc th {
+    color: var(--color-faint);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 400;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    text-align: left;
+    padding: 0 1rem 0.5rem 0;
+  }
+  .doc td {
+    border-top: 1px solid var(--color-line);
+    padding: 0.5rem 1rem 0.5rem 0;
+    vertical-align: top;
+  }
+  .doc blockquote {
+    border-left: 2px solid var(--color-accent);
+    padding-left: 1rem;
+    color: var(--color-paper);
+  }
+  .doc hr {
+    border: 0;
+    border-top: 1px solid var(--color-line);
+    margin: 2.5rem 0;
+  }
+}

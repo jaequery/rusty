@@ -29,6 +29,8 @@ crates/
     src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
     templates/minimal/   the starter project, embedded into the binary by build.rs
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
+site/               Rusty's own site (home, docs from site/content/*.md, templates, changelog), built with
+                    Rusty; a workspace member. When framework behaviour changes, update its docs too.
 .claude/skills/verify-app/   how to launch and drive a real Rusty app (also .agents/skills/verify-app/)
 ```
 

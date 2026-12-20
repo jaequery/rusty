@@ -1,0 +1,32 @@
+# Changelog
+
+## Unreleased: v0.1
+
+The first version of Rusty, built in the open.
+
+### Framework
+
+- **Pages, layouts and file routing.** `app/**/page.rs`, nested `layout.rs`, `[slug]` and `[...rest]` segments, `(group)` folders, `not_found.rs` and `error.rs` in any folder. The build checks every signature and reports stable `RUSTY-E0xx` codes.
+- **`view!` and `#[component]`.** JSX-like markup compiled to Rust, escaped by default, with `raw()` as the one escape hatch. Macro errors point at your tokens with `RUSTY-V0xx` codes.
+- **API routes.** `app/api/**/route.rs` exports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and `OPTIONS`; anything `IntoResponse` can be returned.
+- **Metadata.** `metadata()` in pages and layouts, merged through the layout chain: titles and templates, descriptions, canonical URLs, Open Graph and Twitter cards, icons.
+- **Streaming SSR.** `<Suspense>` sends the shell first and each section when it is ready, in order without JavaScript and out of order with it. Bots and Markdown requests get the whole page.
+- **Cloudflare Workers.** `rusty build --target workers` compiles the same app to WebAssembly with workers-rs; `rusty preview --target workers` runs it under `wrangler dev` with a local D1 database.
+- **`rusty::db`.** One async SQL API over SQLite natively and D1 on Workers, with `rusty db migrate` and plain SQL migrations recorded in `d1_migrations`.
+
+### Tooling
+
+- **`rusty new`, `rusty dev`, `rusty build`, `rusty start`.** Live reload, an in-browser error overlay and a C2 welcome page drawn from the real route table.
+- **Tailwind v4.** The official standalone CLI, pinned and checksum-verified, run by `rusty dev` and `rusty build`.
+- **Agent tooling.** `AGENTS.md` in every project, `/llms.txt`, `/_rusty/routes.json`, Markdown responses for `Accept: text/markdown`, `rusty routes --json`, `rusty doctor --json` and NDJSON diagnostics from `rusty dev --json`.
+- **`rusty capture <url>`.** Saves a site's look (screenshots, layout outline, design tokens, a Tailwind `@theme`) as a reference to rebuild its style, without copying its content.
+
+### This site
+
+- Rusty's own site, built with Rusty: the home page, these docs (Markdown in `site/content/`), the templates gallery and this changelog.
+
+### In progress for v1
+
+- Caching and revalidation (ISR-style), native and on Workers. See [Caching](/docs/caching).
+- Islands: interactive components compiled to WebAssembly. See [Islands](/docs/islands).
+- The `blog` and `api-sqlite` starter templates, polished starter components and a Docker image. See [Templates](/templates).

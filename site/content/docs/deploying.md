@@ -1,0 +1,66 @@
+# Deploying
+
+A Rusty app runs in two places from the same code: **Cloudflare Workers** (what Fredrin hosting runs) and a **native server** (tokio and hyper) for `rusty start` and containers.
+
+## Cloudflare Workers
+
+`rusty build --target workers` compiles `src/lib.rs` to WebAssembly with `worker-build` (workers-rs), copies `public/`, the compiled CSS and `AGENTS.md` into `.rusty/workers/assets/`, and writes `wrangler.jsonc` once (then it is yours to edit) with the D1 database bound as `DB`.
+
+One-time setup:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install worker-build --version 0.9.0 --locked
+# rusty preview runs `npx wrangler@4.176.0` (Node.js 22+) unless wrangler is installed
+```
+
+Build and preview locally:
+
+```sh
+rusty build --target workers           # .rusty/workers/build/index.js + index_bg.wasm
+rusty preview --target workers         # local D1 migrations, then wrangler dev on :8787
+```
+
+On Workers:
+
+- `src/lib.rs` must include `rusty::routes!();` exactly once (`RUSTY-E080` otherwise): the Worker gets the app from it.
+- Only code that compiles to `wasm32-unknown-unknown` runs: no threads, no files, no tokio, no native SQLite (use `rusty::db`). Gate native-only code with `#[cfg(not(target_arch = "wasm32"))]`.
+- Other bindings (KV, R2, secrets) are available through `rusty::workers::env()` in wasm32-only code.
+- A panic aborts the WebAssembly instance (the request fails) instead of rendering `error.rs`. Return `Err` instead.
+- Keep the compressed Worker under 10 MB.
+
+## Fredrin hosting
+
+Fredrin hosting runs apps on Cloudflare Workers with D1 bound as `env.DB`, applies `migrations/` in name order before a deploy goes live, and binds the real database at deploy: never hard-code a `database_id`.
+
+A deploy is started from the Hosting app. The `wrangler.jsonc` that `rusty build --target workers` writes is the standard shape it expects: `main` is `.rusty/workers/build/index.js`, `build.command` is `rusty build --target workers`, `assets.directory` is `.rusty/workers/assets`, and `d1_databases` binds `DB` with `migrations_dir: "migrations"`. The builder needs stable Rust with the `wasm32-unknown-unknown` target, `worker-build` 0.9.0 and the `rusty` CLI to run that build command.
+
+Cookies on a shared hosting domain must use the `__Host-` prefix with `Secure`, `Path=/` and no `Domain`.
+
+## Native server and Docker
+
+```sh
+rusty build                    # minified CSS + cargo build --release
+rusty start --port 3000        # runs the release build from the project root
+```
+
+The binary reads `PORT` and `HOST` (default `127.0.0.1:3000`; use `HOST=0.0.0.0` in a container) and `RUSTY_ROOT` (the directory holding `public/` and `.rusty/`). A container image therefore needs the release binary, `public/`, `.rusty/globals.css` and `AGENTS.md`:
+
+```dockerfile
+FROM rust:1 AS build
+WORKDIR /app
+COPY . .
+RUN cargo install --path /path/to/rusty/crates/rusty-cli && rusty build
+
+FROM debian:stable-slim
+WORKDIR /app
+COPY --from=build /app/target/release/my-app /usr/local/bin/my-app
+COPY --from=build /app/public ./public
+COPY --from=build /app/.rusty/globals.css ./.rusty/globals.css
+COPY --from=build /app/AGENTS.md ./AGENTS.md
+ENV HOST=0.0.0.0 PORT=3000
+EXPOSE 3000
+CMD ["my-app"]
+```
+
+A ready-made multi-stage Dockerfile in every template is planned for v1; until then, adapt the one above (replace `my-app` with your crate name and point the install at your Rusty checkout).

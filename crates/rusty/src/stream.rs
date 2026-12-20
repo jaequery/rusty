@@ -340,14 +340,30 @@ fn with_fallbacks(html: &str, fallbacks: &HashMap<usize, String>) -> String {
 }
 
 /// Renders `shell` and its sections, calling `emit` with each chunk.
+///
+/// With `islands`, the islands loader goes right before the held-back `</body></html>` when
+/// any chunk (the shell or a section) rendered a `<rusty-island>`. It is a module script, so
+/// it runs once the whole document has arrived.
 pub(crate) async fn drive(
     mut shell: String,
     reg: SharedRegistry,
     mode: Mode,
     req: &Request,
     errors: &SectionErrors,
+    islands: Option<crate::IslandAssets>,
     mut emit: impl FnMut(String),
 ) {
+    // Atomic only because the future must be `Send`; it never crosses threads concurrently.
+    let seen_island = std::sync::atomic::AtomicBool::new(false);
+    let seen = |chunk: &str| {
+        if islands.is_some() && chunk.contains("<rusty-island") {
+            seen_island.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    let mut emit = |chunk: String| {
+        seen(&chunk);
+        emit(chunk)
+    };
     let suffix = split_suffix(&mut shell);
     let mut sections = Sections::new(reg);
     match mode {
@@ -413,6 +429,10 @@ pub(crate) async fn drive(
                 emit(chunk);
             }
         }
+    }
+    if let Some(assets) = islands.filter(|_| seen_island.load(std::sync::atomic::Ordering::Relaxed))
+    {
+        emit(crate::island::loader_script(&assets));
     }
     if !suffix.is_empty() {
         emit(suffix);

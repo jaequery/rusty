@@ -5,6 +5,8 @@ A Next.js-style web framework written in Rust and built for AI coding agents.
 - **Pages are Rust functions** returning JSX-like `view!` markup, rendered on the server. They may be `async`.
 - **File-based routing:** `app/blog/[slug]/page.rs` serves `/blog/:slug`. Nested `layout.rs` files wrap
   their children. `app/api/**/route.rs` exports `GET`/`POST`/... handlers.
+- **Islands:** mark a component `#[island]` and it hydrates in the browser from WebAssembly, with
+  signals and `on:click` handlers. Pages without islands ship zero JavaScript.
 - **Tailwind v4** through the official standalone CLI, pinned, checksum-verified and managed for you.
 - **Agent-first:** every project ships an `AGENTS.md` with the conventions and stable error codes, and
   serves `/llms.txt`, `/_rusty/routes.json` (in dev) and any page as Markdown (`Accept: text/markdown`).
@@ -13,7 +15,8 @@ A Next.js-style web framework written in Rust and built for AI coding agents.
 
 ## Quick start
 
-Requires stable Rust ([rustup.rs](https://rustup.rs)).
+Requires stable Rust ([rustup.rs](https://rustup.rs)) and, for islands, the WASM target:
+`rustup target add wasm32-unknown-unknown`.
 
 ```sh
 cargo install --path crates/rusty-cli     # installs the `rusty` binary
@@ -39,7 +42,7 @@ pub async fn page(req: &Request) -> View {
 |---|---|
 | `rusty new <name> [--template minimal]` | create a project |
 | `rusty dev [--port 3000] [--json]` | dev server with live reload and an error overlay; `--json` prints NDJSON events |
-| `rusty build [--json]` | minified CSS plus a release binary; `--json` reports coded diagnostics |
+| `rusty build [--json]` | minified CSS, island WASM and a release binary; `--json` reports coded diagnostics |
 | `rusty start [--port 3000]` | run the release binary |
 | `rusty routes [--json]` | the route table (`--json` = `/_rusty/routes.json`) |
 | `rusty doctor [--json]` | read-only health check; exit 0 or 1 |
@@ -55,8 +58,8 @@ Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/
 
 | Crate | |
 |---|---|
-| `crates/rusty` | runtime: views, routing, requests and responses, the native server (`native`), the Workers adapter (`workers`) and `rusty::db` (`db`) |
-| `crates/rusty-macros` | `view!` and `#[component]` |
+| `crates/rusty` | runtime: views, routing, requests and responses, islands and signals, the native server (`native`), the browser runtime (`hydrate`), the Workers adapter (`workers`) and `rusty::db` (`db`) |
+| `crates/rusty-macros` | `view!`, `#[component]` and `#[island]` |
 | `crates/rusty-build` | build-time route codegen from `app/` |
 | `crates/rusty-cli` | the `rusty` binary and the embedded `minimal` template |
 

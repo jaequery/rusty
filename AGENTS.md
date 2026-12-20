@@ -16,8 +16,10 @@ crates/
     src/markdown.rs HTML → Markdown for `Accept: text/markdown`
     src/native.rs   tokio + hyper server behind the `native` feature (default on; non-wasm32 only)
     src/workers.rs  Cloudflare Workers adapter behind the `workers` feature (wasm32 only)
+    src/reactive.rs signals, memos, effects (thread-local arena, owners)
+    src/island.rs   island rendering, hydration markers, loader script; browser runtime (`hydrate`)
     src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
-  rusty-macros/     proc macros: view! (src/view.rs) and #[component] (src/component.rs)
+  rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
   rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers],
@@ -70,20 +72,36 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
    routing codes from the build script); `--json` prints them as NDJSON events.
 6. `rusty doctor [--json]` (read-only: toolchain, Tailwind checksum, layout, `rusty_build::scan` for
    conflicts, `cargo check`) and `rusty routes [--json]` reuse the same scan and diagnostics.
-7. Tailwind v4: `crates/rusty-cli/src/tailwind.rs` pins one standalone CLI version with SHA-256 checksums
+7. Islands: `#[island]` components live in the app's `src/islands.rs`. The same source is compiled
+   twice. In the server binary, `render_island` serializes the props into
+   `<rusty-island data-island data-props>`, and `view!` adds hydration markers in render order:
+   `data-rh="N"` on elements with `on:` handlers or reactive attributes, and `<!--rh:N-->…<!--/rh-->`
+   around reactive children. Closures, `Signal` and `Memo` implement `IntoView`/`AttrValue` for that.
+   For the browser, `crates/rusty-cli/src/islands.rs` writes a hidden cdylib in
+   `.rusty/islands-crate/` (`#[path]` to `src/islands.rs`, `rusty` with `default-features = false,
+   features = ["hydrate"]`). It builds that for `wasm32-unknown-unknown`, runs wasm-bindgen
+   (`--target web`) and `wasm-opt` (release, when installed), and writes hashed files plus
+   `manifest.json` to `.rusty/islands/`. It passes their names to `rusty-build` in `RUSTY_ISLANDS`, and
+   the generated `app()` calls `App::with_islands`. `App` injects the loader only into pages that render
+   a `<rusty-island>` (streamed pages: right before the held-back `</body>`, see `stream::drive`). The loader imports the glue on the first visible island and calls the
+   `__rusty_island_<Name>` export (from `__island_export!`), which re-renders the island with the same
+   `view!` code, compares the DOM (`RUSTY-H001` on a mismatch), then binds listeners and effects to the
+   markers. With `hydrate` on, the same `view!` output feeds the browser runtime. Without it (server,
+   and Workers, which is also wasm32), handlers are dropped and effects never run.
+8. Tailwind v4: `crates/rusty-cli/src/tailwind.rs` pins one standalone CLI version with SHA-256 checksums
    per platform. It downloads into the per-user cache, then runs `--watch` (dev) or `--minify` (build).
-8. Cloudflare Workers: `rusty build --target workers` (`crates/rusty-cli/src/workers.rs`) runs
+9. Cloudflare Workers: `rusty build --target workers` (`crates/rusty-cli/src/workers.rs`) runs
    `worker-build` on the app's library (`src/lib.rs`, `crate-type = ["cdylib", "rlib"]`). On wasm32 the
    generated routes file defines `#[no_mangle] __rusty_workers_app()`, and `rusty::workers` exports the
    Worker's `fetch`, which converts `worker::Request` ↔ `Request` and answers with the same
-   `App::handle_stream` (a streamed page becomes a `ReadableStream` body). Static files are copied to `.rusty/workers/assets/` and served by Workers Static
-   Assets. `wrangler.jsonc` is written once (D1 bound as `DB`, `migrations_dir: "migrations"`).
+   `App::handle_stream` (a streamed page becomes a `ReadableStream` body). Static files, including the island assets (`_rusty/islands/`), are copied to
+   `.rusty/workers/assets/` and served by Workers Static Assets. `wrangler.jsonc` is written once (D1 bound as `DB`, `migrations_dir: "migrations"`).
    `rusty preview --target workers` applies migrations to the local D1 and runs `wrangler dev`.
-9. `rusty::db` (feature `db`): one async API (`query`, `query_one`, `execute`, `execute_batch`,
+10. `rusty::db` (feature `db`): one async API (`query`, `query_one`, `execute`, `execute_batch`,
    `params!`). Rows go through `serde_json` objects so both backends deserialize the same way.
    `rusty db migrate` applies `migrations/*.sql` natively and records them in `d1_migrations`, the
    table wrangler and Fredrin hosting use on D1.
-10. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
+11. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
    Chromium headless with a throwaway profile and drives it over CDP with a sync WebSocket. It finds the
    browser through `RUSTY_CHROME`, then `PATH`, then the usual install locations, then Playwright's cache.
    `extract.js` runs in the page at 1440 px and 390 px and returns only lengths, sizes, roles and
@@ -110,8 +128,10 @@ utilities, and fill it with the person's own content.
   minor as `worker-build`.
 - Public surfaces other tickets build on: `Manifest`/`RouteInfo` (serializable route table),
   `App::handle`/`App::handle_stream`/`StreamResponse`/`BodyStream`, `Metadata`, `Request`/`Response`, `IntoView`/`IntoResponse`, the `RUSTY-*` error codes, the
-  generated `app()`/`MANIFEST`/`__rusty_workers_app`, and the `rusty::db` API. Change them deliberately and update both AGENTS.md files.
-- Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`).
+  generated `app()`/`MANIFEST`/`__rusty_workers_app`, and the `rusty::db` API, and the island
+  assets (`IslandAssets`, `.rusty/islands/` + `/_rusty/islands/`). Change them deliberately and update both AGENTS.md files.
+- Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
+  and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).
   Never renumber an existing code; add new ones. Every code must be in `crates/rusty-build/src/errors.rs`
   (title + hint) and have a `#### RUSTY-…` entry in the template AGENTS.md error index (a test checks it).
   The docs anchor of a code is `AGENTS.md#rusty-e005`.
@@ -121,14 +141,23 @@ utilities, and fill it with the person's own content.
   fonts, no cookies, and `robots.txt` is obeyed unless `--respect-robots=false`.
 - `view!` output must stay escaped by default. `raw()` is the only escape hatch.
 - Spans matter: macro errors must point at the user's tokens (`quote_spanned!` with the input span).
+- Browser-only code goes behind `feature = "hydrate"`, never `target_arch = "wasm32"`: the Workers
+  server is wasm32 too. Check it with
+  `cargo clippy -p rusty --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings`.
+- Island assets are a public contract: files in `.rusty/islands/` (named in its `manifest.json`), served
+  as static files under `/_rusty/islands/` by every runtime adapter (Workers included).
+- To bump wasm-bindgen, change the `=` pin in `crates/rusty/Cargo.toml`, `WASM_BINDGEN_VERSION` and
+  every checksum in `crates/rusty-cli/src/islands.rs` (from the release's `*.sha256sum` files).
 - To bump Tailwind, update `VERSION` and every checksum in `tailwind.rs` from the release's
   `sha256sums.txt`.
 - The welcome page (template `app/page.rs` + `src/welcome.rs`) must render real data from
-  `req.manifest()`, use Tailwind classes, and ship no client JavaScript.
+  `req.manifest()`, use Tailwind classes, and ship no client JavaScript (no islands on it; the
+  template's example island lives on `/counter`).
 
 ## Tests
 
 - `crates/rusty/tests/view.rs`: the `view!` macro, components and escaping.
+- `crates/rusty/tests/island.rs`: island prop serialization and hydration markers.
 - `crates/rusty/src/{metadata,stream}.rs`: metadata merging and `<head>` injection; markers, bot detection.
 - `fixtures/app/tests/app.rs`: generated routing end to end: static, dynamic, catch-all, groups, nested
   layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,
@@ -140,4 +169,5 @@ utilities, and fill it with the person's own content.
   change classification, diagnostics parsing, doctor checks and the routes table.
 
 To see a change in a real app, follow `.claude/skills/verify-app/SKILL.md` (build the CLI, `rusty new`
-in a temp directory, `rusty dev`, then curl or take a screenshot).
+in a temp directory, `rusty dev`, then curl or take a screenshot). Islands need a real browser:
+see `.claude/skills/verify-app/features/islands.md`.

@@ -4,6 +4,7 @@
 //! Workers (`rusty build --target workers` compiles this crate to WebAssembly).
 //! Declare shared modules here and import them with `use crate::module::Item;`.
 
+mod islands;
 mod welcome;
 
 // Includes the route table generated from app/ by build.rs: defines `app()` and `MANIFEST`.

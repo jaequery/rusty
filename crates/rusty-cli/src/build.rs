@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::diag::{self, Diagnostic};
-use crate::{project, tailwind, Result};
+use crate::{islands, project, tailwind, Result};
 
 /// Where `rusty build` records the release binary for `rusty start`.
 const BIN_RECORD: &str = ".rusty/release-bin";
@@ -36,7 +36,7 @@ pub fn run(json: bool) -> Result {
     }
 }
 
-/// Minified CSS plus `cargo build --release`. Returns the binary path.
+/// Minified CSS, the islands' WASM, then `cargo build --release`. Returns the binary path.
 fn build(json: bool) -> std::result::Result<PathBuf, Vec<Diagnostic>> {
     let coded = |e: String| vec![Diagnostic::from_message(&e)];
     let say = |line: String| {
@@ -49,7 +49,30 @@ fn build(json: bool) -> std::result::Result<PathBuf, Vec<Diagnostic>> {
     let root = project::root().map_err(coded)?;
     tailwind::build(&root, true).map_err(coded)?;
     say(format!("rusty: built {} (minified)", tailwind::OUTPUT));
-    let out = project::cargo_build(&root, true).map_err(coded)?;
+    let islands_env = match islands::build(&root, true) {
+        Ok(Some(assets)) => {
+            say(format!(
+                "rusty: built islands → {}/{} ({}{})",
+                islands::ASSETS_DIR,
+                assets.wasm,
+                size(assets.wasm_bytes),
+                if assets.optimized {
+                    ", wasm-opt -Oz"
+                } else {
+                    "; install binaryen's wasm-opt to shrink it further"
+                }
+            ));
+            assets.env()
+        }
+        Ok(None) => String::new(),
+        Err(islands::Error::Setup(msg)) => return Err(coded(msg)),
+        Err(islands::Error::Build(msg)) => {
+            return Err(coded(format!(
+                "[RUSTY-E056] src/islands.rs did not build for the browser\n{msg}"
+            )))
+        }
+    };
+    let out = project::cargo_build(&root, true, &islands_env).map_err(coded)?;
     let Some(binary) = out.binary else {
         let mut diagnostics = out.diagnostics;
         diagnostics.push(Diagnostic::from_message(
@@ -101,5 +124,13 @@ pub fn start(port: u16) -> Result {
         } else {
             Err(format!("{} exited with {status}", binary.display()))
         }
+    }
+}
+
+fn size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
     }
 }

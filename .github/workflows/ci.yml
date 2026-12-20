@@ -23,6 +23,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo clippy (browser runtime, wasm32)
+        run: cargo clippy -p rusty --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings
       - name: cargo clippy (rusty::db, native)
         run: cargo clippy -p rusty --all-targets --features db -- -D warnings
       - name: cargo clippy (Workers adapter + D1, wasm32)

@@ -178,6 +178,30 @@ pub struct Scan {
     pub files: Vec<String>,
     /// Every file under `public/`, relative, sorted.
     pub public: Vec<String>,
+    /// Island asset file names in `.rusty/islands/`: `(js, wasm)`.
+    pub islands: Option<(String, String)>,
+}
+
+/// The island asset file names (`(js, wasm)` in `.rusty/islands/`), if `rusty dev` or
+/// `rusty build` compiled `src/islands.rs`.
+///
+/// `rusty` passes them in `RUSTY_ISLANDS` (`<js> <wasm>`, or empty for none). A plain
+/// `cargo build` falls back to `.rusty/islands/manifest.json` from the last `rusty` build.
+fn island_assets(root: &Path) -> Option<(String, String)> {
+    println!("cargo:rerun-if-env-changed=RUSTY_ISLANDS");
+    if let Ok(value) = std::env::var("RUSTY_ISLANDS") {
+        let mut parts = value.split_whitespace();
+        return match (parts.next(), parts.next()) {
+            (Some(js), Some(wasm)) => Some((js.to_string(), wasm.to_string())),
+            _ => None,
+        };
+    }
+    let manifest = root.join(".rusty").join("islands").join("manifest.json");
+    let text = std::fs::read_to_string(&manifest).ok()?;
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let file = |k: &str| json[k].as_str().map(str::to_string);
+    Some((file("js")?, file("wasm")?))
 }
 
 /// For `build.rs`: scans the crate's `app/` and writes `$OUT_DIR/rusty_routes.rs`.
@@ -198,6 +222,7 @@ pub fn generate() {
             scan.name = name;
         }
         scan.description = std::env::var("CARGO_PKG_DESCRIPTION").unwrap_or_default();
+        scan.islands = island_assets(&root);
         scan
     });
     match scanned.map(|scan| codegen(&scan)) {
@@ -950,6 +975,15 @@ pub fn codegen(scan: &Scan) -> String {
                 ".with_error(error_page{k}).with_section_error(error_section{k})"
             );
         }
+    }
+
+    if let Some((js, wasm)) = &scan.islands {
+        let _ = write!(
+            extra,
+            ".with_islands(::rusty::IslandAssets {{ js: {:?}, wasm: {:?} }})",
+            format!("/_rusty/islands/{js}"),
+            format!("/_rusty/islands/{wasm}")
+        );
     }
 
     let mut out = String::new();

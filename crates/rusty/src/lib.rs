@@ -14,6 +14,8 @@
 //!   the merged tags are inserted into `<head>`.
 //! * `<Suspense fallback={..}>..</Suspense>` (or [`suspense`]) streams a slow section
 //!   after the shell; see [`App::handle_stream`].
+//! * `#[island]` components are server-rendered and hydrate in the browser from WASM, with
+//!   [`signal`], [`memo`], [`effect`] and `on:event` handlers in `view!`.
 //!
 //! The core of this crate is runtime-agnostic. The `native` feature (on by default)
 //! adds the tokio + hyper server in `native`; the `workers` feature adds the
@@ -26,8 +28,10 @@ mod app;
 mod dev;
 mod error;
 mod http;
+mod island;
 mod markdown;
 mod metadata;
+mod reactive;
 mod stream;
 mod view;
 
@@ -45,9 +49,11 @@ pub use app::{
 pub use dev::{dev_status, DevStatus};
 pub use error::{Error, Result};
 pub use http::{IntoResponse, Json, Method, Request, Response};
+pub use island::{Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use markdown::html_to_markdown;
 pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
-pub use rusty_macros::{component, view};
+pub use reactive::{effect, memo, signal, untrack, Memo, Signal};
+pub use rusty_macros::{component, island, view};
 pub use stream::{suspense, wants_buffered, BodyStream, StreamResponse, JS_COOKIE};
 pub use view::{escape, raw, AttrValue, Component, IntoView, View};
 
@@ -62,8 +68,9 @@ pub use native::run;
 /// Everything a page, layout, component or route handler usually needs.
 pub mod prelude {
     pub use crate::{
-        component, json, raw, suspense, view, Component, Error, Icon, IntoResponse, IntoView, Json,
-        Metadata, Method, OpenGraph, Request, Response, Result, Twitter, View,
+        component, effect, island, json, memo, raw, signal, suspense, view, Component, Error,
+        Event, Icon, IntoResponse, IntoView, Json, Memo, Metadata, Method, OpenGraph, Request,
+        Response, Result, Signal, Twitter, View,
     };
 }
 
@@ -87,6 +94,9 @@ macro_rules! routes {
 
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(feature = "hydrate")]
+    pub use crate::island::hydrate_island;
+    pub use crate::island::{attr_el, el_marker, on, render_island, Island};
     pub use crate::view::{attr, push};
 
     /// `Ok::<View, Error>`: the result of a `<Suspense>` body in `view!`.

@@ -10,7 +10,7 @@ files in `app/`. This file is the contract for coding agents; follow it exactly.
 |---|---|
 | `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `public/` and CSS, rebuilds and reloads the browser. Compile errors appear in the terminal and in the browser. |
 | `rusty dev --json` | The same, printing one JSON event per line on stdout: `ready`, `change`, `build` (`ok`, `ms`, or `diagnostics`), `css`, `stopping`. |
-| `rusty build [--json]` | Minified CSS plus `cargo build --release`. `--json` prints `{"ok","binary","diagnostics"}` on stdout. |
+| `rusty build [--json]` | Minified CSS, the islands' WASM (see Islands) and `cargo build --release`. `--json` prints `{"ok","binary","diagnostics"}` on stdout. |
 | `rusty start` | Runs the release build (`--port N`). Run it from the project root. |
 | `rusty routes [--json]` | The route table: every page, API route and layout with its methods, params and file. `--json` is exactly what `/_rusty/routes.json` serves. |
 | `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
@@ -31,14 +31,16 @@ app/                      routes (one folder per URL segment)
   page.rs                 GET /
   globals.css             Tailwind v4 input (@import "tailwindcss" + @theme tokens)
   api/hello/route.rs      GET /api/hello (JSON)
+  counter/page.rs         GET /counter: an example page with an island
 src/lib.rs                the app: declares modules and includes the route table
 src/main.rs               native entry point (`rusty::run(<crate>::app())`); rarely edited
+src/islands.rs            interactive components (#[island]); also compiled to WebAssembly
 src/welcome.rs            components for the welcome page (delete when you replace it)
 public/                   static files served at / (public/favicon.svg → /favicon.svg)
 build.rs                  generates the route table from app/ on every build
 migrations/               plain SQL migrations (0001_init.sql, ...), when the app has a database
 wrangler.jsonc            Cloudflare Workers config, written by `rusty build --target workers`
-.rusty/                   generated (compiled CSS, Worker build, SQLite file); git-ignored
+.rusty/                   generated (compiled CSS, island WASM, Worker build, SQLite file); git-ignored
 ```
 
 Put shared code (components, data access, helpers) in `src/` modules declared in `src/lib.rs` and import
@@ -274,6 +276,9 @@ Design tokens live in the `@theme` block of `app/globals.css`: `--color-accent` 
 self-hosted in `public/fonts/`. Class names must appear literally in the source: build them with
 `if`/`match` choosing between complete strings, never by concatenating fragments.
 
+**An interactive component.** Add an `#[island]` to `src/islands.rs` and render it from a page. See
+[Islands](#islands).
+
 **To match a site's look.** Run `rusty capture https://example.com` (it needs Chrome or Chromium; see
 `RUSTY-E060`), then read `design/refs/example.com/README.md` and follow it:
 
@@ -396,6 +401,71 @@ On Workers:
   Return `Err` instead of panicking.
 - Keep the compressed Worker under 10 MB.
 
+## Islands
+
+Pages are server-rendered HTML with no JavaScript. For interactivity, write an **island**: a component
+in `src/islands.rs` (or `src/islands/mod.rs`) marked `#[island]`. The server renders its HTML, then
+the browser hydrates it from WebAssembly compiled from the same Rust code. Only pages that render an
+island load anything: a small loader, then the WASM when the first island scrolls into view, and
+each island hydrates when it becomes visible.
+
+```rust
+// src/islands.rs
+use rusty::prelude::*;
+
+#[island]
+pub fn Counter(start: i32) -> View {
+    let count = signal(start);                                   // reactive state (Copy)
+    let double = memo(move || count.get() * 2);                  // derived, cached
+    effect(move || { let _seen = count.get(); });                // browser only; re-runs on change
+    view! {
+        <button on:click={move |_| count.update(|n| *n += 1)}>"+"</button>
+        <output>{count}</output>                                 // updates when `count` changes
+        <span class={move || if count.get() > 9 { "big" } else { "small" }}>{double}</span>
+        <input value={move || count.get().to_string()}
+               on:input={move |ev: Event| count.set(ev.value().parse().unwrap_or(0))} />
+    }
+}
+```
+
+```rust
+// app/counter/page.rs
+use crate::islands::Counter;
+use rusty::prelude::*;
+
+pub fn page() -> View {
+    view! { <main><Counter start=0 /></main> }
+}
+```
+
+- **State:** `signal(v)` returns a `Signal<T>` with `get()`, `set(v)`, `update(|v| ..)`, `with(|v| ..)`.
+  `memo(f)` is a read-only derived value. `effect(f)` runs in the browser only (never on the server),
+  after the island is hydrated, and again whenever a signal it read changes. Create signals inside
+  islands only: outside one, nothing frees them.
+- **Reactive markup** (inside islands): `{signal}`, `{memo}` and `{move || expr}` children, and
+  `attr={move || expr}` / `attr={signal}` attributes, update when the signals they read change.
+  Anything else renders once.
+- **Events:** `on:click`, `on:input`, `on:submit`, ... take `move |ev: Event| ...`. `Event` has
+  `value()`, `checked()`, `key()`, `prevent_default()` and `stop_propagation()`. Outside an island,
+  `on:` handlers are ignored.
+- **Props** are serialized into the HTML (`data-props`) and read back in the browser, so every prop
+  type implements serde's `Serialize` and `Deserialize`. For your own types:
+  `#[derive(rusty::serde::Serialize, rusty::serde::Deserialize)] #[serde(crate = "rusty::serde")]`.
+- Islands cannot take `children`, be `async` or be generic. Island names must be unique.
+- `src/islands.rs` is also compiled on its own for the browser: it may use `rusty`, `std` and its own
+  submodules (`crate::islands::...`), but nothing else from `src/` and no other crates.
+- **Render the same HTML on both sides.** No randomness, clocks or browser-only state while rendering;
+  do that in `effect`. A difference logs `RUSTY-H001` in the browser console (with both HTML
+  versions), and the island is re-rendered in the browser.
+- To check an island, open the page in a browser (`curl` only shows the server HTML), watch the
+  console for `RUSTY-H…` errors, and look for `data-hydrated` on the `<rusty-island>` element.
+
+The build needs the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`).
+`rusty` downloads the matching wasm-bindgen CLI once. `rusty build` also runs `wasm-opt -Oz` when
+binaryen's `wasm-opt` is installed, and prints the WASM size. Assets go to `.rusty/islands/` with
+content hashes in their names, and are served at `/_rusty/islands/`. Without the wasm32 target,
+`rusty dev` warns and serves islands as plain HTML.
+
 ## Conventions
 
 - Start every route file with `use rusty::prelude::*;`.
@@ -406,7 +476,8 @@ On Workers:
 
 ## Error codes
 
-`RUSTY-E0xx` codes come from routing, the CLI and the runtime, `RUSTY-V0xx` from `view!` and `#[component]`.
+`RUSTY-E0xx` codes come from routing, the CLI and the runtime, `RUSTY-V0xx` from `view!`, `#[component]` and `#[island]`,
+`RUSTY-H0xx` from islands in the browser console.
 Codes are stable: a code never changes its meaning. Every diagnostic names the file and line, a hint and a docs
 anchor into this file (`AGENTS.md#rusty-e005`):
 
@@ -449,13 +520,20 @@ The most common:
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
+| `RUSTY-V015` | `on:event` without a `{handler}` |
+| `RUSTY-V016` | an island takes `children` (islands also refuse generics V017 and `async` V018) |
+| `RUSTY-E051` | the `wasm32-unknown-unknown` target is missing (islands are not interactive) |
+| `RUSTY-E053` | wasm-bindgen could not be downloaded (set `RUSTY_WASM_BINDGEN_BIN`) |
+| `RUSTY-E056` | `src/islands.rs` does not compile for the browser |
+| `RUSTY-H001` | hydration mismatch (browser console): server and browser HTML differ |
+| `RUSTY-H002` | an island's props could not be read back in the browser |
 
 Every code is listed in the [error index](#error-index) at the end of this file.
 
 ## Templates
 
-`rusty new <name> --template minimal` (the default) creates this project: one page, one layout, the
-global CSS and an example API route.
+`rusty new <name> --template minimal` (the default) creates this project: the welcome page, one layout,
+the global CSS, an example API route and an example island (`/counter`).
 
 ## Environment
 
@@ -466,6 +544,8 @@ global CSS and an example API route.
 | `RUSTY_EXPOSE_ROUTES` | the app binary | `1` serves `/_rusty/routes.json` outside `rusty dev` |
 | `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind binary is cached (default: the user cache directory) |
 | `RUSTY_TAILWIND_BIN` | `rusty` | use this Tailwind binary instead of downloading one |
+| `RUSTY_WASM_BINDGEN_BIN` | `rusty` | use this wasm-bindgen binary (same version as the `rusty` crate's) instead of downloading one |
+| `RUSTY_WASM_OPT_BIN` | `rusty build` | the `wasm-opt` to run (default: `wasm-opt` on `PATH`, skipped if missing) |
 | `RUSTY_DB` | the app binary, `rusty db migrate` | SQLite file, relative to the project root (default `.rusty/db.sqlite`) |
 | `RUSTY_WORKER_BUILD` | `rusty build --target workers` | the `worker-build` command (default: `worker-build` on PATH) |
 | `RUSTY_WRANGLER` | `rusty preview` | the wrangler command (default: `wrangler` on PATH, else `npx wrangler@4.176.0`) |
@@ -600,6 +680,38 @@ The directory is not empty. Fix: choose a new name, or remove the directory.
 #### RUSTY-E050
 
 A <Suspense> section failed. Fix: the nearest error.rs was rendered in its place; read the message and the file in the log line.
+
+#### RUSTY-E051
+
+The wasm32-unknown-unknown target is missing. Fix: run `rustup target add wasm32-unknown-unknown`; until then islands render as static HTML.
+
+#### RUSTY-E052
+
+Cannot read the project's rusty dependency. Fix: make sure Cargo.toml depends on `rusty` and `cargo metadata` works in the project.
+
+#### RUSTY-E053
+
+Wasm-bindgen is not available. Fix: check the network (it downloads once from github.com), or set RUSTY_WASM_BINDGEN_BIN to a wasm-bindgen of the same version as the rusty crate's.
+
+#### RUSTY-E054
+
+Wasm-bindgen failed its checksum. Fix: delete the cached download and run again; never skip the checksum.
+
+#### RUSTY-E055
+
+Wasm-bindgen failed. Fix: read its output in the message; the CLI and the `wasm-bindgen` crate versions must match.
+
+#### RUSTY-E056
+
+Src/islands.rs does not compile for the browser. Fix: fix the error shown; islands may only use `rusty`, `std` and their own submodules.
+
+#### RUSTY-E057
+
+The island assets could not be written. Fix: check that .rusty/ in the project is writable.
+
+#### RUSTY-E058
+
+An island's props do not serialize to JSON. Fix: use prop types that serde serializes to JSON (maps need string keys).
 
 #### RUSTY-E060
 
@@ -736,3 +848,47 @@ Invalid component prop pattern. Fix: props must be plain names, like `title: Str
 #### RUSTY-V014
 
 <Suspense> misuse. Fix: write `<Suspense fallback={view! { .. }}>children</Suspense>`: `fallback` is the only prop and children are required.
+
+#### RUSTY-V015
+
+`on:event` without a handler. Fix: write `on:click={move |ev| ...}` with the handler in braces.
+
+#### RUSTY-V016
+
+An island takes `children`. Fix: pass data as props, or wrap the island in a #[component] that takes children.
+
+#### RUSTY-V017
+
+A generic island. Fix: islands are looked up by name in the browser: use concrete prop types.
+
+#### RUSTY-V018
+
+An async island. Fix: islands are synchronous: load data in the page and pass it as a prop.
+
+#### RUSTY-V019
+
+#[island] takes no arguments. Fix: write `#[island]` on its own.
+
+#### RUSTY-H001
+
+Hydration mismatch. Fix: render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (use effect()).
+
+#### RUSTY-H002
+
+An island's props could not be read in the browser. Fix: use prop types whose JSON round-trips (Serialize and Deserialize agree).
+
+#### RUSTY-H003
+
+The islands WASM or an island export is missing. Fix: check the islands build finished and the island is defined in src/islands.rs.
+
+#### RUSTY-H004
+
+A signal was used after its island was disposed. Fix: keep signals inside the island that created them.
+
+#### RUSTY-H005
+
+An island panicked. Fix: read the panic message in the console and fix the island code.
+
+#### RUSTY-H006
+
+A signal was written while it is being read. Fix: read the value first (`let v = s.get();`), then `set` it, instead of writing inside `with`/`update`.

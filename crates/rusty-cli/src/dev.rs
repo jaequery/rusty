@@ -9,6 +9,7 @@
 //!   itself never ships it. Bodies are passed through chunk by chunk, so streamed
 //!   pages (`<Suspense>`) stay streamed.
 //! * While the last build failed, every request gets the error overlay (500).
+//! * `src/islands.rs` is compiled to WASM before every app build (see `islands.rs`).
 //!
 //! With `--json`, stdout carries one JSON object per line instead of the usual messages:
 //! `{"event":"ready","url":..}`, `{"event":"change","change":..,"file":..}`,
@@ -33,7 +34,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use tokio::sync::broadcast;
 
 use crate::diag::{self, Diagnostic};
-use crate::{project, tailwind, Result};
+use crate::{islands, project, tailwind, Result};
 
 /// `--json`: print NDJSON events instead of messages.
 static JSON: AtomicBool = AtomicBool::new(false);
@@ -319,9 +320,34 @@ async fn rebuild(
 ) {
     let started = Instant::now();
     let root_owned = root.to_path_buf();
-    let output = tokio::task::spawn_blocking(move || project::cargo_build(&root_owned, false))
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
+    let built = tokio::task::spawn_blocking(move || islands::build(&root_owned, false)).await;
+    let islands_env = match built {
+        Ok(Ok(Some(assets))) => assets.env(),
+        Ok(Ok(None)) => String::new(),
+        // Toolchain not ready: serve the islands as static HTML and say why.
+        Ok(Err(islands::Error::Setup(msg))) => {
+            eprintln!(
+                "rusty dev: warning: {msg}\nrusty dev: islands render on the server but are not interactive"
+            );
+            String::new()
+        }
+        Ok(Err(islands::Error::Build(errors))) => {
+            let text =
+                format!("[RUSTY-E056] src/islands.rs did not build for the browser\n{errors}");
+            let diagnostic = Diagnostic::from_message(&text);
+            fail(shared, text, vec![diagnostic]);
+            return;
+        }
+        Err(e) => {
+            fail_coded(shared, e.to_string());
+            return;
+        }
+    };
+    let root_owned = root.to_path_buf();
+    let output =
+        tokio::task::spawn_blocking(move || project::cargo_build(&root_owned, false, &islands_env))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
     change.rebuild_ms = started.elapsed().as_millis();
 
     let binary = match output {

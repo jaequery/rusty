@@ -14,7 +14,8 @@ does. All paths below are relative to the repo root.
 bash .claude/skills/verify-app/scripts/doctor.sh
 ```
 
-Prints one `ok`/`warn`/`fail` line per check: Rust toolchain, the CLI binary, the Tailwind cache, port 3000,
+Prints one `ok`/`warn`/`fail` line per check: Rust toolchain, the wasm32 target, the CLI binary, the
+Tailwind and wasm-bindgen caches, port 3000,
 and a running verify session if there is one. It changes nothing. Exit code 0 means no `fail`. Fix every
 `fail` before launching.
 
@@ -53,6 +54,7 @@ says what to check for each area:
 | Welcome page (C2): real route table, screenshot | [features/welcome-page.md](features/welcome-page.md) |
 | Metadata (`<head>` tags) and streaming SSR (`<Suspense>`, chunk timings, JS off) | [features/metadata-streaming.md](features/metadata-streaming.md) |
 | Agent tooling: `/llms.txt`, `/_rusty/routes.json`, Markdown pages, `rusty doctor/routes`, coded `--json` diagnostics | [features/agent-tooling.md](features/agent-tooling.md) |
+| Islands: `#[island]`, WASM hydration, zero JS elsewhere, mismatch errors | [features/islands.md](features/islands.md) |
 | Cloudflare Workers build, `rusty preview`, `rusty::db` + migrations (native and D1) | [features/workers.md](features/workers.md) |
 
 The core loop for any change:

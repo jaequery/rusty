@@ -12,6 +12,9 @@ default = ["native"]
 # The core (views, routing, requests) never depends on it, so other runtimes
 # (Cloudflare Workers) can reuse it. Inert when compiling for wasm32.
 native = ["dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
+# The browser side of islands: hydration and DOM bindings. `rusty dev` and `rusty build`
+# enable it (with `default-features = false`) when they compile `src/islands.rs` to wasm32.
+hydrate = ["dep:wasm-bindgen", "dep:js-sys", "dep:web-sys"]
 # The Cloudflare Workers adapter (`rusty build --target workers`): exports the
 # Worker's `fetch` handler. Inert on native targets.
 workers = ["dep:worker"]
@@ -23,6 +26,22 @@ rusty-macros.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures-util.workspace = true
+# Pinned exactly: the `rusty` CLI runs the wasm-bindgen CLI of the same version
+# (`WASM_BINDGEN_VERSION` in crates/rusty-cli/src/islands.rs). Bump both together.
+wasm-bindgen = { version = "=0.2.130", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+    "console",
+    "Document",
+    "DocumentFragment",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlTemplateElement",
+    "Node",
+    "NodeList",
+    "Window",
+] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, optional = true }

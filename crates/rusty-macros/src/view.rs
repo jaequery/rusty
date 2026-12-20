@@ -558,9 +558,24 @@ fn render_if(node: &IfNode, raw_text: bool) -> TokenStream {
 }
 
 fn render_element(el: &Element, out: &mut Out) {
+    // Elements with handlers or dynamic attributes may need a hydration marker (in islands).
+    let dynamic = el
+        .attrs
+        .iter()
+        .any(|a| a.name.starts_with("on:") || matches!(a.value, Some(AttrValue::Expr(..))));
+    if dynamic {
+        out.code(quote! {
+            #[allow(unused_mut)]
+            let mut __rusty_el: ::core::option::Option<u32> = ::core::option::Option::None;
+        });
+    }
     out.text("<");
     out.text(&el.name);
     for attr in &el.attrs {
+        if let Some(event) = attr.name.strip_prefix("on:") {
+            render_handler(attr, event, out);
+            continue;
+        }
         render_attr(attr, out);
     }
     out.text(">");
@@ -613,8 +628,26 @@ fn render_attr(attr: &Attr, out: &mut Out) {
         Some(AttrValue::Expr(expr, span)) => {
             let key = format!(" {name}");
             out.code(quote_spanned! {*span=>
-                ::rusty::__private::attr(&mut __rusty_buf, #key, #expr);
+                ::rusty::__private::attr_el(&mut __rusty_buf, &mut __rusty_el, #key, #expr);
             });
+        }
+    }
+}
+
+/// `on:click={handler}`: attached in the browser when the element is inside an island.
+fn render_handler(attr: &Attr, event: &str, out: &mut Out) {
+    match &attr.value {
+        Some(AttrValue::Expr(expr, span)) if !event.is_empty() => {
+            out.code(quote_spanned! {*span=>
+                ::rusty::__private::on(&mut __rusty_buf, &mut __rusty_el, #event, #expr);
+            });
+        }
+        _ => {
+            let msg = format!(
+                "[RUSTY-V015] `{}` needs a handler in braces: `{}={{move |ev| ...}}`",
+                attr.name, attr.name
+            );
+            out.code(quote_spanned! {attr.span=> ::core::compile_error!(#msg); });
         }
     }
 }

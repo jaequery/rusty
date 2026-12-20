@@ -21,7 +21,8 @@ const fn e(code: &'static str, title: &'static str, hint: &'static str) -> Error
 }
 
 /// Every code Rusty emits. `RUSTY-E0xx`: routing, the CLI and the runtime.
-/// `RUSTY-V0xx`: the `view!` and `#[component]` macros.
+/// `RUSTY-V0xx`: the `view!`, `#[component]` and `#[island]` macros.
+/// `RUSTY-H0xx`: islands in the browser (logged to the browser console).
 pub const ERRORS: &[ErrorInfo] = &[
     // Routing (rusty-build).
     e("RUSTY-E001", "no app/ directory", "create app/page.rs with `pub fn page() -> View`"),
@@ -61,6 +62,15 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E042", "the directory is not empty", "choose a new name, or remove the directory"),
     // Streaming SSR.
     e("RUSTY-E050", "a <Suspense> section failed", "the nearest error.rs was rendered in its place; read the message and the file in the log line"),
+    // Islands (rusty dev / rusty build / the server).
+    e("RUSTY-E051", "the wasm32-unknown-unknown target is missing", "run `rustup target add wasm32-unknown-unknown`; until then islands render as static HTML"),
+    e("RUSTY-E052", "cannot read the project's rusty dependency", "make sure Cargo.toml depends on `rusty` and `cargo metadata` works in the project"),
+    e("RUSTY-E053", "wasm-bindgen is not available", "check the network (it downloads once from github.com), or set RUSTY_WASM_BINDGEN_BIN to a wasm-bindgen of the same version as the rusty crate's"),
+    e("RUSTY-E054", "wasm-bindgen failed its checksum", "delete the cached download and run again; never skip the checksum"),
+    e("RUSTY-E055", "wasm-bindgen failed", "read its output in the message; the CLI and the `wasm-bindgen` crate versions must match"),
+    e("RUSTY-E056", "src/islands.rs does not compile for the browser", "fix the error shown; islands may only use `rusty`, `std` and their own submodules"),
+    e("RUSTY-E057", "the island assets could not be written", "check that .rusty/ in the project is writable"),
+    e("RUSTY-E058", "an island's props do not serialize to JSON", "use prop types that serde serializes to JSON (maps need string keys)"),
     // rusty capture.
     e("RUSTY-E060", "no Chrome or Chromium for `rusty capture`", "install Chrome or Chromium, or set RUSTY_CHROME to its binary"),
     e("RUSTY-E061", "the browser failed during `rusty capture`", "read the browser output in the message; try again, or point RUSTY_CHROME at another Chrome or Chromium"),
@@ -100,6 +110,19 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-V012", "a component cannot take self", "write a free function: `#[component] pub fn Card(title: String) -> View`"),
     e("RUSTY-V013", "invalid component prop pattern", "props must be plain names, like `title: String`"),
     e("RUSTY-V014", "<Suspense> misuse", "write `<Suspense fallback={view! { .. }}>children</Suspense>`: `fallback` is the only prop and children are required"),
+    // #[island] and on:event.
+    e("RUSTY-V015", "`on:event` without a handler", "write `on:click={move |ev| ...}` with the handler in braces"),
+    e("RUSTY-V016", "an island takes `children`", "pass data as props, or wrap the island in a #[component] that takes children"),
+    e("RUSTY-V017", "a generic island", "islands are looked up by name in the browser: use concrete prop types"),
+    e("RUSTY-V018", "an async island", "islands are synchronous: load data in the page and pass it as a prop"),
+    e("RUSTY-V019", "#[island] takes no arguments", "write `#[island]` on its own"),
+    // Islands in the browser (console).
+    e("RUSTY-H001", "hydration mismatch", "render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (use effect())"),
+    e("RUSTY-H002", "an island's props could not be read in the browser", "use prop types whose JSON round-trips (Serialize and Deserialize agree)"),
+    e("RUSTY-H003", "the islands WASM or an island export is missing", "check the islands build finished and the island is defined in src/islands.rs"),
+    e("RUSTY-H004", "a signal was used after its island was disposed", "keep signals inside the island that created them"),
+    e("RUSTY-H005", "an island panicked", "read the panic message in the console and fix the island code"),
+    e("RUSTY-H006", "a signal was written while it is being read", "read the value first (`let v = s.get();`), then `set` it, instead of writing inside `with`/`update`"),
 ];
 
 /// The index entry for `code`, if there is one.
@@ -126,7 +149,7 @@ pub fn find_code(text: &str) -> Option<&str> {
         let code = &candidate[..end];
         let tail = &code["RUSTY-".len()..];
         let mut chars = tail.chars();
-        if matches!(chars.next(), Some('E' | 'V'))
+        if matches!(chars.next(), Some('E' | 'V' | 'H'))
             && tail.len() >= 4
             && chars.all(|c| c.is_ascii_digit())
         {

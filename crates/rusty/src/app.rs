@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::http::{percent_decode, Method, Request, Response};
+use crate::island::IslandAssets;
 use crate::metadata::{inject_head, Metadata};
 use crate::stream::{self, BodyStream, Mode, Registry, Scoped, SectionErrors, StreamResponse};
 use crate::view::View;
@@ -230,6 +231,7 @@ pub struct App {
     not_found: Option<PageFn>,
     error: Option<ErrorPageFn>,
     error_section: Option<ErrorPageFn>,
+    islands: Option<IslandAssets>,
     llms_txt: Option<&'static str>,
     routes_json: Option<&'static str>,
 }
@@ -264,6 +266,7 @@ impl App {
             not_found: None,
             error: None,
             error_section: None,
+            islands: None,
             llms_txt: None,
             routes_json: None,
         }
@@ -293,6 +296,18 @@ impl App {
     pub fn with_error(mut self, page: ErrorPageFn) -> Self {
         self.error = Some(page);
         self
+    }
+
+    /// Serves islands with these browser assets: pages whose HTML contains a
+    /// `<rusty-island>` get the loader script; other pages get no JavaScript.
+    pub fn with_islands(mut self, assets: IslandAssets) -> Self {
+        self.islands = Some(assets);
+        self
+    }
+
+    /// The island assets, when `rusty dev` or `rusty build` compiled `src/islands.rs`.
+    pub fn islands(&self) -> Option<&IslandAssets> {
+        self.islands.as_ref()
     }
 
     /// Uses `section` (`app/error.rs` without layouts) when a `<Suspense>` section
@@ -458,6 +473,7 @@ impl App {
         add_doctype(&mut html);
         let is_head = *req.method() == Method::Head;
         if !stream::has_pending(&reg) {
+            self.inject_islands(&mut html);
             let response = Response::html(html);
             return StreamResponse::full(if is_head {
                 response.body(Vec::new())
@@ -472,9 +488,15 @@ impl App {
         };
         if !allow_stream || stream::wants_buffered(&req) {
             let mut body = String::new();
-            stream::drive(html, reg, Mode::Buffered, &req, &errors, |c| {
-                body.push_str(&c)
-            })
+            stream::drive(
+                html,
+                reg,
+                Mode::Buffered,
+                &req,
+                &errors,
+                self.islands,
+                |c| body.push_str(&c),
+            )
             .await;
             let response = Response::html(body).header("x-rusty-render", "buffered");
             return StreamResponse::full(if is_head {
@@ -496,9 +518,10 @@ impl App {
                 "streamed-in-order"
             },
         );
+        let islands = self.islands;
         let body = BodyStream::new(move |sink| async move {
             let req = req;
-            stream::drive(html, reg, mode, &req, &errors, |c| sink.push(c)).await;
+            stream::drive(html, reg, mode, &req, &errors, islands, |c| sink.push(c)).await;
         });
         StreamResponse::streaming(head, body)
     }
@@ -548,7 +571,7 @@ impl App {
     async fn render_not_found(&self, req: &Request) -> Response {
         if let Some(page) = self.not_found {
             match AssertUnwindSafe(page(req)).catch_unwind().await {
-                Ok(Ok(view)) => return html_response(404, view),
+                Ok(Ok(view)) => return self.html_response(404, view),
                 Ok(Err(err)) => log_error(req, "app/not_found.rs", &err),
                 Err(panic) => log_error(
                     req,
@@ -557,7 +580,7 @@ impl App {
                 ),
             }
         }
-        html_response(
+        self.html_response(
             404,
             default_page(404, "This page could not be found.", req.path()),
         )
@@ -576,7 +599,7 @@ impl App {
         };
         if let Some(page) = nearest.or(self.error) {
             match AssertUnwindSafe(page(req, &err)).catch_unwind().await {
-                Ok(Ok(view)) => return html_response(status, view),
+                Ok(Ok(view)) => return self.html_response(status, view),
                 Ok(Err(e)) => log_error(req, "app/error.rs", &e),
                 Err(panic) => {
                     log_error(req, "app/error.rs", &Error::internal(panic_message(&panic)))
@@ -588,7 +611,7 @@ impl App {
         } else {
             "Something went wrong while rendering this page.".to_string()
         };
-        html_response(status, default_page(status, &detail, req.path()))
+        self.html_response(status, default_page(status, &detail, req.path()))
     }
 }
 
@@ -666,10 +689,20 @@ fn add_doctype(html: &mut String) {
     }
 }
 
-fn html_response(status: u16, view: View) -> Response {
-    let mut html = view.into_string();
-    add_doctype(&mut html);
-    Response::html(html).status(status)
+impl App {
+    fn html_response(&self, status: u16, view: View) -> Response {
+        let mut html = view.into_string();
+        add_doctype(&mut html);
+        self.inject_islands(&mut html);
+        Response::html(html).status(status)
+    }
+
+    /// Adds the islands loader to a complete page that renders an island.
+    fn inject_islands(&self, html: &mut String) {
+        if let Some(assets) = &self.islands {
+            crate::island::inject_loader(html, assets);
+        }
+    }
 }
 
 fn log_error(req: &Request, file: &str, err: &Error) {

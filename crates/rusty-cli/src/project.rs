@@ -52,20 +52,48 @@ pub fn package_name(root: &Path) -> Option<String> {
 }
 
 /// Runs `cargo build` (plus `--release` when asked), printing compiler messages as they come.
-pub fn cargo_build(root: &Path, release: bool) -> Result<BuildOutput> {
-    cargo(root, "build", release, true)
+///
+/// `islands` is passed to `rusty-build` as `RUSTY_ISLANDS` (`<js> <wasm>`, empty for none).
+pub fn cargo_build(root: &Path, release: bool, islands: &str) -> Result<BuildOutput> {
+    let mut cmd = cargo_command();
+    cmd.current_dir(root).env("RUSTY_ISLANDS", islands);
+    cargo(cmd, root, "build", release, true, "bin", &[])
+}
+
+/// `cargo build` of a `kind` artifact (`bin` or `cdylib`) with `extra` arguments, echoing
+/// compiler output. `cmd` is a [`cargo_command`] with its directory and environment set.
+pub fn cargo_build_with(
+    cmd: Command,
+    root: &Path,
+    release: bool,
+    kind: &str,
+    extra: &[&str],
+) -> Result<BuildOutput> {
+    cargo(cmd, root, "build", release, true, kind, extra)
+}
+
+/// `cargo` (or `$CARGO`).
+pub fn cargo_command() -> Command {
+    Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
 }
 
 /// Runs `cargo check` without printing anything; for `rusty doctor`.
 pub fn cargo_check(root: &Path) -> Result<BuildOutput> {
-    cargo(root, "check", false, false)
+    let mut cmd = cargo_command();
+    cmd.current_dir(root);
+    cargo(cmd, root, "check", false, false, "bin", &[])
 }
 
-fn cargo(root: &Path, subcommand: &str, release: bool, echo: bool) -> Result<BuildOutput> {
-    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    cmd.arg(subcommand)
-        .arg("--message-format=json")
-        .current_dir(root);
+fn cargo(
+    mut cmd: Command,
+    root: &Path,
+    subcommand: &str,
+    release: bool,
+    echo: bool,
+    kind: &str,
+    extra: &[&str],
+) -> Result<BuildOutput> {
+    cmd.arg(subcommand).arg("--message-format=json").args(extra);
     if release {
         cmd.arg("--release");
     }
@@ -146,13 +174,22 @@ fn cargo(root: &Path, subcommand: &str, release: bool, echo: bool) -> Result<Bui
                 diagnostics.extend(coded);
             }
             Some("compiler-artifact") => {
-                let is_bin = msg["target"]["kind"]
+                let wanted = msg["target"]["kind"]
                     .as_array()
-                    .is_some_and(|k| k.iter().any(|v| v == "bin"));
-                if is_bin {
+                    .is_some_and(|k| k.iter().any(|v| v == kind));
+                if !wanted {
+                    continue;
+                }
+                if kind == "bin" {
                     if let Some(exe) = msg["executable"].as_str() {
                         binary = Some(PathBuf::from(exe));
                     }
+                } else if let Some(files) = msg["filenames"].as_array() {
+                    binary = files
+                        .iter()
+                        .filter_map(|f| f.as_str())
+                        .find(|f| f.ends_with(".wasm"))
+                        .map(PathBuf::from);
                 }
             }
             _ => {}
@@ -169,7 +206,11 @@ fn cargo(root: &Path, subcommand: &str, release: bool, echo: bool) -> Result<Bui
             });
         }
         if binary.is_none() {
-            return Err("[RUSTY-E022] cargo built no binary: does src/main.rs exist?".into());
+            return Err(if kind == "bin" {
+                "[RUSTY-E022] cargo built no binary: does src/main.rs exist?".into()
+            } else {
+                format!("[RUSTY-E022] cargo built no {kind} artifact")
+            });
         }
         return Ok(BuildOutput {
             binary,

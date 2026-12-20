@@ -91,7 +91,7 @@ pub fn cache_dir() -> Result<PathBuf> {
         .ok_or_else(|| "[RUSTY-E031] no cache directory: set RUSTY_CACHE_DIR".to_string())
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];

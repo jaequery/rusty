@@ -5,14 +5,14 @@
 //!
 //! ```text
 //! .rusty/workers/build/index.js       the Worker module (+ index_bg.wasm)
-//! .rusty/workers/assets/              public/**, _rusty/globals.css, AGENTS.md
+//! .rusty/workers/assets/              public/**, _rusty/globals.css, _rusty/islands/*, AGENTS.md
 //! wrangler.jsonc                      written once if missing, then yours to edit
 //! ```
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{project, tailwind, Result};
+use crate::{islands, project, tailwind, Result};
 
 /// The `worker-build` release this CLI is tested with (matches `worker = 0.9`).
 pub const WORKER_BUILD_VERSION: &str = "0.9.0";
@@ -57,7 +57,27 @@ pub fn build() -> Result<PathBuf> {
     tailwind::build(&root, true)?;
     println!("rusty: built {} (minified)", tailwind::OUTPUT);
 
-    worker_build(&root)?;
+    // Islands: the browser WASM is built first; its hashed names reach the Worker's
+    // route table through `RUSTY_ISLANDS`, and the files ship as static assets.
+    let islands_env = match islands::build(&root, true) {
+        Ok(Some(assets)) => {
+            println!(
+                "rusty: built islands → {}/{} ({} KiB of wasm)",
+                islands::ASSETS_DIR,
+                assets.wasm,
+                assets.wasm_bytes / 1024
+            );
+            assets.env()
+        }
+        Ok(None) => String::new(),
+        Err(islands::Error::Setup(msg)) => return Err(msg),
+        Err(islands::Error::Build(msg)) => {
+            return Err(format!(
+                "[RUSTY-E056] src/islands.rs did not build for the browser\n{msg}"
+            ))
+        }
+    };
+    worker_build(&root, &islands_env)?;
     copy_assets(&root)?;
     let wasm = root.join(OUT_DIR).join("build/index_bg.wasm");
     let size = std::fs::metadata(&wasm).map(|m| m.len()).unwrap_or(0);
@@ -80,13 +100,14 @@ pub fn build() -> Result<PathBuf> {
     Ok(root)
 }
 
-fn worker_build(root: &Path) -> Result {
+fn worker_build(root: &Path, islands: &str) -> Result {
     let program = std::env::var("RUSTY_WORKER_BUILD").unwrap_or_else(|_| "worker-build".into());
     let out = format!("{OUT_DIR}/build");
     println!("rusty: compiling to wasm32 with {program} (release)");
     let status = Command::new(&program)
         .args(["--release", "--out-dir", &out])
         .current_dir(root)
+        .env("RUSTY_ISLANDS", islands)
         .status()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -105,7 +126,7 @@ fn worker_build(root: &Path) -> Result {
     Ok(())
 }
 
-/// Copies `public/**`, the compiled CSS and `AGENTS.md` into the assets directory,
+/// Copies `public/**`, the compiled CSS, the island assets and `AGENTS.md` into the assets directory,
 /// at the same URLs the native server serves them from.
 fn copy_assets(root: &Path) -> Result {
     let assets = root.join(ASSETS);
@@ -122,6 +143,22 @@ fn copy_assets(root: &Path) -> Result {
         let dest = assets.join("_rusty");
         std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
         std::fs::copy(&css, dest.join("globals.css")).map_err(|e| e.to_string())?;
+    }
+    // The two hashed files of the islands build just made (not the manifests, nor the
+    // dev build's files), at the URLs the native server serves them from.
+    let islands_dir = root.join(islands::ASSETS_DIR);
+    let manifest = std::fs::read_to_string(islands_dir.join("manifest.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    if let (Some(manifest), Some(_)) = (manifest, islands::source(root)) {
+        let dest = assets.join("_rusty").join("islands");
+        std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        for key in ["js", "wasm"] {
+            if let Some(name) = manifest[key].as_str() {
+                std::fs::copy(islands_dir.join(name), dest.join(name))
+                    .map_err(|e| format!("copy {name}: {e}"))?;
+            }
+        }
     }
     let agents = root.join("AGENTS.md");
     if agents.is_file() {

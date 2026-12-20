@@ -6,6 +6,7 @@ mod db;
 mod dev;
 mod diag;
 mod doctor;
+mod islands;
 mod new;
 mod project;
 mod routes;
@@ -47,7 +48,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Build CSS (minified) and a release binary, or a Cloudflare Worker with `--target workers`
+    /// Build CSS (minified), islands (WASM) and a release binary, or a Cloudflare Worker with `--target workers`
     Build {
         /// What to build for: the native server, or Cloudflare Workers (wasm32)
         #[arg(long, value_enum, default_value_t = Target::Native)]

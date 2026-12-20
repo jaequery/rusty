@@ -987,6 +987,11 @@ pub fn codegen(scan: &Scan) -> String {
     out.push_str(&handlers);
     let _ = writeln!(out, "        ]){extra}\n    }}\n}}");
     out.push_str("#[allow(unused_imports)]\npub use __rusty_app::{app, MANIFEST};\n");
+    // On Cloudflare Workers (`rusty build --target workers`), `rusty::workers`
+    // calls this to build the app: the Worker needs no hand-written entry point.
+    out.push_str(
+        "#[cfg(target_arch = \"wasm32\")]\n#[doc(hidden)]\n#[unsafe(no_mangle)]\npub fn __rusty_workers_app() -> ::rusty::App {\n    __rusty_app::app()\n}\n",
+    );
     out
 }
 

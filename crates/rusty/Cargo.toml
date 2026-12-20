@@ -10,16 +10,27 @@ rust-version.workspace = true
 default = ["native"]
 # The tokio + hyper server used by `rusty dev`, `rusty start` and Docker.
 # The core (views, routing, requests) never depends on it, so other runtimes
-# (Cloudflare Workers) can reuse it.
+# (Cloudflare Workers) can reuse it. Inert when compiling for wasm32.
 native = ["dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
+# The Cloudflare Workers adapter (`rusty build --target workers`): exports the
+# Worker's `fetch` handler. Inert on native targets.
+workers = ["dep:worker"]
+# `rusty::db`: SQLite natively (rusqlite, bundled), D1 (`env.DB`) on Workers.
+db = ["dep:rusqlite", "worker?/d1"]
 
 [dependencies]
 rusty-macros.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures-util.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true, optional = true }

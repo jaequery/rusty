@@ -2,6 +2,7 @@
 
 mod build;
 mod capture;
+mod db;
 mod dev;
 mod diag;
 mod doctor;
@@ -9,10 +10,11 @@ mod new;
 mod project;
 mod routes;
 mod tailwind;
+mod workers;
 
 use std::process::ExitCode;
 
-use clap::{ArgAction, Parser, Subcommand};
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(
@@ -45,9 +47,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Build CSS (minified) and a release binary
+    /// Build CSS (minified) and a release binary, or a Cloudflare Worker with `--target workers`
     Build {
-        /// Print a JSON report with coded diagnostics on stdout
+        /// What to build for: the native server, or Cloudflare Workers (wasm32)
+        #[arg(long, value_enum, default_value_t = Target::Native)]
+        target: Target,
+        /// Print a JSON report with coded diagnostics on stdout (native target)
         #[arg(long)]
         json: bool,
     },
@@ -69,6 +74,20 @@ enum Command {
         #[arg(long, short, default_value_t = 3000, env = "PORT")]
         port: u16,
     },
+    /// Build for Workers and run it locally with `wrangler dev` and a local D1
+    Preview {
+        /// Runtime to preview (only `workers`; use `rusty start` for native)
+        #[arg(long, value_enum, default_value_t = Target::Workers)]
+        target: Target,
+        /// Port to listen on
+        #[arg(long, short, default_value_t = 8787)]
+        port: u16,
+    },
+    /// The app's database (`rusty::db`)
+    Db {
+        #[command(subcommand)]
+        command: DbCommand,
+    },
     /// Save a site's look (screenshots, layout outline, design tokens) to design/refs/<domain>/
     ///
     /// Drives a headless Chrome or Chromium (system install, Playwright's, or RUSTY_CHROME). Never
@@ -85,15 +104,55 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum DbCommand {
+    /// Apply new `migrations/*.sql` files, in name order, to the native SQLite database
+    Migrate,
+}
+
+/// A build target.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Target {
+    /// The tokio + hyper server (`rusty start`, Docker)
+    Native,
+    /// Cloudflare Workers (wasm32, workers-rs), as Fredrin hosting runs it
+    Workers,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::New { name, template } => new::run(&name, &template),
         Command::Dev { port, json } => dev::run(port, json),
-        Command::Build { json } => build::run(json),
+        Command::Build {
+            target: Target::Native,
+            json,
+        } => build::run(json),
+        Command::Build {
+            target: Target::Workers,
+            json: false,
+        } => workers::build().map(|_| ()),
+        Command::Build {
+            target: Target::Workers,
+            json: true,
+        } => Err("`--json` is not supported with `--target workers` yet".into()),
         Command::Routes { json } => routes::run(json),
         Command::Doctor { json } => doctor::run(json),
         Command::Start { port } => build::start(port),
+        Command::Preview {
+            target: Target::Workers,
+            port,
+        } => workers::preview(port),
+        Command::Preview {
+            target: Target::Native,
+            ..
+        } => Err(
+            "[RUSTY-E085] `rusty preview` runs the Workers build; for native, run `rusty build` then `rusty start`"
+                .into(),
+        ),
+        Command::Db {
+            command: DbCommand::Migrate,
+        } => db::migrate(),
         Command::Capture {
             url,
             json,

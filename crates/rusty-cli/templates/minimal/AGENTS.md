@@ -15,6 +15,9 @@ files in `app/`. This file is the contract for coding agents; follow it exactly.
 | `rusty routes [--json]` | The route table: every page, API route and layout with its methods, params and file. `--json` is exactly what `/_rusty/routes.json` serves. |
 | `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
 | `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
+| `rusty build --target workers` | Builds the app as a Cloudflare Worker (wasm32) into `.rusty/workers/`, and writes `wrangler.jsonc` if it is missing. See "Cloudflare Workers". |
+| `rusty preview --target workers` | Builds the Worker, applies `migrations/` to a local D1 database, then runs `wrangler dev` (default port 8787, `--port N`). Edits under `app/`, `src/` and `public/` rebuild it. |
+| `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). |
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
@@ -28,14 +31,17 @@ app/                      routes (one folder per URL segment)
   page.rs                 GET /
   globals.css             Tailwind v4 input (@import "tailwindcss" + @theme tokens)
   api/hello/route.rs      GET /api/hello (JSON)
-src/main.rs               entry point; rarely edited
+src/lib.rs                the app: declares modules and includes the route table
+src/main.rs               native entry point (`rusty::run(<crate>::app())`); rarely edited
 src/welcome.rs            components for the welcome page (delete when you replace it)
 public/                   static files served at / (public/favicon.svg → /favicon.svg)
 build.rs                  generates the route table from app/ on every build
-.rusty/                   generated (compiled CSS, build records); git-ignored
+migrations/               plain SQL migrations (0001_init.sql, ...), when the app has a database
+wrangler.jsonc            Cloudflare Workers config, written by `rusty build --target workers`
+.rusty/                   generated (compiled CSS, Worker build, SQLite file); git-ignored
 ```
 
-Put shared code (components, data access, helpers) in `src/` modules declared in `src/main.rs` and import
+Put shared code (components, data access, helpers) in `src/` modules declared in `src/lib.rs` and import
 them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/` are **not** compiled.
 
 ## Routing rules
@@ -314,7 +320,81 @@ the entry, outermost first:
 
 To add to `/llms.txt`, create `app/llms.txt`: its contents are appended to the generated index (use `## Section`
 headings and `- [name](url): notes` lists). To replace the index, call `app().with_llms_txt(include_str!("../llms.txt"))`
-in `src/main.rs`. A file at `public/llms.txt` is served instead of both.
+in `src/main.rs` (native only: the Worker builds `app()` as generated, so on Workers use `app/llms.txt`).
+A file at `public/llms.txt` is served instead of both.
+
+## Database (`rusty::db`)
+
+One async API over SQLite: a local file natively, Cloudflare D1 (bound as `env.DB`) on Workers, which
+Fredrin hosting provides. Turn it on in `Cargo.toml`:
+
+```toml
+rusty = { ..., features = ["workers", "db"] }
+```
+
+Write the schema as plain SQL files in `migrations/`, applied in name order and recorded in
+`d1_migrations`: `0001_init.sql`, `0002_add_tags.sql`, and so on. Never edit a migration that has
+shipped; add a new one. `rusty db migrate` applies them natively, `rusty preview --target workers`
+applies them to the local D1, and the host applies them on deploy.
+
+```sql
+-- migrations/0001_init.sql
+CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL);
+```
+
+```rust
+// app/api/notes/route.rs
+use rusty::db::{db, params};
+use rusty::prelude::*;
+
+#[derive(rusty::serde::Serialize, rusty::serde::Deserialize)]
+#[serde(crate = "rusty::serde")]
+pub struct Note { id: i64, body: String }
+
+pub async fn GET() -> Result<Json<Vec<Note>>> {
+    let notes = db()?.query("SELECT id, body FROM notes ORDER BY id", params![]).await?;
+    Ok(Json(notes))
+}
+
+pub async fn POST(req: Request) -> Result<(u16, Json<rusty::serde_json::Value>)> {
+    let body: String = req.json::<rusty::serde_json::Value>()?["body"].as_str().unwrap_or("").into();
+    let done = db()?.execute("INSERT INTO notes (body) VALUES (?1)", params![body]).await?;
+    Ok((201, Json(json!({ "id": done.last_insert_id }))))
+}
+```
+
+- `db()?` returns the database handle (`RUSTY-E087` if it cannot be opened or `DB` is not bound).
+- `query::<T>(sql, params)` returns `Vec<T>`, `query_one::<T>` returns `Option<T>`. Rows deserialize
+  with serde from `{column: value}`, so `T` can be a struct or `rusty::serde_json::Value`.
+- `execute(sql, params)` returns `Executed { rows_affected, last_insert_id }`. `execute_batch(sql)` runs
+  several statements without parameters.
+- Bind values with `?1`, `?2`... and `params![a, b]`, or `params![]` for none. `Option` binds `NULL`.
+  Never format values into SQL strings.
+- Natively the file is `.rusty/db.sqlite` (`RUSTY_DB` to change it), and a query runs on the request's
+  thread, so keep queries short and indexed. On D1, integers travel as JavaScript numbers, so they are
+  exact up to 2^53. On both, a float with no fractional part (`3.0`) reads back as an integer.
+
+## Cloudflare Workers
+
+The same app runs on Cloudflare Workers, which is what Fredrin hosting runs. `rusty build --target
+workers` compiles `src/lib.rs` to WebAssembly with `worker-build` (workers-rs), copies `public/`, the
+CSS and `AGENTS.md` into `.rusty/workers/assets/`, and writes `wrangler.jsonc` (once; edit it freely)
+with the D1 database bound as `DB`. Pages, layouts, async pages, API routes, 404 and error pages all
+behave as they do natively.
+
+One-time setup: `rustup target add wasm32-unknown-unknown`, then
+`cargo install worker-build --version 0.9.0 --locked`. `rusty preview` runs wrangler through `npx`
+(Node.js 22+) unless `wrangler` is installed.
+
+On Workers:
+- `src/lib.rs` must include `rusty::routes!();` exactly once: the Worker gets the app from it.
+- Only code that compiles to `wasm32-unknown-unknown` runs: no threads, no files, no tokio, no native
+  SQLite (use `rusty::db`). Gate native-only code with `#[cfg(not(target_arch = "wasm32"))]`.
+- Other bindings (KV, R2, secrets) are available through `rusty::workers::env()` inside
+  `#[cfg(target_arch = "wasm32")]` code.
+- A panic aborts the WebAssembly instance (the request fails) instead of rendering `error.rs`.
+  Return `Err` instead of panicking.
+- Keep the compressed Worker under 10 MB.
 
 ## Conventions
 
@@ -356,6 +436,16 @@ The most common:
 | `RUSTY-E060` | `rusty capture` found no Chrome or Chromium (install one, or set `RUSTY_CHROME`) |
 | `RUSTY-E063` | `robots.txt` does not allow capturing that page |
 | `RUSTY-E070` | the app does not compile (any rustc error; see the file and line) |
+| `RUSTY-E080` | a Workers build needs the app in `src/lib.rs` |
+| `RUSTY-E081` | `worker-build` is not installed |
+| `RUSTY-E082` | the wasm32 build failed (errors above) |
+| `RUSTY-E083` | wrangler (or `npx`) not found |
+| `RUSTY-E084` | `wrangler` failed (migrations or `wrangler dev`) |
+| `RUSTY-E085` | `rusty preview` only previews `--target workers` |
+| `RUSTY-E086` | a database query failed (the message names the SQL) |
+| `RUSTY-E087` | the database is unavailable (file cannot be opened, or no `DB` binding) |
+| `RUSTY-E088` | a row does not match the type it was read into |
+| `RUSTY-E089` | a migration failed; nothing from it was applied |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -376,6 +466,9 @@ global CSS and an example API route.
 | `RUSTY_EXPOSE_ROUTES` | the app binary | `1` serves `/_rusty/routes.json` outside `rusty dev` |
 | `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind binary is cached (default: the user cache directory) |
 | `RUSTY_TAILWIND_BIN` | `rusty` | use this Tailwind binary instead of downloading one |
+| `RUSTY_DB` | the app binary, `rusty db migrate` | SQLite file, relative to the project root (default `.rusty/db.sqlite`) |
+| `RUSTY_WORKER_BUILD` | `rusty build --target workers` | the `worker-build` command (default: `worker-build` on PATH) |
+| `RUSTY_WRANGLER` | `rusty preview` | the wrangler command (default: `wrangler` on PATH, else `npx wrangler@4.176.0`) |
 | `RUSTY_CHROME` | `rusty capture` | the Chrome or Chromium binary to drive (default: found on `PATH`, in the usual install locations or in Playwright's cache) |
 
 ## Error index
@@ -539,6 +632,46 @@ The capture could not be written. Fix: check that design/refs/ in the project is
 #### RUSTY-E070
 
 The app does not compile. Fix: fix the Rust error at the file and line shown; `rustc --explain <code>` explains the rustc code.
+
+#### RUSTY-E080
+
+A Workers build needs the app in src/lib.rs. Fix: move `mod ...;` and `rusty::routes!();` into src/lib.rs, call `rusty::run(<crate>::app())` from src/main.rs, and add `[lib] crate-type = ["cdylib", "rlib"]` to Cargo.toml.
+
+#### RUSTY-E081
+
+Worker-build is not installed. Fix: run `cargo install worker-build --version 0.9.0 --locked` and `rustup target add wasm32-unknown-unknown`, or set RUSTY_WORKER_BUILD.
+
+#### RUSTY-E082
+
+The wasm32 build failed. Fix: read the compiler errors above; keep native-only crates (tokio, rusqlite, std::fs) out of code compiled for wasm32.
+
+#### RUSTY-E083
+
+Wrangler not found. Fix: install Node.js 22+ (rusty runs `npx wrangler`), or `npm i -g wrangler`, or set RUSTY_WRANGLER.
+
+#### RUSTY-E084
+
+Wrangler failed. Fix: read wrangler's output above; check wrangler.jsonc and the SQL in migrations/.
+
+#### RUSTY-E085
+
+`rusty preview` only previews Workers. Fix: use `rusty preview --target workers`; for native, run `rusty build` then `rusty start`.
+
+#### RUSTY-E086
+
+A database query failed. Fix: read the SQLite/D1 message and the SQL it names; check the table exists (run `rusty db migrate`).
+
+#### RUSTY-E087
+
+The database is unavailable. Fix: natively check RUSTY_DB and that .rusty/ is writable; on Workers bind D1 as `DB` under `d1_databases` in wrangler.jsonc.
+
+#### RUSTY-E088
+
+A row does not match the requested type. Fix: make the struct's fields match the selected columns (names and types), or read `rusty::serde_json::Value`.
+
+#### RUSTY-E089
+
+A migration failed. Fix: fix the SQL in the named file and run it again; nothing from it was applied, and it must not contain BEGIN/COMMIT.
 
 #### RUSTY-E099
 

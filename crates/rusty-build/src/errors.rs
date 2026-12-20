@@ -71,6 +71,17 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E066", "the capture could not be written", "check that design/refs/ in the project is writable"),
     // Compiling the app.
     e("RUSTY-E070", "the app does not compile", "fix the Rust error at the file and line shown; `rustc --explain <code>` explains the rustc code"),
+    // Cloudflare Workers build and preview (rusty-cli), rusty::db (rusty).
+    e("RUSTY-E080", "a Workers build needs the app in src/lib.rs", "move `mod ...;` and `rusty::routes!();` into src/lib.rs, call `rusty::run(<crate>::app())` from src/main.rs, and add `[lib] crate-type = [\"cdylib\", \"rlib\"]` to Cargo.toml"),
+    e("RUSTY-E081", "worker-build is not installed", "run `cargo install worker-build --version 0.9.0 --locked` and `rustup target add wasm32-unknown-unknown`, or set RUSTY_WORKER_BUILD"),
+    e("RUSTY-E082", "the wasm32 build failed", "read the compiler errors above; keep native-only crates (tokio, rusqlite, std::fs) out of code compiled for wasm32"),
+    e("RUSTY-E083", "wrangler not found", "install Node.js 22+ (rusty runs `npx wrangler`), or `npm i -g wrangler`, or set RUSTY_WRANGLER"),
+    e("RUSTY-E084", "wrangler failed", "read wrangler's output above; check wrangler.jsonc and the SQL in migrations/"),
+    e("RUSTY-E085", "`rusty preview` only previews Workers", "use `rusty preview --target workers`; for native, run `rusty build` then `rusty start`"),
+    e("RUSTY-E086", "a database query failed", "read the SQLite/D1 message and the SQL it names; check the table exists (run `rusty db migrate`)"),
+    e("RUSTY-E087", "the database is unavailable", "natively check RUSTY_DB and that .rusty/ is writable; on Workers bind D1 as `DB` under `d1_databases` in wrangler.jsonc"),
+    e("RUSTY-E088", "a row does not match the requested type", "make the struct's fields match the selected columns (names and types), or read `rusty::serde_json::Value`"),
+    e("RUSTY-E089", "a migration failed", "fix the SQL in the named file and run it again; nothing from it was applied, and it must not contain BEGIN/COMMIT"),
     e("RUSTY-E099", "an internal I/O error", "check file permissions in the project; report it if it persists"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),

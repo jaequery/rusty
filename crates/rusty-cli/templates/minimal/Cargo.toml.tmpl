@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+# The app lives in src/lib.rs: rlib for the native binary (src/main.rs),
+# cdylib for the Cloudflare Workers build (`rusty build --target workers`).
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 {{rusty_dep}}
 

@@ -23,3 +23,5 @@ hyper = { version = "1", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "client", "client-legacy", "http1"] }
 http-body-util = "0.1"
 bytes = "1"
+worker = "0.9"
+rusqlite = { version = "0.44", features = ["bundled"] }

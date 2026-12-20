@@ -16,7 +16,9 @@
 //!   after the shell; see [`App::handle_stream`].
 //!
 //! The core of this crate is runtime-agnostic. The `native` feature (on by default)
-//! adds the tokio + hyper server in [`native`].
+//! adds the tokio + hyper server in `native`; the `workers` feature adds the
+//! Cloudflare Workers adapter in `workers` (wasm32). The `db` feature adds
+//! [`db`](mod@db): SQLite natively, D1 on Workers.
 
 extern crate self as rusty;
 
@@ -29,8 +31,12 @@ mod metadata;
 mod stream;
 mod view;
 
-#[cfg(feature = "native")]
+#[cfg(feature = "db")]
+pub mod db;
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub mod native;
+#[cfg(all(feature = "workers", target_arch = "wasm32"))]
+pub mod workers;
 
 pub use app::{
     ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest, MetadataFn, Page, PageFn,
@@ -50,7 +56,7 @@ pub use serde_json;
 /// Build a `serde_json::Value`: `json!({ "ok": true })`.
 pub use serde_json::json;
 
-#[cfg(feature = "native")]
+#[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub use native::run;
 
 /// Everything a page, layout, component or route handler usually needs.

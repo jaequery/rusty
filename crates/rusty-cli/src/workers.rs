@@ -1,0 +1,323 @@
+//! `rusty build --target workers` and `rusty preview --target workers`.
+//!
+//! The Worker is the app's library (`src/lib.rs`) compiled to wasm32 by
+//! `worker-build` (workers-rs). `rusty` emits everything wrangler needs:
+//!
+//! ```text
+//! .rusty/workers/build/index.js       the Worker module (+ index_bg.wasm)
+//! .rusty/workers/assets/              public/**, _rusty/globals.css, AGENTS.md
+//! wrangler.jsonc                      written once if missing, then yours to edit
+//! ```
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::{project, tailwind, Result};
+
+/// The `worker-build` release this CLI is tested with (matches `worker = 0.9`).
+pub const WORKER_BUILD_VERSION: &str = "0.9.0";
+/// The wrangler release `rusty preview` runs through `npx` when none is installed.
+pub const WRANGLER_VERSION: &str = "4.176.0";
+/// The `compatibility_date` written into a new `wrangler.jsonc`.
+pub const COMPATIBILITY_DATE: &str = "2026-12-01";
+
+/// Output directory, relative to the project root.
+pub const OUT_DIR: &str = ".rusty/workers";
+/// The Worker module wrangler runs.
+pub const MAIN: &str = ".rusty/workers/build/index.js";
+/// The static assets directory.
+pub const ASSETS: &str = ".rusty/workers/assets";
+
+/// Set by `rusty preview` for the `wrangler dev` it starts. Together with the
+/// one-shot [`PREBUILT_MARKER`], it lets wrangler's first `build.command` run
+/// (`rusty build --target workers`) reuse the build `preview` just made; the
+/// rebuilds wrangler runs on file changes build for real.
+const PREBUILT_ENV: &str = "RUSTY_WORKERS_PREBUILT";
+/// Written by `rusty preview` after building, removed by the first build it skips.
+const PREBUILT_MARKER: &str = ".rusty/workers/prebuilt";
+
+/// Builds the Worker. Returns the project root.
+pub fn build() -> Result<PathBuf> {
+    let root = project::root()?;
+    let marker = root.join(PREBUILT_MARKER);
+    if std::env::var(PREBUILT_ENV).is_ok_and(|v| v == "1")
+        && std::fs::remove_file(&marker).is_ok()
+        && root.join(MAIN).is_file()
+    {
+        println!("rusty: Worker already built by `rusty preview`");
+        return Ok(root);
+    }
+    if !root.join("src/lib.rs").is_file() {
+        return Err(
+            "[RUSTY-E080] a Workers build needs the app in a library: move `mod ...;` and `rusty::routes!();` from src/main.rs into src/lib.rs, make src/main.rs `fn main() { rusty::run(<crate_name>::app()); }`, and add `[lib] crate-type = [\"cdylib\", \"rlib\"]` to Cargo.toml (see AGENTS.md, \"Cloudflare Workers\")"
+                .into(),
+        );
+    }
+
+    tailwind::build(&root, true)?;
+    println!("rusty: built {} (minified)", tailwind::OUTPUT);
+
+    worker_build(&root)?;
+    copy_assets(&root)?;
+    let wasm = root.join(OUT_DIR).join("build/index_bg.wasm");
+    let size = std::fs::metadata(&wasm).map(|m| m.len()).unwrap_or(0);
+    println!(
+        "rusty: built {MAIN} ({} KiB of wasm) and {ASSETS}/",
+        size / 1024
+    );
+
+    let config = root.join("wrangler.jsonc");
+    if config.exists() || root.join("wrangler.toml").exists() || root.join("wrangler.json").exists()
+    {
+        println!("rusty: using your wrangler config (rusty never overwrites it)");
+    } else {
+        let name = worker_name(&root);
+        std::fs::write(&config, wrangler_config(&name))
+            .map_err(|e| format!("write {}: {e}", config.display()))?;
+        println!("rusty: wrote wrangler.jsonc (Worker `{name}`, D1 bound as DB)");
+    }
+    println!("rusty: run it locally with `rusty preview --target workers`");
+    Ok(root)
+}
+
+fn worker_build(root: &Path) -> Result {
+    let program = std::env::var("RUSTY_WORKER_BUILD").unwrap_or_else(|_| "worker-build".into());
+    let out = format!("{OUT_DIR}/build");
+    println!("rusty: compiling to wasm32 with {program} (release)");
+    let status = Command::new(&program)
+        .args(["--release", "--out-dir", &out])
+        .current_dir(root)
+        .status()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!(
+                    "[RUSTY-E081] `{program}` not found. Install it with `cargo install worker-build --version {WORKER_BUILD_VERSION} --locked` and the target with `rustup target add wasm32-unknown-unknown` (or set RUSTY_WORKER_BUILD)"
+                )
+            } else {
+                format!("[RUSTY-E081] cannot run `{program}`: {e}")
+            }
+        })?;
+    if !status.success() {
+        return Err(format!(
+            "[RUSTY-E082] worker-build failed ({status}); errors above. A missing target needs `rustup target add wasm32-unknown-unknown`; crates that only build natively (tokio, rusqlite) must stay out of the wasm32 build"
+        ));
+    }
+    Ok(())
+}
+
+/// Copies `public/**`, the compiled CSS and `AGENTS.md` into the assets directory,
+/// at the same URLs the native server serves them from.
+fn copy_assets(root: &Path) -> Result {
+    let assets = root.join(ASSETS);
+    if assets.exists() {
+        std::fs::remove_dir_all(&assets).map_err(|e| format!("clear {}: {e}", assets.display()))?;
+    }
+    std::fs::create_dir_all(&assets).map_err(|e| format!("create {}: {e}", assets.display()))?;
+    let public = root.join("public");
+    if public.is_dir() {
+        copy_dir(&public, &assets)?;
+    }
+    let css = root.join(tailwind::OUTPUT);
+    if css.is_file() {
+        let dest = assets.join("_rusty");
+        std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        std::fs::copy(&css, dest.join("globals.css")).map_err(|e| e.to_string())?;
+    }
+    let agents = root.join("AGENTS.md");
+    if agents.is_file() {
+        std::fs::copy(&agents, assets.join("AGENTS.md")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result {
+    for entry in std::fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let dest = to.join(entry.file_name());
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+            copy_dir(&path, &dest)?;
+        } else if kind.is_file() {
+            std::fs::copy(&path, &dest).map_err(|e| format!("copy {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The package name from Cargo.toml, as a valid Worker name.
+fn worker_name(root: &Path) -> String {
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    let mut in_package = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+        } else if in_package {
+            if let Some(value) = line.strip_prefix("name").map(str::trim_start) {
+                if let Some(value) = value.strip_prefix('=') {
+                    let name = value.trim().trim_matches('"');
+                    return sanitize(name);
+                }
+            }
+        }
+    }
+    sanitize(
+        &root
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "rusty-app".into()),
+    )
+}
+
+fn sanitize(name: &str) -> String {
+    let s: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let s = s.trim_matches('-').to_string();
+    if s.is_empty() {
+        "rusty-app".into()
+    } else {
+        s
+    }
+}
+
+/// A new `wrangler.jsonc`: the Worker, its static assets and the D1 database bound as `DB`.
+pub fn wrangler_config(name: &str) -> String {
+    format!(
+        r#"// Cloudflare Workers config for this Rusty app, written by `rusty build --target workers`.
+// rusty never overwrites it: edit freely (rate limits, R2, vars). See AGENTS.md.
+{{
+  "name": "{name}",
+  // The Worker module that worker-build emits (the app's src/lib.rs compiled to wasm32).
+  "main": "{MAIN}",
+  "compatibility_date": "{COMPATIBILITY_DATE}",
+  // Builds the Worker before `wrangler dev` / `wrangler deploy` (needs the rusty CLI,
+  // worker-build {WORKER_BUILD_VERSION} and the wasm32-unknown-unknown target).
+  "build": {{
+    "command": "rusty build --target workers",
+    "watch_dir": ["app", "src", "public"]
+  }},
+  // public/**, /_rusty/globals.css and /AGENTS.md, served before the Worker runs.
+  "assets": {{
+    "directory": "{ASSETS}"
+  }},
+  // SQLite on Cloudflare D1, read by `rusty::db` as env.DB. No database_id: the host
+  // binds the real database at deploy; `wrangler dev` uses a local one.
+  "d1_databases": [
+    {{
+      "binding": "DB",
+      "database_name": "{name}",
+      "migrations_dir": "migrations"
+    }}
+  ]
+}}
+"#
+    )
+}
+
+/// The wrangler command: `RUSTY_WRANGLER` (split on whitespace), else `wrangler` on
+/// PATH, else `npx wrangler@<pinned>`. PATH lookups return the file found, so a
+/// Windows `wrangler.cmd` / `npx.cmd` is spawned by its full name.
+fn wrangler() -> Result<Vec<String>> {
+    if let Ok(cmd) = std::env::var("RUSTY_WRANGLER") {
+        let parts: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
+        if !parts.is_empty() {
+            return Ok(parts);
+        }
+    }
+    if let Some(wrangler) = on_path("wrangler") {
+        return Ok(vec![wrangler.to_string_lossy().into_owned()]);
+    }
+    if let Some(npx) = on_path("npx") {
+        return Ok(vec![
+            npx.to_string_lossy().into_owned(),
+            "--yes".into(),
+            format!("wrangler@{WRANGLER_VERSION}"),
+        ]);
+    }
+    Err(format!(
+        "[RUSTY-E083] wrangler not found: install Node.js 22+ (for npx), or `npm i -g wrangler@{WRANGLER_VERSION}`, or set RUSTY_WRANGLER"
+    ))
+}
+
+fn on_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let names: &[String] = &if cfg!(windows) {
+        vec![
+            format!("{program}.exe"),
+            format!("{program}.cmd"),
+            program.to_string(),
+        ]
+    } else {
+        vec![program.to_string()]
+    };
+    std::env::split_paths(&path).find_map(|dir| {
+        names
+            .iter()
+            .map(|n| dir.join(n))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+fn has_migrations(root: &Path) -> bool {
+    std::fs::read_dir(root.join("migrations"))
+        .map(|dir| {
+            dir.flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "sql"))
+        })
+        .unwrap_or(false)
+}
+
+/// Builds the Worker, applies `migrations/` to the local D1, then runs `wrangler dev`.
+pub fn preview(port: u16) -> Result {
+    let root = build()?;
+    let wrangler = wrangler()?;
+
+    // `wrangler dev` runs `build.command` (`rusty build --target workers`) itself:
+    // make sure it finds this `rusty`, and that it reuses the build above.
+    let mut path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .map(|dir| vec![dir])
+        .unwrap_or_default();
+    if let Some(existing) = std::env::var_os("PATH") {
+        path.extend(std::env::split_paths(&existing));
+    }
+    let path = std::env::join_paths(path).map_err(|e| e.to_string())?;
+    // One-shot: the first `rusty build --target workers` wrangler runs skips the build.
+    std::fs::write(root.join(PREBUILT_MARKER), b"").map_err(|e| e.to_string())?;
+    let run = |args: &[&str]| -> Result<std::process::ExitStatus> {
+        Command::new(&wrangler[0])
+            .args(&wrangler[1..])
+            .args(args)
+            .current_dir(&root)
+            .env("PATH", &path)
+            .env(PREBUILT_ENV, "1")
+            .env("CI", "1")
+            .status()
+            .map_err(|e| format!("[RUSTY-E083] cannot run {}: {e}", wrangler.join(" ")))
+    };
+
+    if has_migrations(&root) {
+        println!("rusty: applying migrations/ to the local D1 database");
+        let status = run(&["d1", "migrations", "apply", "DB", "--local"])?;
+        if !status.success() {
+            return Err(format!(
+                "[RUSTY-E084] `wrangler d1 migrations apply DB --local` failed ({status}); errors above"
+            ));
+        }
+    }
+
+    let port = port.to_string();
+    println!("rusty: starting wrangler dev on http://127.0.0.1:{port}");
+    let status = run(&["dev", "--port", &port, "--ip", "127.0.0.1"])?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("[RUSTY-E084] wrangler dev exited with {status}"))
+    }
+}

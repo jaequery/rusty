@@ -14,13 +14,17 @@ change framework behaviour, update that file too.
 crates/
   rusty/            runtime: View, escaping, Request/Response, App router, Manifest, error pages
     src/markdown.rs HTML → Markdown for `Accept: text/markdown`
-    src/native.rs   tokio + hyper server behind the `native` feature (default on)
+    src/native.rs   tokio + hyper server behind the `native` feature (default on; non-wasm32 only)
+    src/workers.rs  Cloudflare Workers adapter behind the `workers` feature (wasm32 only)
+    src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
   rusty-macros/     proc macros: view! (src/view.rs) and #[component] (src/component.rs)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
-  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build, start, routes, doctor, capture
+  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers],
+                    start, preview (wrangler dev), db migrate, routes, doctor, capture
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
+    src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
     templates/minimal/   the starter project, embedded into the binary by build.rs
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
 .claude/skills/verify-app/   how to launch and drive a real Rusty app (also .agents/skills/verify-app/)
@@ -68,8 +72,18 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
    conflicts, `cargo check`) and `rusty routes [--json]` reuse the same scan and diagnostics.
 7. Tailwind v4: `crates/rusty-cli/src/tailwind.rs` pins one standalone CLI version with SHA-256 checksums
    per platform. It downloads into the per-user cache, then runs `--watch` (dev) or `--minify` (build).
-
-7. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
+8. Cloudflare Workers: `rusty build --target workers` (`crates/rusty-cli/src/workers.rs`) runs
+   `worker-build` on the app's library (`src/lib.rs`, `crate-type = ["cdylib", "rlib"]`). On wasm32 the
+   generated routes file defines `#[no_mangle] __rusty_workers_app()`, and `rusty::workers` exports the
+   Worker's `fetch`, which converts `worker::Request` ↔ `Request` and answers with the same
+   `App::handle_stream` (a streamed page becomes a `ReadableStream` body). Static files are copied to `.rusty/workers/assets/` and served by Workers Static
+   Assets. `wrangler.jsonc` is written once (D1 bound as `DB`, `migrations_dir: "migrations"`).
+   `rusty preview --target workers` applies migrations to the local D1 and runs `wrangler dev`.
+9. `rusty::db` (feature `db`): one async API (`query`, `query_one`, `execute`, `execute_batch`,
+   `params!`). Rows go through `serde_json` objects so both backends deserialize the same way.
+   `rusty db migrate` applies `migrations/*.sql` natively and records them in `d1_migrations`, the
+   table wrangler and Fredrin hosting use on D1.
+10. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
    Chromium headless with a throwaway profile and drives it over CDP with a sync WebSocket. It finds the
    browser through `RUSTY_CHROME`, then `PATH`, then the usual install locations, then Playwright's cache.
    `extract.js` runs in the page at 1440 px and 390 px and returns only lengths, sizes, roles and
@@ -87,11 +101,16 @@ utilities, and fill it with the person's own content.
 - Stable Rust only. Before every commit, run and pass:
   `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Keep `crates/rusty` independent of the server. Anything tokio/hyper goes in `native.rs` behind
-  `feature = "native"`. A Cloudflare Workers (wasm32) adapter builds on the same core; `BoxFuture` is not
-  `Send` on wasm32 for that reason.
+  `feature = "native"`, and anything workers-rs in `workers.rs` behind `feature = "workers"`. Their
+  dependencies are target-gated in `crates/rusty/Cargo.toml` (tokio/hyper/rusqlite: not wasm32;
+  `worker`: wasm32 only), so either feature is inert on the other target. `BoxFuture` is not `Send` on
+  wasm32. CI checks `cargo check -p rusty --target wasm32-unknown-unknown --no-default-features --features workers,db`.
+- The Workers toolchain is pinned in `crates/rusty-cli/src/workers.rs` (`WORKER_BUILD_VERSION`,
+  `WRANGLER_VERSION`, `COMPATIBILITY_DATE`); keep `worker` in the workspace `Cargo.toml` on the same
+  minor as `worker-build`.
 - Public surfaces other tickets build on: `Manifest`/`RouteInfo` (serializable route table),
-  `App::handle`/`App::handle_stream`/`StreamResponse`/`BodyStream`, `Metadata`, `Request`/`Response`, `IntoView`/`IntoResponse`, the `RUSTY-*` error codes, and the
-  generated `app()`/`MANIFEST`. Change them deliberately and update both AGENTS.md files.
+  `App::handle`/`App::handle_stream`/`StreamResponse`/`BodyStream`, `Metadata`, `Request`/`Response`, `IntoView`/`IntoResponse`, the `RUSTY-*` error codes, the
+  generated `app()`/`MANIFEST`/`__rusty_workers_app`, and the `rusty::db` API. Change them deliberately and update both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`).
   Never renumber an existing code; add new ones. Every code must be in `crates/rusty-build/src/errors.rs`
   (title + hint) and have a `#### RUSTY-…` entry in the template AGENTS.md error index (a test checks it).

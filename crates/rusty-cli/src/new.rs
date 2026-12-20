@@ -15,7 +15,9 @@ fn output_name(rel: &str) -> String {
     }
 }
 
-/// How a generated project depends on Rusty.
+/// How a generated project depends on Rusty. The `rusty` dependency enables the
+/// `workers` feature: inert natively, it adds the Cloudflare Workers adapter when
+/// `rusty build --target workers` compiles the app to wasm32.
 ///
 /// * `RUSTY_PATH=/path/to/rusty-checkout`: path dependencies on that checkout.
 /// * `RUSTY_GIT=https://...`: git dependencies.
@@ -31,7 +33,10 @@ fn dependencies() -> (String, String) {
                 .replace('\\', "/")
         };
         (
-            format!("rusty = {{ path = \"{}\" }}", p("rusty")),
+            format!(
+                "rusty = {{ path = \"{}\", features = [\"workers\"] }}",
+                p("rusty")
+            ),
             format!("rusty-build = {{ path = \"{}\" }}", p("rusty-build")),
         )
     };
@@ -40,7 +45,7 @@ fn dependencies() -> (String, String) {
     }
     if let Ok(git) = std::env::var("RUSTY_GIT") {
         return (
-            format!("rusty = {{ git = \"{git}\" }}"),
+            format!("rusty = {{ git = \"{git}\", features = [\"workers\"] }}"),
             format!("rusty-build = {{ git = \"{git}\" }}"),
         );
     }
@@ -50,7 +55,7 @@ fn dependencies() -> (String, String) {
     }
     let version = env!("CARGO_PKG_VERSION");
     (
-        format!("rusty = \"{version}\""),
+        format!("rusty = {{ version = \"{version}\", features = [\"workers\"] }}"),
         format!("rusty-build = \"{version}\""),
     )
 }
@@ -94,6 +99,7 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
             std::str::from_utf8(bytes)
                 .unwrap_or_default()
                 .replace("{{name}}", name)
+                .replace("{{crate_ident}}", &name.replace('-', "_"))
                 .replace("{{rusty_dep}}", &rusty_dep)
                 .replace("{{rusty_build_dep}}", &build_dep)
                 .replace("{{rusty_version}}", env!("CARGO_PKG_VERSION"))

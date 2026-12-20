@@ -8,6 +8,8 @@ A Next.js-style web framework written in Rust and built for AI coding agents.
 - **Tailwind v4** through the official standalone CLI, pinned, checksum-verified and managed for you.
 - **Agent-first:** every project ships an `AGENTS.md` with the conventions and stable error codes, and
   serves `/llms.txt`, `/_rusty/routes.json` (in dev) and any page as Markdown (`Accept: text/markdown`).
+- **Runs natively or on Cloudflare Workers:** `rusty build --target workers` compiles the same app to
+  WebAssembly (workers-rs). `rusty::db` is one async SQL API over SQLite natively and D1 on Workers.
 
 ## Quick start
 
@@ -42,6 +44,9 @@ pub async fn page(req: &Request) -> View {
 | `rusty routes [--json]` | the route table (`--json` = `/_rusty/routes.json`) |
 | `rusty doctor [--json]` | read-only health check; exit 0 or 1 |
 | `rusty capture <url> [--json]` | save a site's look (screenshots, layout outline, design tokens, Tailwind `@theme`) to `design/refs/<domain>/`; needs Chrome or Chromium |
+| `rusty build --target workers` | a Cloudflare Worker (wasm32) in `.rusty/workers/`, plus `wrangler.jsonc` |
+| `rusty preview --target workers [--port 8787]` | the Worker under `wrangler dev`, with a local D1 database |
+| `rusty db migrate` | apply `migrations/*.sql` to the native SQLite database |
 
 Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/checkout` or
 `RUSTY_GIT=<url>` before `rusty new` to choose another source.
@@ -50,7 +55,7 @@ Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/
 
 | Crate | |
 |---|---|
-| `crates/rusty` | runtime: views, routing, requests and responses, plus the native server (`native` feature) |
+| `crates/rusty` | runtime: views, routing, requests and responses, the native server (`native`), the Workers adapter (`workers`) and `rusty::db` (`db`) |
 | `crates/rusty-macros` | `view!` and `#[component]` |
 | `crates/rusty-build` | build-time route codegen from `app/` |
 | `crates/rusty-cli` | the `rusty` binary and the embedded `minimal` template |

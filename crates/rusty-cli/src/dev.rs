@@ -1,0 +1,580 @@
+//! `rusty dev`: build, run, watch, rebuild, live-reload.
+//!
+//! The CLI listens on `--port` and proxies to the app, which runs on a private
+//! port. That lets the browser stay connected across rebuilds:
+//!
+//! * `/_rusty/dev/events` is a Server-Sent Events stream: `reload` after a rebuild
+//!   (or a failed one), `css` after Tailwind rewrites the stylesheet.
+//! * HTML responses get a small reload script injected before `</body>`. The app
+//!   itself never ships it.
+//! * While the last build failed, every request gets the error overlay (500).
+
+use std::convert::Infallible;
+use std::net::{SocketAddr, TcpListener as StdListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use http_body_util::{combinators::BoxBody, BodyExt, Full, StreamBody};
+use hyper::body::Frame;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use notify::{EventKind, RecursiveMode, Watcher};
+use tokio::sync::broadcast;
+
+use crate::{project, tailwind, Result};
+
+/// The dev-only live reload script (no other JavaScript is added to pages).
+const RELOAD_SCRIPT: &str = r#"<script data-rusty-dev>(()=>{let id;const es=new EventSource("/_rusty/dev/events");es.onmessage=e=>{const d=e.data;if(d.startsWith("hello:")){if(id&&id!==d)location.reload();id=d}else if(d==="reload")location.reload();else if(d==="css")for(const l of document.querySelectorAll('link[rel="stylesheet"]')){const u=new URL(l.href);u.searchParams.set("t",Date.now());l.href=u.href}}})()</script>"#;
+
+type Body = BoxBody<Bytes, Infallible>;
+
+#[derive(Default)]
+struct Status {
+    /// Compiler output of the last failed build.
+    error: Option<String>,
+    /// Port of the running app.
+    app_port: Option<u16>,
+}
+
+struct Shared {
+    status: Mutex<Status>,
+    events: broadcast::Sender<String>,
+    session: String,
+}
+
+/// What the last file change was, passed to the app as environment variables.
+#[derive(Clone, Default)]
+struct Change {
+    description: String,
+    file: String,
+    rebuild_ms: u128,
+}
+
+pub fn run(port: u16) -> Result {
+    let root = project::root()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(dev(root, port))
+}
+
+async fn dev(root: PathBuf, port: u16) -> Result {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
+        format!("[RUSTY-E012] cannot listen on {addr}: {e}. Is another server running? Try `rusty dev --port {}`", port + 1)
+    })?;
+
+    // Tailwind: one build now, then watch mode.
+    let mut _tailwind = None;
+    match tailwind::build(&root, false).and_then(|_| tailwind::watch(&root)) {
+        Ok(child) => _tailwind = child,
+        Err(e) => eprintln!("rusty: warning: {e}\nrusty: continuing without Tailwind CSS"),
+    }
+
+    let (events, _) = broadcast::channel(16);
+    let shared = Arc::new(Shared {
+        status: Mutex::new(Status::default()),
+        events,
+        session: format!("{}-{}", std::process::id(), now_ms()),
+    });
+
+    println!("rusty dev: building {}", root.display());
+    let mut app: Option<tokio::process::Child> = None;
+    rebuild(&root, &shared, &mut app, Change::default()).await;
+
+    // Serve the proxy.
+    let server_shared = shared.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let shared = server_shared.clone();
+            tokio::spawn(async move {
+                let service = service_fn(move |req| {
+                    let shared = shared.clone();
+                    async move { Ok::<_, Infallible>(handle(req, shared).await) }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    println!("rusty dev: ready on http://localhost:{port} (watching app/, src/, public/ and CSS; Ctrl-C to stop)");
+
+    // Watch files.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut watcher = notify::recommended_watcher(tx).map_err(|e| e.to_string())?;
+    for dir in ["app", "src", "public", ".rusty"] {
+        let path = root.join(dir);
+        if path.exists() {
+            let _ = watcher.watch(&path, RecursiveMode::Recursive);
+        }
+    }
+    let _ = watcher.watch(&root.join("Cargo.toml"), RecursiveMode::NonRecursive);
+    let (async_tx, mut async_rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for event in rx.into_iter().flatten() {
+            if async_tx.send(event).is_err() {
+                break;
+            }
+        }
+    });
+
+    let stop = stop_signal();
+    tokio::pin!(stop);
+    loop {
+        let first = tokio::select! {
+            _ = &mut stop => break,
+            ev = async_rx.recv() => match ev { Some(ev) => ev, None => break },
+        };
+        // Debounce: gather everything that arrives in the next 150 ms.
+        let mut batch = vec![first];
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, async_rx.recv()).await {
+            batch.push(ev);
+        }
+        match classify(&root, &batch) {
+            Action::None => {}
+            Action::Css => {
+                let _ = shared.events.send("css".into());
+            }
+            Action::Reload => {
+                let _ = shared.events.send("reload".into());
+            }
+            Action::Rebuild(change) => {
+                println!("rusty dev: {}, rebuilding", change.description);
+                rebuild(&root, &shared, &mut app, change).await;
+            }
+        }
+    }
+    println!("rusty dev: stopping");
+    if let Some(mut child) = app {
+        let _ = child.kill().await;
+    }
+    if let Some(mut child) = _tailwind {
+        let _ = child.kill();
+    }
+    Ok(())
+}
+
+/// Ctrl-C, or SIGTERM on Unix (so `kill <pid>` also stops the app and Tailwind).
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+enum Action {
+    None,
+    Css,
+    Reload,
+    Rebuild(Change),
+}
+
+fn rel(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn classify(root: &Path, batch: &[notify::Event]) -> Action {
+    let mut action = Action::None;
+    let mut best: Option<(u8, String, &'static str)> = None;
+    for ev in batch {
+        let verb = match ev.kind {
+            EventKind::Create(_) => "Added",
+            EventKind::Remove(_) => "Removed",
+            EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => continue,
+            EventKind::Modify(_) => "Edited",
+            _ => continue,
+        };
+        for path in &ev.paths {
+            let r = rel(root, path);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if name.starts_with('.') || name.ends_with('~') || name.ends_with(".swp") {
+                continue;
+            }
+            if r == tailwind::OUTPUT {
+                if matches!(action, Action::None) {
+                    action = Action::Css;
+                }
+                continue;
+            }
+            if r.starts_with(".rusty/") || r.starts_with("target/") {
+                continue;
+            }
+            // CSS sources are Tailwind's job (it is watching); its output triggers `css`.
+            if r.ends_with(".css") && r.starts_with("app/") {
+                continue;
+            }
+            let rebuild = r.ends_with(".rs")
+                || r == "Cargo.toml"
+                || (r.starts_with("public/") && verb != "Edited")
+                || (r.starts_with("app/") && !path.is_dir());
+            if rebuild {
+                // Prefer an added page/route file over anything else for the description.
+                let rank = match (verb, r.ends_with("page.rs") || r.ends_with("route.rs")) {
+                    ("Added", true) => 3,
+                    (_, true) => 2,
+                    _ if r.ends_with(".rs") => 1,
+                    _ => 0,
+                };
+                if best.as_ref().is_none_or(|(b, _, _)| rank > *b) {
+                    best = Some((rank, r.clone(), verb));
+                }
+            } else if r.starts_with("public/") && matches!(action, Action::None) {
+                action = Action::Reload;
+            }
+        }
+    }
+    match best {
+        Some((_, file, verb)) => Action::Rebuild(Change {
+            description: format!("{verb} {file}"),
+            file,
+            rebuild_ms: 0,
+        }),
+        None => action,
+    }
+}
+
+fn free_port() -> Option<u16> {
+    StdListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
+}
+
+async fn rebuild(
+    root: &Path,
+    shared: &Arc<Shared>,
+    app: &mut Option<tokio::process::Child>,
+    mut change: Change,
+) {
+    let started = Instant::now();
+    let root_owned = root.to_path_buf();
+    let output = tokio::task::spawn_blocking(move || project::cargo_build(&root_owned, false))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    change.rebuild_ms = started.elapsed().as_millis();
+
+    let binary = match output {
+        Ok(out) => match out.binary {
+            Some(b) => b,
+            None => {
+                fail(shared, out.errors);
+                return;
+            }
+        },
+        Err(e) => {
+            fail(shared, e);
+            return;
+        }
+    };
+
+    if let Some(mut old) = app.take() {
+        let _ = old.kill().await;
+    }
+    let Some(port) = free_port() else {
+        fail(shared, "[RUSTY-E013] no free local port for the app".into());
+        return;
+    };
+    let mut cmd = tokio::process::Command::new(&binary);
+    cmd.current_dir(root)
+        .env("PORT", port.to_string())
+        .env("HOST", "127.0.0.1")
+        .env("RUSTY_ROOT", root)
+        .env("RUSTY_DEV", "1")
+        .env("RUSTY_DEV_CHANGE", &change.description)
+        .env("RUSTY_DEV_FILE", &change.file)
+        .env(
+            "RUSTY_DEV_REBUILD_MS",
+            if change.file.is_empty() {
+                String::new()
+            } else {
+                change.rebuild_ms.to_string()
+            },
+        )
+        .kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            fail(
+                shared,
+                format!("[RUSTY-E025] cannot run {}: {e}", binary.display()),
+            );
+            return;
+        }
+    };
+
+    // Ready when the port accepts connections.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            fail(
+                shared,
+                format!("[RUSTY-E026] the app exited during startup ({status}); see the terminal"),
+            );
+            return;
+        }
+        if Instant::now() > deadline {
+            fail(
+                shared,
+                "[RUSTY-E027] the app did not start listening within 30 s".into(),
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    {
+        let mut status = shared.status.lock().unwrap();
+        status.error = None;
+        status.app_port = Some(port);
+    }
+    *app = Some(child);
+    let ms = started.elapsed().as_millis();
+    if change.description.is_empty() {
+        println!("rusty dev: built in {ms} ms");
+    } else {
+        println!("rusty dev: {} → reloaded in {ms} ms", change.description);
+    }
+    let _ = shared.events.send("reload".into());
+}
+
+fn fail(shared: &Arc<Shared>, errors: String) {
+    eprintln!("rusty dev: build failed; the browser shows the error until the next good build");
+    shared.status.lock().unwrap().error = Some(errors);
+    let _ = shared.events.send("reload".into());
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn full(body: impl Into<Bytes>) -> Body {
+    Full::new(body.into()).boxed()
+}
+
+async fn handle(
+    req: hyper::Request<hyper::body::Incoming>,
+    shared: Arc<Shared>,
+) -> hyper::Response<Body> {
+    if req.uri().path() == "/_rusty/dev/events" {
+        return events(&shared);
+    }
+    let (error, port) = {
+        let s = shared.status.lock().unwrap();
+        (s.error.clone(), s.app_port)
+    };
+    if let Some(errors) = error {
+        return html(500, &overlay("Build failed", &errors));
+    }
+    let Some(port) = port else {
+        return html(
+            503,
+            &overlay(
+                "Starting",
+                "The app has not started yet. This page reloads when it is ready.",
+            ),
+        );
+    };
+    proxy(req, port, &shared).await
+}
+
+fn events(shared: &Arc<Shared>) -> hyper::Response<Body> {
+    let rx = shared.events.subscribe();
+    let hello = format!("retry: 300\ndata: hello:{}\n\n", shared.session);
+    let stream = futures_util::stream::unfold((Some(hello), rx), |(first, mut rx)| async move {
+        if let Some(h) = first {
+            return Some((Ok::<_, Infallible>(Frame::data(Bytes::from(h))), (None, rx)));
+        }
+        loop {
+            match rx.recv().await {
+                Ok(msg) => {
+                    return Some((
+                        Ok(Frame::data(Bytes::from(format!("data: {msg}\n\n")))),
+                        (None, rx),
+                    ));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    hyper::Response::builder()
+        .header("content-type", "text/event-stream")
+        .header("cache-control", "no-cache")
+        .body(BodyExt::boxed(StreamBody::new(stream)))
+        .expect("valid response")
+}
+
+async fn proxy(
+    req: hyper::Request<hyper::body::Incoming>,
+    port: u16,
+    shared: &Arc<Shared>,
+) -> hyper::Response<Body> {
+    let (parts, body) = req.into_parts();
+    let body = match body.collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(e) => return html(400, &overlay("Bad request", &e.to_string())),
+    };
+    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_else(|| "/".into());
+
+    // Retry briefly: the app may be restarting.
+    let mut port = port;
+    let mut last_err = String::new();
+    for _ in 0..100 {
+        let mut builder = hyper::Request::builder()
+            .method(parts.method.clone())
+            .uri(format!("http://127.0.0.1:{port}{path}"));
+        for (k, v) in parts.headers.iter() {
+            builder = builder.header(k, v);
+        }
+        let Ok(out) = builder.body(Full::new(body.clone())) else {
+            break;
+        };
+        match client.request(out).await {
+            Ok(resp) => return inject(resp).await,
+            Err(e) => {
+                last_err = e.to_string();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let s = shared.status.lock().unwrap();
+                if let Some(err) = &s.error {
+                    return html(500, &overlay("Build failed", err));
+                }
+                port = s.app_port.unwrap_or(port);
+            }
+        }
+    }
+    html(502, &overlay("The app is not responding", &last_err))
+}
+
+async fn inject(resp: hyper::Response<hyper::body::Incoming>) -> hyper::Response<Body> {
+    let (mut parts, body) = resp.into_parts();
+    let is_html = parts
+        .headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html"));
+    let bytes = body
+        .collect()
+        .await
+        .map(|b| b.to_bytes())
+        .unwrap_or_default();
+    if !is_html {
+        return hyper::Response::from_parts(parts, full(bytes));
+    }
+    let mut html = String::from_utf8_lossy(&bytes).into_owned();
+    match html.rfind("</body>") {
+        Some(i) => html.insert_str(i, RELOAD_SCRIPT),
+        None => html.push_str(RELOAD_SCRIPT),
+    }
+    parts.headers.remove("content-length");
+    hyper::Response::from_parts(parts, full(html))
+}
+
+fn html(status: u16, body: &str) -> hyper::Response<Body> {
+    hyper::Response::builder()
+        .status(status)
+        .header("content-type", "text/html; charset=utf-8")
+        .header("cache-control", "no-store")
+        .body(full(body.to_string()))
+        .expect("valid response")
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn overlay(title: &str, detail: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} · rusty dev</title>
+<style>body{{margin:0;background:#0b0b0b;color:#e8e6e1;font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}}main{{max-width:72rem;margin:0 auto;padding:3rem 2rem}}h1{{font:600 1.5rem system-ui,sans-serif;color:#E8553A;margin:0 0 .25rem}}p{{color:#8a8780;margin:0 0 1.5rem}}pre{{background:#141413;border:1px solid #2a2927;border-left:3px solid #E8553A;padding:1.25rem;overflow:auto;white-space:pre-wrap}}</style></head>
+<body><main data-rusty-overlay><h1>{title}</h1><p>rusty dev · fix the file and save; this page reloads by itself.</p><pre>{}</pre></main>{RELOAD_SCRIPT}</body></html>"#,
+        escape(detail)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::event::{CreateKind, DataChange, ModifyKind};
+
+    fn ev(kind: EventKind, path: &str) -> notify::Event {
+        notify::Event::new(kind).add_path(PathBuf::from("/p").join(path))
+    }
+
+    #[test]
+    fn classifies_changes() {
+        let root = Path::new("/p");
+        let added = [
+            ev(EventKind::Create(CreateKind::Folder), "app/blog/[slug]"),
+            ev(
+                EventKind::Create(CreateKind::File),
+                "app/blog/[slug]/page.rs",
+            ),
+            ev(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                "app/blog/[slug]/page.rs",
+            ),
+        ];
+        match classify(root, &added) {
+            Action::Rebuild(c) => assert_eq!(c.description, "Added app/blog/[slug]/page.rs"),
+            _ => panic!("expected a rebuild"),
+        }
+        let css = [ev(
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            ".rusty/globals.css",
+        )];
+        assert!(matches!(classify(root, &css), Action::Css));
+        let public = [ev(
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            "public/logo.svg",
+        )];
+        assert!(matches!(classify(root, &public), Action::Reload));
+        let source_css = [ev(
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            "app/globals.css",
+        )];
+        assert!(matches!(classify(root, &source_css), Action::None));
+    }
+
+    #[test]
+    fn overlay_escapes_compiler_output() {
+        let page = overlay("Build failed", "expected `</p>`, found <span>");
+        assert!(page.contains("expected `&lt;/p&gt;`, found &lt;span&gt;"));
+        assert!(page.contains("data-rusty-dev"));
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "rusty"
+description = "Rusty: a Next.js-style web framework for Rust, built for AI coding agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["native"]
+# The tokio + hyper server used by `rusty dev`, `rusty start` and Docker.
+# The core (views, routing, requests) never depends on it, so other runtimes
+# (Cloudflare Workers) can reuse it.
+native = ["dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes"]
+
+[dependencies]
+rusty-macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }

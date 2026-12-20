@@ -1,0 +1,11 @@
+[package]
+name = "rusty-build"
+description = "Build-time route codegen for Rusty: scans app/ and writes the route table"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+syn.workspace = true
+proc-macro2 = { workspace = true, features = ["span-locations"] }

@@ -1,0 +1,15 @@
+[package]
+name = "rusty-macros"
+description = "Procedural macros for Rusty: view! and #[component]"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn.workspace = true
+quote.workspace = true
+proc-macro2.workspace = true

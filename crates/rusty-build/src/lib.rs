@@ -1,0 +1,831 @@
+//! Build-time route codegen for Rusty.
+//!
+//! Call [`generate`] from the app's `build.rs`:
+//!
+//! ```ignore
+//! fn main() {
+//!     rusty_build::generate();
+//! }
+//! ```
+//!
+//! It scans `app/` and writes `$OUT_DIR/rusty_routes.rs`, which `rusty::routes!()`
+//! includes. The routing rules:
+//!
+//! | File                          | Route                         |
+//! |-------------------------------|-------------------------------|
+//! | `app/page.rs`                 | `/`                           |
+//! | `app/about/page.rs`           | `/about`                      |
+//! | `app/blog/[slug]/page.rs`     | `/blog/:slug`                 |
+//! | `app/docs/[...rest]/page.rs`  | `/docs/*rest` (one or more)   |
+//! | `app/(marketing)/x/page.rs`   | `/x` (groups are not in URLs) |
+//! | `app/_lib/...`                | not routed (private folder)   |
+//! | `app/api/hello/route.rs`      | `/api/hello` handlers         |
+//! | `app/**/layout.rs`            | wraps every page below it     |
+//! | `app/not_found.rs`            | 404 page                      |
+//! | `app/error.rs`                | page for failed renders       |
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// HTTP methods a `route.rs` may export.
+pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+/// A routing or codegen problem, with a stable code and the file it is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildError {
+    /// Stable error code, e.g. `RUSTY-E002`.
+    pub code: &'static str,
+    /// The file, relative to the project root.
+    pub file: String,
+    /// 1-based line, or 0 when not about a line.
+    pub line: usize,
+    /// What is wrong and how to fix it.
+    pub message: String,
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.line > 0 {
+            write!(
+                f,
+                "[{}] {}:{}: {}",
+                self.code, self.file, self.line, self.message
+            )
+        } else {
+            write!(f, "[{}] {}: {}", self.code, self.file, self.message)
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+fn err(code: &'static str, file: &str, line: usize, message: impl Into<String>) -> BuildError {
+    BuildError {
+        code,
+        file: file.to_string(),
+        line,
+        message: message.into(),
+    }
+}
+
+/// What a route serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// `page.rs`
+    Page,
+    /// `route.rs`
+    Api,
+}
+
+/// A function found in an app file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FnSig {
+    /// `async fn`.
+    pub is_async: bool,
+    /// Number of arguments.
+    pub args: usize,
+}
+
+/// One discovered route.
+#[derive(Clone, Debug)]
+pub struct Route {
+    /// URL pattern: `/blog/:slug`.
+    pub path: String,
+    /// Page or API.
+    pub kind: Kind,
+    /// Source file relative to the project: `app/blog/[slug]/page.rs`.
+    pub file: String,
+    /// Absolute path of the source file.
+    pub abs: PathBuf,
+    /// Dynamic segment names.
+    pub params: Vec<String>,
+    /// Layout files (relative), outermost first.
+    pub layouts: Vec<String>,
+    /// For pages: the `page` function. For APIs: unused (see `methods`).
+    pub page: Option<FnSig>,
+    /// For APIs: exported methods and their signatures.
+    pub methods: Vec<(String, FnSig)>,
+}
+
+/// Everything found under `app/` and `public/`.
+#[derive(Clone, Debug, Default)]
+pub struct Scan {
+    /// Routes sorted by path.
+    pub routes: Vec<Route>,
+    /// Layouts by relative file, with their signature and absolute path.
+    pub layouts: BTreeMap<String, (FnSig, PathBuf)>,
+    /// `app/not_found.rs`.
+    pub not_found: Option<(FnSig, PathBuf)>,
+    /// `app/error.rs`.
+    pub error: Option<(FnSig, PathBuf)>,
+    /// Every file under `app/`, relative, sorted.
+    pub files: Vec<String>,
+    /// Every file under `public/`, relative, sorted.
+    pub public: Vec<String>,
+}
+
+/// For `build.rs`: scans the crate's `app/` and writes `$OUT_DIR/rusty_routes.rs`.
+///
+/// On a routing error it prints the error (with its `RUSTY-Exxx` code) and exits
+/// with status 1, which fails the build.
+pub fn generate() {
+    let root = PathBuf::from(
+        std::env::var("CARGO_MANIFEST_DIR")
+            .expect("rusty-build: run from build.rs (CARGO_MANIFEST_DIR)"),
+    );
+    let out =
+        PathBuf::from(std::env::var("OUT_DIR").expect("rusty-build: run from build.rs (OUT_DIR)"));
+    println!("cargo:rerun-if-changed=app");
+    println!("cargo:rerun-if-changed=public");
+    match scan(&root).map(|scan| codegen(&scan)) {
+        Ok(code) => {
+            let target = out.join("rusty_routes.rs");
+            if let Err(e) = std::fs::write(&target, code) {
+                eprintln!("error: [RUSTY-E099] cannot write {}: {e}", target.display());
+                std::process::exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            println!("cargo:warning={e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Scans `root/app` and `root/public`.
+pub fn scan(root: &Path) -> Result<Scan, BuildError> {
+    let app = root.join("app");
+    if !app.is_dir() {
+        return Err(err(
+            "RUSTY-E001",
+            "app/",
+            0,
+            "no app/ directory: create app/page.rs with `pub fn page() -> View`",
+        ));
+    }
+    let mut scan = Scan::default();
+    walk_files(root, &app, &mut scan.files);
+    let public = root.join("public");
+    if public.is_dir() {
+        walk_files(root, &public, &mut scan.public);
+    }
+    scan.files.sort();
+    scan.public.sort();
+    scan_dir(root, &app, &[], &[], &mut scan)?;
+
+    // Root-only special files.
+    for (name, slot) in [("not_found.rs", 0), ("error.rs", 1)] {
+        let abs = app.join(name);
+        if abs.is_file() {
+            let rel = format!("app/{name}");
+            let sig = find_fn(&abs, &rel, "page", &[0, 1])?.unwrap_or(FnSig {
+                is_async: false,
+                args: 0,
+            });
+            if slot == 0 {
+                scan.not_found = Some((sig, abs));
+            } else {
+                scan.error = Some((
+                    find_fn(&abs, &rel, "page", &[1, 2])?.unwrap_or(FnSig {
+                        is_async: false,
+                        args: 1,
+                    }),
+                    abs,
+                ));
+            }
+        }
+    }
+
+    // Two files claiming the same URL pattern.
+    let mut seen: BTreeMap<String, &Route> = BTreeMap::new();
+    for route in &scan.routes {
+        let key: String = route
+            .path
+            .split('/')
+            .map(|s| {
+                if s.starts_with(':') {
+                    ":"
+                } else if s.starts_with('*') {
+                    "*"
+                } else {
+                    s
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        if let Some(other) = seen.get(&key) {
+            return Err(err(
+                "RUSTY-E005",
+                &route.file,
+                0,
+                format!(
+                    "route `{}` conflicts with `{}` from {}; rename one of the folders",
+                    route.path, other.path, other.file
+                ),
+            ));
+        }
+        seen.insert(key, route);
+    }
+    scan.routes
+        .sort_by(|a, b| a.path.cmp(&b.path).then(a.file.cmp(&b.file)));
+    Ok(scan)
+}
+
+fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            walk_files(root, &path, out);
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+fn rel_of(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn scan_dir(
+    root: &Path,
+    dir: &Path,
+    url: &[String],
+    layouts: &[String],
+    scan: &mut Scan,
+) -> Result<(), BuildError> {
+    let mut layouts = layouts.to_vec();
+    let layout = dir.join("layout.rs");
+    if layout.is_file() {
+        let rel = rel_of(root, &layout);
+        let sig = find_fn(&layout, &rel, "layout", &[1, 2])?.unwrap_or(FnSig {
+            is_async: false,
+            args: 1,
+        });
+        scan.layouts.insert(rel.clone(), (sig, layout.clone()));
+        layouts.push(rel);
+    }
+
+    let page = dir.join("page.rs");
+    let route = dir.join("route.rs");
+    if page.is_file() && route.is_file() {
+        return Err(err(
+            "RUSTY-E006",
+            &rel_of(root, &route),
+            0,
+            format!(
+                "{} and route.rs are in the same folder; a URL is either a page or an API route",
+                rel_of(root, &page)
+            ),
+        ));
+    }
+    let path = if url.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", url.join("/"))
+    };
+    let params: Vec<String> = url
+        .iter()
+        .filter_map(|s| s.strip_prefix(':').or_else(|| s.strip_prefix('*')))
+        .map(str::to_string)
+        .collect();
+
+    if page.is_file() {
+        let rel = rel_of(root, &page);
+        let sig = find_fn(&page, &rel, "page", &[0, 1])?;
+        let sig = match sig {
+            Some(s) => s,
+            None if parses(&page) => {
+                return Err(err(
+                    "RUSTY-E002",
+                    &rel,
+                    1,
+                    "missing `pub fn page() -> View` (or `pub async fn page(req: &Request) -> View`)",
+                ));
+            }
+            None => FnSig {
+                is_async: false,
+                args: 0,
+            },
+        };
+        scan.routes.push(Route {
+            path: path.clone(),
+            kind: Kind::Page,
+            file: rel,
+            abs: page.clone(),
+            params: params.clone(),
+            layouts: layouts.clone(),
+            page: Some(sig),
+            methods: Vec::new(),
+        });
+    }
+    if route.is_file() {
+        let rel = rel_of(root, &route);
+        let mut methods = Vec::new();
+        for m in METHODS {
+            if let Some(sig) = find_fn(&route, &rel, m, &[0, 1])? {
+                methods.push((m.to_string(), sig));
+            }
+        }
+        if methods.is_empty() && parses(&route) {
+            return Err(err(
+                "RUSTY-E003",
+                &rel,
+                1,
+                "route.rs exports no handlers: add `pub async fn GET(req: Request) -> Response` (or POST, PUT, PATCH, DELETE)",
+            ));
+        }
+        scan.routes.push(Route {
+            path,
+            kind: Kind::Api,
+            file: rel,
+            abs: route.clone(),
+            params,
+            layouts: Vec::new(),
+            page: None,
+            methods,
+        });
+    }
+
+    let mut subdirs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| err("RUSTY-E099", &rel_of(root, dir), 0, e.to_string()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+    for sub in subdirs {
+        let name = sub
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        if name.starts_with('_') || name.starts_with('.') {
+            continue;
+        }
+        let rel = rel_of(root, &sub);
+        if url.last().is_some_and(|s| s.starts_with('*')) {
+            return Err(err(
+                "RUSTY-E007",
+                &rel,
+                0,
+                "a catch-all folder `[...name]` must be the last segment of a route",
+            ));
+        }
+        let mut next = url.to_vec();
+        if name.starts_with('(') && name.ends_with(')') {
+            // Route group: not part of the URL.
+        } else if let Some(inner) = name.strip_prefix("[...").and_then(|n| n.strip_suffix(']')) {
+            check_ident(inner, &rel)?;
+            next.push(format!("*{inner}"));
+        } else if let Some(inner) = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
+            check_ident(inner, &rel)?;
+            next.push(format!(":{inner}"));
+        } else {
+            if !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '~'))
+            {
+                return Err(err(
+                    "RUSTY-E008",
+                    &rel,
+                    0,
+                    format!(
+                        "folder name `{name}` is not a valid URL segment; use letters, digits, `-`, `.`, \
+                         `[param]`, `[...rest]` or `(group)`"
+                    ),
+                ));
+            }
+            next.push(name);
+        }
+        scan_dir(root, &sub, &next, &layouts, scan)?;
+    }
+    Ok(())
+}
+
+fn check_ident(name: &str, rel: &str) -> Result<(), BuildError> {
+    let ok = !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if ok {
+        Ok(())
+    } else {
+        Err(err(
+            "RUSTY-E008",
+            rel,
+            0,
+            format!("`[{name}]`: dynamic segment names must be identifiers like `[slug]`"),
+        ))
+    }
+}
+
+fn parses(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .is_some_and(|src| syn::parse_file(&src).is_ok())
+}
+
+/// Finds `pub [async] fn <name>(..)`. Returns `Ok(None)` if absent, or if the file
+/// does not parse (then rustc reports the syntax error with a precise location).
+fn find_fn(
+    path: &Path,
+    rel: &str,
+    name: &str,
+    arities: &[usize],
+) -> Result<Option<FnSig>, BuildError> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| err("RUSTY-E099", rel, 0, format!("cannot read: {e}")))?;
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(None);
+    };
+    for item in file.items {
+        let syn::Item::Fn(f) = item else { continue };
+        if f.sig.ident != name {
+            continue;
+        }
+        let line = f.sig.ident.span().start().line;
+        if !matches!(f.vis, syn::Visibility::Public(_)) {
+            return Err(err(
+                "RUSTY-E004",
+                rel,
+                line,
+                format!("`fn {name}` must be public: write `pub fn {name}`"),
+            ));
+        }
+        let args = f.sig.inputs.len();
+        if !arities.contains(&args) {
+            let expected = match name {
+                "page" if rel.ends_with("error.rs") => {
+                    "`page(err: &Error)` or `page(req: &Request, err: &Error)`"
+                }
+                "page" => "`page()` or `page(req: &Request)`",
+                "layout" => "`layout(children: View)` or `layout(req: &Request, children: View)`",
+                _ => "no arguments or `(req: Request)`",
+            };
+            return Err(err(
+                "RUSTY-E009",
+                rel,
+                line,
+                format!("`{name}` takes {args} argument(s); expected {expected}"),
+            ));
+        }
+        return Ok(Some(FnSig {
+            is_async: f.sig.asyncness.is_some(),
+            args,
+        }));
+    }
+    Ok(None)
+}
+
+fn str_list(items: &[String]) -> String {
+    let inner: Vec<String> = items.iter().map(|s| format!("{s:?}")).collect();
+    format!("&[{}]", inner.join(", "))
+}
+
+fn call(module: &str, func: &str, sig: &FnSig, args: &[&str]) -> String {
+    // `args` holds the full argument list; take the last `sig.args` of them.
+    let used = &args[args.len() - sig.args.min(args.len())..];
+    let mut s = format!("{module}::{func}({})", used.join(", "));
+    if sig.is_async {
+        s.push_str(".await");
+    }
+    s
+}
+
+/// Generates the Rust source included by `rusty::routes!()`.
+pub fn codegen(scan: &Scan) -> String {
+    let mut files: Vec<&PathBuf> = scan.routes.iter().map(|r| &r.abs).collect();
+    files.extend(scan.layouts.values().map(|(_, abs)| abs));
+    files.extend(scan.not_found.iter().map(|(_, abs)| abs));
+    files.extend(scan.error.iter().map(|(_, abs)| abs));
+    let mut modules: BTreeMap<PathBuf, String> = BTreeMap::new();
+    for abs in files {
+        let n = modules.len();
+        modules
+            .entry(abs.clone())
+            .or_insert_with(|| format!("m{n}"));
+    }
+    let module_for = |path: &Path| -> String { modules[path].clone() };
+
+    let mut fns = String::new();
+    let mut handlers = String::new();
+    let mut infos = String::new();
+    let root_layout = scan.layouts.get("app/layout.rs");
+
+    for (i, route) in scan.routes.iter().enumerate() {
+        let module = module_for(&route.abs);
+        let (methods, is_async): (Vec<String>, bool) = match route.kind {
+            Kind::Page => (
+                vec!["GET".into(), "HEAD".into()],
+                route.page.as_ref().is_some_and(|s| s.is_async),
+            ),
+            Kind::Api => (
+                route.methods.iter().map(|(m, _)| m.clone()).collect(),
+                route.methods.iter().any(|(_, s)| s.is_async),
+            ),
+        };
+        let _ = writeln!(
+            infos,
+            "        ::rusty::RouteInfo {{ path: {:?}, kind: ::rusty::RouteKind::{}, file: {:?}, methods: {}, params: {}, layouts: {}, is_async: {} }},",
+            route.path,
+            if route.kind == Kind::Page { "Page" } else { "Api" },
+            route.file,
+            str_list(&methods),
+            str_list(&route.params),
+            str_list(&route.layouts),
+            is_async,
+        );
+        match route.kind {
+            Kind::Page => {
+                let sig = route.page.clone().unwrap_or(FnSig {
+                    is_async: false,
+                    args: 0,
+                });
+                let _ = writeln!(fns, "    fn page{i}<'a>(req: &'a ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::View>> {{");
+                let _ = writeln!(fns, "        ::std::boxed::Box::pin(async move {{");
+                let _ = writeln!(
+                    fns,
+                    "            let view = ::rusty::IntoPage::into_page({})?;",
+                    call(&module, "page", &sig, &["req"])
+                );
+                for layout in route.layouts.iter().rev() {
+                    let (lsig, labs) = &scan.layouts[layout];
+                    let lmod = module_for(labs);
+                    let _ = writeln!(
+                        fns,
+                        "            let view = ::rusty::IntoPage::into_page({})?;",
+                        call(&lmod, "layout", lsig, &["req", "view"])
+                    );
+                }
+                let _ = writeln!(
+                    fns,
+                    "            let _ = req;\n            Ok(view)\n        }})\n    }}"
+                );
+                let _ = writeln!(handlers, "            ::rusty::Handler::Page(page{i}),");
+            }
+            Kind::Api => {
+                let mut entries = Vec::new();
+                for (method, sig) in &route.methods {
+                    let fname = format!("api{i}_{}", method.to_lowercase());
+                    let _ = writeln!(fns, "    fn {fname}(req: ::rusty::Request) -> ::rusty::BoxFuture<'static, ::rusty::Response> {{");
+                    let _ = writeln!(
+                        fns,
+                        "        ::std::boxed::Box::pin(async move {{ let _ = &req; ::rusty::IntoResponse::into_response({}) }})\n    }}",
+                        call(&module, method, sig, &["req"])
+                    );
+                    let variant = match method.as_str() {
+                        "GET" => "Get",
+                        "POST" => "Post",
+                        "PUT" => "Put",
+                        "PATCH" => "Patch",
+                        "DELETE" => "Delete",
+                        "HEAD" => "Head",
+                        _ => "Options",
+                    };
+                    entries.push(format!(
+                        "(::rusty::Method::{variant}, {fname} as ::rusty::ApiFn)"
+                    ));
+                }
+                let _ = writeln!(
+                    handlers,
+                    "            ::rusty::Handler::Api(::std::vec![{}]),",
+                    entries.join(", ")
+                );
+            }
+        }
+    }
+
+    let wrap_root = |fns: &mut String, indent: &str| {
+        if let Some((lsig, labs)) = root_layout {
+            let lmod = module_for(labs);
+            let _ = writeln!(
+                fns,
+                "{indent}let view = ::rusty::IntoPage::into_page({})?;",
+                call(&lmod, "layout", lsig, &["req", "view"])
+            );
+        }
+    };
+
+    let mut extra = String::new();
+    if let Some((sig, abs)) = &scan.not_found {
+        let module = module_for(abs);
+        let _ = writeln!(fns, "    fn not_found<'a>(req: &'a ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::View>> {{");
+        let _ = writeln!(fns, "        ::std::boxed::Box::pin(async move {{");
+        let _ = writeln!(
+            fns,
+            "            let view = ::rusty::IntoPage::into_page({})?;",
+            call(&module, "page", sig, &["req"])
+        );
+        wrap_root(&mut fns, "            ");
+        let _ = writeln!(
+            fns,
+            "            let _ = req;\n            Ok(view)\n        }})\n    }}"
+        );
+        extra.push_str(".with_not_found(not_found)");
+    }
+    if let Some((sig, abs)) = &scan.error {
+        let module = module_for(abs);
+        let _ = writeln!(fns, "    fn error_page<'a>(req: &'a ::rusty::Request, err: &'a ::rusty::Error) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::View>> {{");
+        let _ = writeln!(fns, "        ::std::boxed::Box::pin(async move {{");
+        let _ = writeln!(
+            fns,
+            "            let view = ::rusty::IntoPage::into_page({})?;",
+            call(&module, "page", sig, &["req", "err"])
+        );
+        wrap_root(&mut fns, "            ");
+        let _ = writeln!(
+            fns,
+            "            let _ = (req, err);\n            Ok(view)\n        }})\n    }}"
+        );
+        extra.push_str(".with_error(error_page)");
+    }
+
+    let mut out = String::new();
+    out.push_str("// @generated by rusty-build from app/. Do not edit.\n");
+    out.push_str("#[allow(non_snake_case)]\nmod __rusty_app {\n");
+    for (abs, module) in &modules {
+        let _ = writeln!(
+            out,
+            "    #[path = {:?}]\n    pub mod {module};",
+            abs.to_string_lossy()
+        );
+    }
+    let _ = writeln!(
+        out,
+        "\n    /// The route table and files discovered in `app/` and `public/`."
+    );
+    let _ = writeln!(
+        out,
+        "    pub static MANIFEST: ::rusty::Manifest = ::rusty::Manifest {{\n        routes: &["
+    );
+    out.push_str(&infos);
+    let _ = writeln!(
+        out,
+        "        ],\n        files: {},\n        public: {},\n    }};\n",
+        str_list(&scan.files),
+        str_list(&scan.public)
+    );
+    out.push_str(&fns);
+    let _ = writeln!(
+        out,
+        "\n    /// The app: every route in `app/` with its handlers."
+    );
+    let _ = writeln!(out, "    pub fn app() -> ::rusty::App {{");
+    let _ = writeln!(out, "        ::rusty::App::new(&MANIFEST, ::std::vec![");
+    out.push_str(&handlers);
+    let _ = writeln!(out, "        ]){extra}\n    }}\n}}");
+    out.push_str("#[allow(unused_imports)]\npub use __rusty_app::{app, MANIFEST};\n");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempApp(PathBuf);
+    impl TempApp {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("rusty-build-test-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("app")).unwrap();
+            TempApp(dir)
+        }
+        fn file(&self, rel: &str, body: &str) -> &Self {
+            let p = self.0.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+            self
+        }
+    }
+    impl Drop for TempApp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const PAGE: &str = "pub fn page() -> View { todo!() }";
+
+    #[test]
+    fn maps_files_to_routes() {
+        let t = TempApp::new("map");
+        t.file("app/page.rs", PAGE)
+            .file("app/layout.rs", "pub fn layout(children: View) -> View { children }")
+            .file("app/blog/layout.rs", "pub async fn layout(req: &Request, c: View) -> View { c }")
+            .file("app/blog/[slug]/page.rs", "pub async fn page(req: &Request) -> View { todo!() }")
+            .file("app/(marketing)/about/page.rs", PAGE)
+            .file("app/docs/[...rest]/page.rs", PAGE)
+            .file("app/_lib/page.rs", PAGE)
+            .file("app/api/hello/route.rs", "pub async fn GET() -> Response { todo!() }\npub fn POST(req: Request) -> Response { todo!() }")
+            .file("public/robots.txt", "");
+        let scan = scan(&t.0).unwrap();
+        let paths: Vec<&str> = scan.routes.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["/", "/about", "/api/hello", "/blog/:slug", "/docs/*rest"]
+        );
+        let blog = &scan.routes[3];
+        assert_eq!(blog.params, ["slug"]);
+        assert_eq!(blog.layouts, ["app/layout.rs", "app/blog/layout.rs"]);
+        assert_eq!(
+            blog.page,
+            Some(FnSig {
+                is_async: true,
+                args: 1
+            })
+        );
+        let api = &scan.routes[2];
+        assert_eq!(api.kind, Kind::Api);
+        assert_eq!(
+            api.methods,
+            vec![
+                (
+                    "GET".to_string(),
+                    FnSig {
+                        is_async: true,
+                        args: 0
+                    }
+                ),
+                (
+                    "POST".to_string(),
+                    FnSig {
+                        is_async: false,
+                        args: 1
+                    }
+                ),
+            ]
+        );
+        assert_eq!(scan.public, ["public/robots.txt"]);
+        assert!(scan.files.contains(&"app/_lib/page.rs".to_string()));
+
+        let code = codegen(&scan);
+        assert!(code.contains("m0::page()"), "{code}");
+        assert!(code.contains("::page(req).await"), "{code}");
+        assert!(code.contains("::layout(req, view).await"), "{code}");
+        assert!(code.contains("::GET().await"), "{code}");
+        assert!(code.contains("::rusty::Method::Post"), "{code}");
+    }
+
+    #[test]
+    fn reports_missing_page_fn() {
+        let t = TempApp::new("missing");
+        t.file("app/page.rs", "pub fn index() -> View { todo!() }");
+        let e = scan(&t.0).unwrap_err();
+        assert_eq!(e.code, "RUSTY-E002");
+        assert_eq!(e.file, "app/page.rs");
+    }
+
+    #[test]
+    fn reports_private_and_bad_arity() {
+        let t = TempApp::new("private");
+        t.file("app/page.rs", "\nfn page() -> View { todo!() }");
+        let e = scan(&t.0).unwrap_err();
+        assert_eq!((e.code, e.line), ("RUSTY-E004", 2));
+
+        let t = TempApp::new("arity");
+        t.file(
+            "app/page.rs",
+            "pub fn page(a: u8, b: u8) -> View { todo!() }",
+        );
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E009");
+    }
+
+    #[test]
+    fn reports_conflicts() {
+        let t = TempApp::new("conflict");
+        t.file("app/[a]/page.rs", PAGE)
+            .file("app/[b]/page.rs", PAGE);
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E005");
+
+        let t = TempApp::new("both");
+        t.file("app/x/page.rs", PAGE)
+            .file("app/x/route.rs", "pub fn GET() -> Response { todo!() }");
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E006");
+
+        let t = TempApp::new("badname");
+        t.file("app/hello world/page.rs", PAGE);
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E008");
+    }
+
+    #[test]
+    fn syntax_errors_are_left_to_rustc() {
+        let t = TempApp::new("syntax");
+        t.file("app/page.rs", "pub fn page( -> View {");
+        assert!(scan(&t.0).is_ok());
+    }
+}

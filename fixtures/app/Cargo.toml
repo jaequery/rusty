@@ -1,0 +1,17 @@
+[package]
+name = "rusty-fixture-app"
+description = "A small Rusty app used by the workspace tests (routing, layouts, handlers)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rusty.workspace = true
+serde.workspace = true
+
+[build-dependencies]
+rusty-build.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }

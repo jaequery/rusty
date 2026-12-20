@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/rusty", "crates/rusty-macros", "crates/rusty-build", "crates/rusty-cli", "fixtures/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.82"
+
+[workspace.dependencies]
+rusty = { path = "crates/rusty", version = "0.1.0" }
+rusty-macros = { path = "crates/rusty-macros", version = "0.1.0" }
+rusty-build = { path = "crates/rusty-build", version = "0.1.0" }
+syn = { version = "2", features = ["full", "extra-traits"] }
+quote = "1"
+proc-macro2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "process", "signal"] }
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "client", "client-legacy", "http1"] }
+http-body-util = "0.1"
+bytes = "1"

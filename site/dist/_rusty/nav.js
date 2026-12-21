@@ -47,7 +47,10 @@ const url = sameSite(attr("action") || L.href);
 if (!url) return;
 if (method !== "get") {
 const ev = new CustomEvent("rusty:submit", { bubbles: true, cancelable: true, detail: { form, submitter: sub, method, action: url.href } });
-if (!form.dispatchEvent(ev)) e.preventDefault();
+if (!form.dispatchEvent(ev)) { e.preventDefault(); return; }
+if (method !== "post") return;
+e.preventDefault();
+post(form, sub, url, attr("enctype"));
 return;
 }
 let data;
@@ -58,6 +61,51 @@ url.search = query.toString();
 e.preventDefault();
 navigate(url.href, {});
 });
+async function post(form, sub, url, enctype) {
+if (form.hasAttribute("data-pending")) return;
+let data;
+try { data = new FormData(form, sub); } catch { data = new FormData(form); if (sub && sub.name) data.append(sub.name, sub.value); }
+let body = data;
+if ((enctype || "").toLowerCase() !== "multipart/form-data") {
+body = new URLSearchParams();
+for (const [k, v] of data) body.append(k, typeof v === "string" ? v : v.name);
+}
+form.setAttribute("aria-busy", "true");
+form.setAttribute("data-pending", "");
+const keep = [scrollX, scrollY];
+let r;
+try {
+r = await fetch(url.href, { method: "POST", body, headers: { "x-rusty-nav": "1", accept: "text/html" }, credentials: "same-origin" });
+} catch {
+done(form);
+if (sub && sub.name) { const i = d.createElement("input"); i.type = "hidden"; i.name = sub.name; i.value = sub.value; form.append(i); }
+return HTMLFormElement.prototype.submit.call(form);
+}
+try {
+const away = r.headers.get("x-rusty-location");
+if (away) {
+let to = null;
+try { to = new URL(away, L.href); } catch { to = null; }
+if (to && /^https?:$/.test(to.protocol)) return L.assign(to.href);
+return;
+}
+const type = r.headers.get("content-type") || "";
+if (type.startsWith("text/html")) {
+const html = await r.text();
+if (r.redirected) return await navigate(r.url, { page: { url: r.url, html, status: r.status } });
+return await navigate(L.href, { replace: true, keep, invalid: true, page: { url: L.href, html, status: r.status } });
+}
+let json = null;
+if (type.includes("json")) { try { json = await r.json(); } catch { json = null; } }
+form.dispatchEvent(new CustomEvent("rusty:action", { bubbles: true, detail: { status: r.status, json } }));
+} finally {
+done(form);
+}
+}
+function done(form) {
+form.removeAttribute("aria-busy");
+form.removeAttribute("data-pending");
+}
 const saveData = () => !!(navigator.connection && navigator.connection.saveData);
 function prefetch(a) {
 const url = target(a);
@@ -133,9 +181,12 @@ syncHead(doc);
 islands(doc);
 watchLinks();
 if (o.pop) scrollTo(o.scroll ? o.scroll[0] : 0, o.scroll ? o.scroll[1] : 0);
+else if (o.keep) scrollTo(o.keep[0], o.keep[1]);
 else if (url.hash) { const t = d.getElementById(decodeURIComponent(url.hash.slice(1))); t ? t.scrollIntoView() : scrollTo(0, 0); }
 else scrollTo(0, 0);
-focusContent(region);
+const bad = o.invalid && region && region.querySelector && region.querySelector('[aria-invalid="true"]');
+if (bad && bad.focus) bad.focus({ preventScroll: !!o.keep });
+else focusContent(region);
 announce();
 d.dispatchEvent(new CustomEvent("rusty:navigate", { detail: { url: url.href, status: page.status } }));
 };

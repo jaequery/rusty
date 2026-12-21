@@ -12,6 +12,7 @@ use crate::cache;
 use crate::error::{Error, Result};
 use crate::http::{lock_state, percent_decode, Method, Request, Response, SharedState};
 use crate::island::IslandAssets;
+use crate::js::JsModule;
 use crate::metadata::{inject_head, Metadata};
 use crate::nav::Scripts;
 use crate::stream::{
@@ -247,6 +248,7 @@ pub struct App {
     error: Option<ErrorPageFn>,
     error_section: Option<ErrorPageFn>,
     islands: Option<IslandAssets>,
+    js_modules: &'static [JsModule],
     spa: bool,
     llms_txt: Option<&'static str>,
     routes_json: Option<&'static str>,
@@ -283,6 +285,7 @@ impl App {
             error: None,
             error_section: None,
             islands: None,
+            js_modules: &[],
             spa: true,
             llms_txt: None,
             routes_json: None,
@@ -331,10 +334,12 @@ impl App {
         self
     }
 
-    /// The scripts added to HTML pages: the islands loader and the navigation runtime.
+    /// The scripts added to HTML pages: the islands loader, the JS islands loader and the
+    /// navigation runtime.
     fn scripts(&self) -> Scripts {
         Scripts {
             islands: self.islands,
+            js: self.js_modules,
             nav: self.spa,
         }
     }
@@ -342,6 +347,19 @@ impl App {
     /// The island assets, when `rusty dev` or `rusty build` compiled `src/islands.rs`.
     pub fn islands(&self) -> Option<&IslandAssets> {
         self.islands.as_ref()
+    }
+
+    /// Serves JS islands with these bundled modules (from `js/`, built into `.rusty/js/`):
+    /// pages whose HTML contains a `<rusty-js>` get the JS island loader; other pages get no
+    /// JavaScript. Set by the generated `app()`.
+    pub fn with_js_modules(mut self, modules: &'static [JsModule]) -> Self {
+        self.js_modules = modules;
+        self
+    }
+
+    /// The bundled JS modules, when `rusty dev` or `rusty build` bundled `js/`.
+    pub fn js_modules(&self) -> &'static [JsModule] {
+        self.js_modules
     }
 
     /// Uses `section` (`app/error.rs` without layouts) when a `<Suspense>` section

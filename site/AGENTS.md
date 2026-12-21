@@ -16,7 +16,7 @@ Build the CLI once from the repo root (`cargo build -p rusty-cli`), then, in `si
 | `../target/debug/rusty routes` | its route table |
 | `../target/debug/rusty build --target workers` | the Cloudflare Worker in `.rusty/workers/`, plus `wrangler.jsonc` |
 | `../target/debug/rusty preview --target workers` | the Worker under `wrangler dev` on :8787 |
-| `../scripts/export-site.sh` | the static export in `dist/` that Fredrin hosting serves; commit it after any change |
+| `../scripts/export-site.sh` | `rusty build --static --out dist`: the static export Fredrin hosting serves; commit it after any change |
 
 ## Layout
 
@@ -25,7 +25,7 @@ app/layout.rs              <html>, header, footer, default metadata
 app/page.rs                /           marketing page (src/home.rs); its diagram is this site's own route table
 app/docs/layout.rs         /docs/**    docs sidebar
 app/docs/page.rs           /docs       docs index
-app/docs/[slug]/page.rs    /docs/:slug one doc from content/docs/<slug>.md
+app/docs/[slug]/page.rs    /docs/:slug one doc from content/docs/<slug>.md (generate_static_params lists every doc)
 app/templates/page.rs      /templates  templates gallery (src/content.rs, TEMPLATES)
 app/changelog/page.rs      /changelog  content/changelog.md
 app/not_found.rs           404
@@ -35,7 +35,6 @@ content/changelog.md       the changelog
 src/content.rs             DOCS (slug, section, title, description), TEMPLATES, Markdown → HTML
 src/seo.rs                 per-page title, description, canonical, Open Graph and Twitter tags
 public/og/*.jpg            static Open Graph images (1200×630)
-examples/export.rs         static export: renders every page through app() into dist/ (run by scripts/export-site.sh)
 dist/                      the committed export, copied to the repo root's dist/ by `npm run build` and served
 build.rs                   route table, plus the error table for /docs/error-index from rusty_build::errors
 ```

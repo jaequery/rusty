@@ -84,6 +84,12 @@ pub fn cargo_build_with(
     cargo(cmd, root, "build", release, true, kind, extra)
 }
 
+/// `cargo test --no-run` with `extra` arguments, echoing compiler output: builds the tests
+/// for `rusty test`. Success has no diagnostics.
+pub fn cargo_test_build(cmd: Command, root: &Path, extra: &[&str]) -> Result<BuildOutput> {
+    cargo(cmd, root, "test", false, true, "test", extra)
+}
+
 /// `cargo` (or `$CARGO`).
 pub fn cargo_command() -> Command {
     Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
@@ -210,7 +216,8 @@ fn cargo(
     let status = child.wait().map_err(|e| e.to_string())?;
     let captured = stderr_thread.join().unwrap_or_default();
     if status.success() {
-        if subcommand == "check" {
+        // `check` and `test --no-run` produce no app binary to hand back.
+        if subcommand == "check" || subcommand == "test" {
             return Ok(BuildOutput {
                 binary: None,
                 errors: String::new(),

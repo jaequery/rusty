@@ -1,0 +1,17 @@
+error: [RUSTY-E132] href! takes a string literal path first: `href!("/blog/[slug]", slug = post.slug)`
+ --> tests/ui/href/fail_invalid.rs:5:19
+  |
+5 |     let _ = href!(path);
+  |                   ^^^^
+
+error: [RUSTY-E132] `https://example.com` is not a path on this site: href! paths start with `/` (use a plain string for external URLs)
+ --> tests/ui/href/fail_invalid.rs:6:19
+  |
+6 |     let _ = href!("https://example.com");
+  |                   ^^^^^^^^^^^^^^^^^^^^^
+
+error: [RUSTY-E132] `(group)` is a route group folder; groups are not part of URLs, leave it out
+ --> tests/ui/href/fail_invalid.rs:7:19
+  |
+7 |     let _ = href!("/(group)/x/y");
+  |                   ^^^^^^^^^^^^^^

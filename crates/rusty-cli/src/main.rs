@@ -17,6 +17,7 @@ mod project;
 mod routes;
 mod speed;
 mod tailwind;
+mod test;
 mod workers;
 
 use std::process::ExitCode;
@@ -62,6 +63,30 @@ enum Command {
         /// Print a JSON report with coded diagnostics on stdout (native target)
         #[arg(long)]
         json: bool,
+        /// Also write the whole app as static files (HTML, Markdown twins, 404.html, assets) for any file server
+        #[arg(long = "static")]
+        static_export: bool,
+        /// With --static: the output folder (replaced)
+        #[arg(long, default_value = "dist", requires = "static_export")]
+        out: std::path::PathBuf,
+        /// With --static: write /docs/intro as docs/intro/index.html instead of docs/intro.html
+        #[arg(long, requires = "static_export")]
+        trailing_slash: bool,
+        /// With --static: the Host header pages are rendered with (for absolute URLs)
+        #[arg(long, default_value = "localhost", requires = "static_export")]
+        host: String,
+    },
+    /// Run the app's tests (`cargo test`) and report failures as coded diagnostics
+    ///
+    /// Arguments go to `cargo test`: `rusty test home_page`, `rusty test --test app -- --nocapture`.
+    /// Write tests with `rusty::test` (feature `test`); RUSTY_UPDATE_SNAPSHOTS=1 accepts new snapshots.
+    Test {
+        /// Print one JSON event per line (building, build, test, done) with coded diagnostics
+        #[arg(long)]
+        json: bool,
+        /// Arguments for `cargo test` (a name filter, `--test app`, `-- --nocapture`)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Print the route table (the same JSON as /_rusty/routes.json with --json)
     Routes {
@@ -156,15 +181,37 @@ fn main() -> ExitCode {
         Command::Build {
             target: Target::Native,
             json,
-        } => build::run(json),
+            static_export,
+            out,
+            trailing_slash,
+            host,
+        } => build::run(
+            json,
+            static_export.then_some(build::StaticExport {
+                out,
+                trailing_slash,
+                host,
+            }),
+        ),
+        Command::Build {
+            target: Target::Workers,
+            static_export: true,
+            ..
+        } => Err(
+            "[RUSTY-E121] `--static` writes plain files; it does not combine with `--target workers`"
+                .into(),
+        ),
         Command::Build {
             target: Target::Workers,
             json: false,
+            ..
         } => workers::build().map(|_| ()),
         Command::Build {
             target: Target::Workers,
             json: true,
+            ..
         } => Err("`--json` is not supported with `--target workers` yet".into()),
+        Command::Test { json, args } => test::run(json, &args),
         Command::Routes { json } => routes::run(json),
         Command::Doctor { json } => doctor::run(json),
         Command::Docker { json } => docker::run(json),

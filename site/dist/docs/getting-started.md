@@ -1,0 +1,176 @@
+[rusty](/)
+
+[01 Docs](/docs) [02 Templates](/templates) [03 Changelog](/changelog) [04 Deploy](/docs/deploying)
+
+—·—·— v0.1 · rust on the server
+
+[▸ llms.txt](/llms.txt)
+
+[Docs index](/docs)
+
+Start
+
+- [Getting started](/docs/getting-started)
+
+Core
+
+- [Routing](/docs/routing)
+- [view! and components](/docs/view)
+- [Data loading](/docs/data-loading)
+- [Metadata](/docs/metadata)
+- [Streaming](/docs/streaming)
+- [Caching](/docs/caching)
+- [Cookies and sessions](/docs/cookies-and-sessions)
+- [Middleware](/docs/middleware)
+- [Forms and Server Actions](/docs/forms)
+- [Navigation](/docs/navigation)
+- [Islands](/docs/islands)
+- [JS islands and npm](/docs/js-islands)
+
+Build
+
+- [Styling with Tailwind](/docs/styling)
+- [Database](/docs/database)
+- [Testing](/docs/testing)
+- [Static generation](/docs/static-export)
+- [Deploying](/docs/deploying)
+
+Agents
+
+- [Agent tooling](/docs/agent-tooling)
+- [Error index](/docs/error-index)
+
+Project
+
+- [Benchmarks](/docs/benchmarks)
+
+Docs · Start
+
+# Getting started
+
+Rusty is a Next.js-style web framework written in Rust. Pages are Rust functions that return `view!` markup, rendered to HTML on the server. Routes come from the files in `app/`. You install two things: the `rusty` crate (added for you by `rusty new`) and the `rusty` CLI.
+
+## Requirements
+
+- Stable Rust from [rustup.rs](https://rustup.rs).
+- Nothing else for the native server. Tailwind v4 is downloaded, checksum-verified and cached by the CLI on first use.
+- For Cloudflare Workers only: the `wasm32-unknown-unknown` target, `worker-build` and Node.js 22+ (see [Deploying](/docs/deploying)).
+
+## Install the CLI
+
+Rusty is installed from a checkout of its repository:
+
+```sh
+cargo install --path crates/rusty-cli     # installs the `rusty` binary
+```
+
+Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/checkout` or `RUSTY_GIT=<url>` before `rusty new` to choose another source.
+
+## Create and run an app
+
+```sh
+rusty new my-app
+cd my-app
+rusty dev                                 # http://localhost:3000
+```
+
+The first build compiles dependencies (about a minute). After that, saving a file rebuilds in about a second and reloads the browser. The welcome page draws your real files and routes, straight from the route table.
+
+## Your first page
+
+Create `app/blog/[slug]/page.rs`:
+
+```rust
+use rusty::prelude::*;
+
+pub async fn page(req: &Request) -> View {
+    let slug = req.param("slug").unwrap_or_default();
+    view! { <h1 class="text-4xl">{slug}</h1> }
+}
+```
+
+`rusty dev` prints `Added app/blog/[slug]/page.rs → reloaded`, and `/blog/hello` renders `<h1>hello</h1>`. Check it from a terminal the way an agent would:
+
+```sh
+curl -s localhost:3000/blog/hello
+curl -s localhost:3000/blog/hello -H 'Accept: text/markdown'
+```
+
+## What is in a project
+
+```
+app/                      routes (one folder per URL segment)
+  layout.rs               root layout: <html>, <head>, <body>; wraps every page
+  page.rs                 GET /
+  globals.css             Tailwind v4 input (@import "tailwindcss" + @theme tokens)
+  api/hello/route.rs      GET /api/hello (JSON)
+src/lib.rs                the app: declares modules and includes the route table
+src/main.rs               native entry point (`rusty::run(<crate>::app())`)
+public/                   static files served at / (public/favicon.svg → /favicon.svg)
+build.rs                  generates the route table from app/ on every build
+AGENTS.md                 the contract for coding agents: conventions, commands, error index
+```
+
+Shared code (components, data access) goes in `src/` modules declared in `src/lib.rs`, imported from pages with `use crate::module::Item;`.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `rusty new <name> [--template minimal\|blog\|api-sqlite]` | create a project |
+| `rusty dev [--port 3000] [--json]` | dev server with live reload and an error overlay |
+| `rusty build [--json]` | minified CSS plus a release binary |
+| `rusty docker [--json]` | print the `docker build` / `docker run` commands for the project's Dockerfile |
+| `rusty start [--port 3000]` | run the release build |
+| `rusty routes [--json]` | the route table |
+| `rusty doctor [--json]` | read-only health check; exit 0 or 1 |
+| `rusty capture <url>` | save a site's look as a design reference |
+| `rusty build --target workers` | a Cloudflare Worker in `.rusty/workers/`, plus `wrangler.jsonc` |
+| `rusty preview --target workers` | the Worker under `wrangler dev`, with a local D1 database |
+| `rusty db migrate` | apply `migrations/*.sql` to the native SQLite database |
+
+Next: [Routing](/docs/routing).
+
+[Next →
+
+Routing](/docs/routing)
+
+On this page
+
+- [Requirements](#requirements)
+- [Install the CLI](#install-the-cli)
+- [Create and run an app](#create-and-run-an-app)
+- [Your first page](#your-first-page)
+- [What is in a project](#what-is-in-a-project)
+- [Commands](#commands)
+
+Agents: request this page with Accept: text/markdown.
+
+[rusty](/)
+
+A Next.js-style web framework written in Rust, built for AI coding agents. This site is a Rusty app.
+
+Docs
+
+- [Getting started](/docs/getting-started)
+- [Routing](/docs/routing)
+- [view! and components](/docs/view)
+- [Data loading](/docs/data-loading)
+- [Metadata](/docs/metadata)
+- [Streaming](/docs/streaming)
+
+Build and ship
+
+- [Caching](/docs/caching)
+- [Cookies and sessions](/docs/cookies-and-sessions)
+- [Middleware](/docs/middleware)
+- [Forms and Server Actions](/docs/forms)
+- [Navigation](/docs/navigation)
+
+For agents
+
+- [/llms.txt](/llms.txt) every doc, as an index
+- [/docs/agent-tooling](/docs/agent-tooling) AGENTS.md, routes.json, doctor
+- [/docs/error-index](/docs/error-index) every RUSTY-* code
+
+MIT or Apache-2.0 Rendered on the server · client navigation in 4 KB of JS

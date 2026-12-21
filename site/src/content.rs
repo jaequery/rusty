@@ -35,7 +35,7 @@ macro_rules! doc {
 /// Every docs page, in reading order.
 pub const DOCS: &[Doc] = &[
     doc!("getting-started", "Start", "Getting started", "Install the rusty CLI, create an app, run it and make your first page."),
-    doc!("routing", "Core", "Routing", "File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, 404 and error pages."),
+    doc!("routing", "Core", "Routing", "File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, typed links checked at compile time (href!), 404 and error pages."),
     doc!("view", "Core", "view! and components", "The view! macro: quoted text, expressions, attributes, control flow, escaping and #[component]."),
     doc!("data-loading", "Core", "Data loading", "Async pages and layouts, reading the request, errors with ?, and API handlers."),
     doc!("metadata", "Core", "Metadata", "Titles, descriptions, canonical URLs and Open Graph and Twitter tags merged through the layout chain."),
@@ -49,6 +49,8 @@ pub const DOCS: &[Doc] = &[
     doc!("js-islands", "Core", "JS islands and npm", "Browser npm packages with rusty add, bundled by a pinned esbuild and mounted with <JsIsland>."),
     doc!("styling", "Build", "Styling with Tailwind", "Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoint and matching a site's look."),
     doc!("database", "Build", "Database", "rusty::db: one async API over SQLite natively and Cloudflare D1 on Workers, with plain SQL migrations."),
+    doc!("testing", "Build", "Testing", "rusty::test: in-process requests with a cookie jar and CSRF, assertions, CSS selectors, snapshots, a fresh database per test, and rusty test."),
+    doc!("static-export", "Build", "Static generation", "generate_static_params, prerendering at build time and rusty build --static: the whole app as plain files for any static host."),
     doc!("deploying", "Build", "Deploying", "Ship to Fredrin hosting on Cloudflare Workers, or run the native server in Docker."),
     doc!("agent-tooling", "Agents", "Agent tooling", "AGENTS.md, /llms.txt, /_rusty/routes.json, Markdown responses, rusty doctor --json and coded diagnostics."),
     doc!("error-index", "Agents", "Error index", "Every RUSTY-* error code with what it means and how to fix it."),

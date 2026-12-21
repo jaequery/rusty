@@ -15,7 +15,7 @@ pub fn html_to_markdown(html: &str) -> String {
 }
 
 #[derive(Debug, PartialEq)]
-enum Token {
+pub(crate) enum Token {
     Start {
         name: String,
         attrs: Vec<(String, String)>,
@@ -25,7 +25,7 @@ enum Token {
     Text(String),
 }
 
-const VOID: &[&str] = &[
+pub(crate) const VOID: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
     "wbr",
 ];
@@ -37,7 +37,7 @@ const SKIP: &[&str] = &[
 /// Elements whose content is raw text (no tags inside).
 const RAW_TEXT: &[&str] = &["script", "style", "textarea", "title"];
 
-fn tokenize(html: &str) -> Vec<Token> {
+pub(crate) fn tokenize(html: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let bytes = html.as_bytes();
     let mut i = 0;
@@ -194,7 +194,7 @@ fn parse_tag(html: &str, start: usize) -> (Token, usize) {
     )
 }
 
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }

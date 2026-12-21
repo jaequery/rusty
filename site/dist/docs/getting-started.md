@@ -134,7 +134,7 @@ Shared code (components, data access) goes in `src/` modules declared in `src/li
 | `rusty routes [--json]` | the route table |
 | `rusty doctor [--json]` | read-only health check; exit 0 or 1 |
 | `rusty capture <url>` | save a site's look as a design reference |
-| `rusty build --target workers` | a Cloudflare Worker in `.rusty/workers/`, plus `wrangler.jsonc` |
+| `rusty build --target workers` | a Cloudflare Worker in `deploy/` (commit it; `npm run build` deploys it without Rust), plus `wrangler.jsonc` |
 | `rusty preview --target workers` | the Worker under `wrangler dev`, with a local D1 database |
 | `rusty db migrate` | apply `migrations/*.sql` to the native SQLite database |
 

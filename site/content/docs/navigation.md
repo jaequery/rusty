@@ -34,7 +34,7 @@ Islands outside the swapped region keep their state. Islands in the new HTML hyd
 
 ## Forms
 
-GET forms navigate the same way (`/search?q=…`). Other methods submit normally. Before they do, the form dispatches a cancelable `rusty:submit` event (`detail: { form, submitter, method, action }`); a listener that cancels it takes the submission over.
+GET forms navigate the same way (`/search?q=…`). POST forms to this site are sent with `fetch` and answered by a [Server Action](/docs/forms): a redirect becomes a client navigation and a re-rendered page with errors is swapped in place. Other methods submit normally. Before any non-GET submission, the form dispatches a cancelable `rusty:submit` event (`detail: { form, submitter, method, action }`); a listener that cancels it takes the submission over.
 
 ## When it falls back
 

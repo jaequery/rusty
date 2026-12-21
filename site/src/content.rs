@@ -42,6 +42,7 @@ pub const DOCS: &[Doc] = &[
     doc!("streaming", "Core", "Streaming", "Streaming SSR with <Suspense>: the shell first, slow sections later, correct without JavaScript."),
     doc!("caching", "Core", "Caching", "ISR-style page caching with REVALIDATE, on-demand revalidation and a data cache, native and on Workers."),
     doc!("cookies-and-sessions", "Core", "Cookies and sessions", "Cookies with secure defaults, signed and encrypted cookies, sessions in a cookie or the database, and Argon2id password hashing."),
+    doc!("forms", "Core", "Forms and Server Actions", "Server Actions in page.rs: form and multipart parsing, uploads, field errors, 303 redirects, cross-site protection and no-reload submits."),
     doc!("navigation", "Core", "Navigation", "Client navigation by default: links swap pages in place, shared layouts and islands keep their state, prefetch on hover."),
     doc!("islands", "Core", "Islands", "Interactive components compiled to WebAssembly and hydrated in the browser."),
     doc!("js-islands", "Core", "JS islands and npm", "Browser npm packages with rusty add, bundled by a pinned esbuild and mounted with <JsIsland>."),

@@ -214,20 +214,7 @@ fn dev_secret() -> String {
         .clone()
 }
 
-/// A configuration value: the environment natively, the Worker's secrets and vars
-/// on Cloudflare Workers. Empty values count as unset.
-pub(crate) fn config_var(name: &str) -> Option<String> {
-    #[cfg(all(target_arch = "wasm32", feature = "workers"))]
-    let value = crate::workers::env().and_then(|env| {
-        env.secret(name)
-            .map(|s| s.to_string())
-            .or_else(|_| env.var(name).map(|v| v.to_string()))
-            .ok()
-    });
-    #[cfg(not(all(target_arch = "wasm32", feature = "workers")))]
-    let value = std::env::var(name).ok();
-    value.filter(|v| !v.trim().is_empty())
-}
+pub(crate) use crate::config::config_var;
 
 /// Checks `RUSTY_SECRET` when the server starts: a malformed secret is fatal
 /// (`RUSTY-E096`); a missing one is reported (`RUSTY-E095`) and every signed cookie

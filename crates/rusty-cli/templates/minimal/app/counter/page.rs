@@ -1,5 +1,5 @@
 //! An example island: the counter from src/islands.rs. This page loads the islands WASM;
-//! pages without islands (like the welcome page) ship no JavaScript at all.
+//! pages without islands (like the welcome page) load no WASM, only the small navigation script.
 
 use crate::islands::Counter;
 use rusty::prelude::*;

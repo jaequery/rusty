@@ -13,6 +13,6 @@ Rusty v1 renders on the server. Islands add interactivity where a page needs it:
 
 ## Today
 
-- Pages ship no client JavaScript at all. The only inline script Rusty emits is the small swap script for out-of-order [streaming](/docs/streaming).
+- Pages ship no client JavaScript of their own. Rusty adds one small module for [client navigation](/docs/navigation) and the small swap script for out-of-order [streaming](/docs/streaming).
 - Forms and links work without JavaScript: post to an API route and redirect with `Response::redirect`.
 - If you need a script now, put it in `public/` and load it from your layout with `<script src="/app.js" defer></script>`.

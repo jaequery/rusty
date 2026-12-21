@@ -828,6 +828,20 @@ fn call(module: &str, func: &str, sig: &FnSig, args: &[&str]) -> String {
     s
 }
 
+/// Writes one layout call: `view` (the children) goes in with the layout's boundary
+/// markers (see `rusty::nav`), and comes out wrapped in the layout.
+fn wrap_layout(fns: &mut String, indent: &str, file: &str, module: &str, sig: &FnSig) {
+    let _ = writeln!(
+        fns,
+        "{indent}let view = ::rusty::__private::layout_open({file:?}, view);"
+    );
+    let _ = writeln!(
+        fns,
+        "{indent}let view = ::rusty::__private::layout_close({file:?}, ::rusty::IntoPage::into_page({})?);",
+        call(module, "layout", sig, &["req", "view"])
+    );
+}
+
 /// Generates the Rust source included by `rusty::routes!()`.
 pub fn codegen(scan: &Scan) -> String {
     let mut files: Vec<&PathBuf> = scan.routes.iter().map(|r| &r.abs).collect();
@@ -889,11 +903,7 @@ pub fn codegen(scan: &Scan) -> String {
                 for layout in route.layouts.iter().rev() {
                     let (lsig, labs) = &scan.layouts[layout];
                     let lmod = module_for(labs);
-                    let _ = writeln!(
-                        fns,
-                        "            let view = ::rusty::IntoPage::into_page({})?;",
-                        call(&lmod, "layout", lsig, &["req", "view"])
-                    );
+                    wrap_layout(&mut fns, "            ", layout, &lmod, lsig);
                 }
                 let _ = writeln!(
                     fns,
@@ -985,12 +995,7 @@ pub fn codegen(scan: &Scan) -> String {
 
     let wrap_root = |fns: &mut String, indent: &str| {
         if let Some((lsig, labs)) = root_layout {
-            let lmod = module_for(labs);
-            let _ = writeln!(
-                fns,
-                "{indent}let view = ::rusty::IntoPage::into_page({})?;",
-                call(&lmod, "layout", lsig, &["req", "view"])
-            );
+            wrap_layout(fns, indent, "app/layout.rs", &module_for(labs), lsig);
         }
     };
 
@@ -1030,11 +1035,7 @@ pub fn codegen(scan: &Scan) -> String {
             if wrapped {
                 for layout in file.layouts.iter().rev() {
                     let (lsig, labs) = &scan.layouts[layout];
-                    let _ = writeln!(
-                        fns,
-                        "            let view = ::rusty::IntoPage::into_page({})?;",
-                        call(&module_for(labs), "layout", lsig, &["req", "view"])
-                    );
+                    wrap_layout(&mut fns, "            ", layout, &module_for(labs), lsig);
                 }
             }
             let _ = writeln!(

@@ -8,6 +8,7 @@ mod diag;
 mod docker;
 mod doctor;
 mod esbuild;
+mod images;
 mod islands;
 mod js;
 mod new;

@@ -168,6 +168,8 @@ async fn urls(app: &App, i: usize) -> Result<Option<Vec<Target>>, Problem> {
             segments,
         }]));
     }
+    // The Open Graph image of a dynamic page: one per param set of that page.
+    let i = og_page(app, i).unwrap_or(i);
     let Handler::Page(page) = app.handler(i) else {
         return Ok(None);
     };
@@ -300,6 +302,22 @@ fn encode_segment(s: &str) -> String {
     out
 }
 
+/// For the route of an `opengraph_image.rs` in a dynamic folder: the page in that folder,
+/// when it exports `generate_static_params()` (its param sets name the images too).
+fn og_page(app: &App, i: usize) -> Option<usize> {
+    let route = &app.manifest().routes[i];
+    if !route.file.ends_with("/opengraph_image.rs") || route.params.is_empty() {
+        return None;
+    }
+    let folder = route.path.strip_suffix("/opengraph-image")?;
+    app.manifest().routes.iter().position(|r| {
+        r.kind == RouteKind::Page
+            && r.path == folder
+            && r.static_params
+            && r.params.len() == route.params.len()
+    })
+}
+
 /// Why route `i` cannot be static, if it cannot (before rendering anything).
 fn static_blocker(app: &App, i: usize) -> Option<String> {
     let route = &app.manifest().routes[i];
@@ -337,7 +355,12 @@ fn static_blocker(app: &App, i: usize) -> Option<String> {
             if !methods.iter().any(|(m, _)| *m == Method::Get) {
                 return Some("is an API route without GET".into());
             }
-            if !route.params.is_empty() {
+            if !route.params.is_empty() && og_page(app, i).is_none() {
+                if route.file.ends_with("/opengraph_image.rs") {
+                    return Some(
+                        "is the Open Graph image of a dynamic folder whose page.rs has no `generate_static_params()`".into(),
+                    );
+                }
                 return Some("is a dynamic API route: its URLs are not known at build time".into());
             }
             None
@@ -481,6 +504,13 @@ pub async fn render(app: &App, opts: &Options) -> Site {
     for (rel, abs) in copies.drain(..) {
         if !rel.starts_with("manifest") {
             files.insert(format!("_rusty/js/{rel}"), Content::Copy(abs));
+        }
+    }
+    // The image copies `rusty build --static` wrote (named by `<Image>` in the pages).
+    collect(&rusty_dir.join("images"), "", &mut copies);
+    for (rel, abs) in copies.drain(..) {
+        if !rel.starts_with("manifest") {
+            files.insert(format!("_rusty/images/{rel}"), Content::Copy(abs));
         }
     }
     let agents = opts.root.join("AGENTS.md");

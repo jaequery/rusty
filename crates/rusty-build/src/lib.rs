@@ -134,6 +134,21 @@ pub struct Route {
     pub actions: Vec<ActionSig>,
     /// For dynamic pages: `generate_static_params()`, if it exports one.
     pub static_params: Option<FnSig>,
+    /// For pages: the URL pattern of the nearest `opengraph_image.rs` at or above the
+    /// page's folder (`/blog/:slug/opengraph-image`), whose image goes in its metadata.
+    pub og_image: Option<String>,
+    /// For the route of an `opengraph_image.rs`: what it exports.
+    pub og: Option<OgFile>,
+}
+
+/// What an `opengraph_image.rs` exports: `pub fn image(req: &Request) -> View` (sync or
+/// async) and optionally `pub const SIZE: (u32, u32)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OgFile {
+    /// The `image` function.
+    pub sig: FnSig,
+    /// Whether it exports `SIZE`.
+    pub size: bool,
 }
 
 /// A Server Action in `page.rs`: `pub async fn action(req: &Request)` (the default) or an
@@ -225,6 +240,96 @@ pub struct Scan {
     pub islands: Option<(String, String)>,
     /// Bundled JS entries in `.rusty/js/`, by name: `(name, js file, css file)`.
     pub js: Vec<(String, String, Option<String>)>,
+    /// What `.rusty/images/manifest.json` records about the images in `public/`.
+    pub images: Vec<ImageEntry>,
+}
+
+/// One image of `.rusty/images/manifest.json` (written by `rusty dev` and `rusty build`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImageEntry {
+    /// Its URL: `/hero.jpg`.
+    pub src: String,
+    /// Intrinsic width.
+    pub width: u32,
+    /// Intrinsic height.
+    pub height: u32,
+    /// The blurred preview (`data:` URL) or `""`.
+    pub blur: String,
+    /// The content hash.
+    pub hash: String,
+    /// Pre-generated copies: `(width, format, file name in .rusty/images/)`.
+    pub variants: Vec<(u32, String, String)>,
+}
+
+/// The images recorded in `.rusty/images/manifest.json` (or the file `RUSTY_IMAGES` names),
+/// limited to files that are in `public/`.
+pub fn image_entries(root: &Path, public: &[String]) -> Vec<ImageEntry> {
+    println!("cargo:rerun-if-env-changed=RUSTY_IMAGES");
+    let manifest = match std::env::var("RUSTY_IMAGES") {
+        Ok(path) if !path.is_empty() => PathBuf::from(path),
+        _ => root.join(".rusty").join("images").join("manifest.json"),
+    };
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return Vec::new();
+    };
+    parse_image_manifest(&text, public)
+}
+
+/// Parses `.rusty/images/manifest.json`, keeping the images whose file is in `public`
+/// (`public/hero.jpg`), sorted by URL.
+pub fn parse_image_manifest(text: &str, public: &[String]) -> Vec<ImageEntry> {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let Some(images) = json["images"].as_object() else {
+        return out;
+    };
+    for (src, info) in images {
+        let in_public = public
+            .iter()
+            .any(|p| p.strip_prefix("public") == Some(src.as_str()));
+        let (Some(width), Some(height)) = (info["width"].as_u64(), info["height"].as_u64()) else {
+            continue;
+        };
+        if !in_public || !src.starts_with('/') {
+            continue;
+        }
+        let variants = info["variants"]
+            .as_array()
+            .map(|vs| {
+                vs.iter()
+                    .filter_map(|v| {
+                        let file = v["file"].as_str()?;
+                        let safe = !file.is_empty()
+                            && file
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+                        let format = v["format"].as_str()?;
+                        let known = matches!(format, "avif" | "webp" | "jpeg" | "png");
+                        (safe && known).then(|| {
+                            (
+                                v["width"].as_u64().unwrap_or(0) as u32,
+                                format.to_string(),
+                                file.to_string(),
+                            )
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(ImageEntry {
+            src: src.clone(),
+            width: width as u32,
+            height: height as u32,
+            blur: info["blur"].as_str().unwrap_or("").to_string(),
+            hash: info["hash"].as_str().unwrap_or("").to_string(),
+            variants,
+        });
+    }
+    out.sort_by(|a, b| a.src.cmp(&b.src));
+    out
 }
 
 /// The bundled JS entries (`(name, js, css)` file names in `.rusty/js/`), if `rusty dev` or
@@ -317,6 +422,7 @@ pub fn generate() {
         scan.description = std::env::var("CARGO_PKG_DESCRIPTION").unwrap_or_default();
         scan.islands = island_assets(&root);
         scan.js = js_entries(&root);
+        scan.images = image_entries(&root, &scan.public);
         scan
     });
     match scanned.map(|scan| codegen(&scan)) {
@@ -370,7 +476,7 @@ pub fn scan(root: &Path) -> Result<Scan, BuildError> {
     }
     scan.files.sort();
     scan.public.sort();
-    scan_dir(root, &app, &[], &[], None, &mut scan)?;
+    scan_dir(root, &app, &[], &[], None, None, &mut scan)?;
 
     // Root-only special files.
     let abs = app.join("not_found.rs");
@@ -456,6 +562,7 @@ fn scan_dir(
     url: &[String],
     layouts: &[String],
     error: Option<&str>,
+    og: Option<&str>,
     scan: &mut Scan,
 ) -> Result<(), BuildError> {
     let middleware = dir.join("middleware.rs");
@@ -525,6 +632,57 @@ fn scan_dir(
     let path = url_path(url);
     let params = url_params(url);
 
+    let mut og = og.map(str::to_string);
+    let og_file = dir.join("opengraph_image.rs");
+    if og_file.is_file() {
+        let rel = rel_of(root, &og_file);
+        if url.last().is_some_and(|s| s.starts_with('*')) {
+            return Err(err(
+                "RUSTY-E157",
+                &rel,
+                0,
+                "opengraph_image.rs cannot be in a catch-all folder `[...name]`: its URL would follow the catch-all; put it in the folder above",
+            ));
+        }
+        let sig = match find_fn(&og_file, &rel, "image", &[0, 1])? {
+            Some(sig) => sig,
+            None if parses(&og_file) => {
+                return Err(err(
+                    "RUSTY-E156",
+                    &rel,
+                    1,
+                    "missing `pub fn image(req: &Request) -> View` returning the SVG markup of the image",
+                ));
+            }
+            None => FnSig {
+                is_async: false,
+                args: 0,
+            },
+        };
+        let size = find_const(&og_file, &rel, "SIZE")?;
+        let mut og_url = url.to_vec();
+        og_url.push("opengraph-image".into());
+        let og_path = url_path(&og_url);
+        scan.routes.push(Route {
+            path: og_path.clone(),
+            kind: Kind::Api,
+            file: rel,
+            abs: og_file.clone(),
+            params: params.clone(),
+            layouts: Vec::new(),
+            page: None,
+            methods: vec![("GET".into(), sig.clone())],
+            metadata: None,
+            error: None,
+            cache: CacheConsts::default(),
+            actions: Vec::new(),
+            static_params: None,
+            og_image: None,
+            og: Some(OgFile { sig, size }),
+        });
+        og = Some(og_path);
+    }
+
     if page.is_file() {
         let rel = rel_of(root, &page);
         let sig = find_fn(&page, &rel, "page", &[0, 1])?;
@@ -564,6 +722,8 @@ fn scan_dir(
             cache,
             actions,
             static_params,
+            og_image: og.clone(),
+            og: None,
         });
     }
     if route.is_file() {
@@ -604,6 +764,8 @@ fn scan_dir(
             cache: CacheConsts::default(),
             actions: Vec::new(),
             static_params: None,
+            og_image: None,
+            og: None,
         });
     }
 
@@ -658,7 +820,15 @@ fn scan_dir(
             }
             next.push(name);
         }
-        scan_dir(root, &sub, &next, &layouts, error.as_deref(), scan)?;
+        scan_dir(
+            root,
+            &sub,
+            &next,
+            &layouts,
+            error.as_deref(),
+            og.as_deref(),
+            scan,
+        )?;
     }
     Ok(())
 }
@@ -932,6 +1102,7 @@ fn find_const(path: &Path, rel: &str, name: &str) -> Result<bool, BuildError> {
     };
     let example = match name {
         "REVALIDATE" => "`pub const REVALIDATE: Option<u64> = Some(60);`",
+        "SIZE" => "`pub const SIZE: (u32, u32) = (1200, 630);`",
         _ => "`pub const DYNAMIC: rusty::cache::Dynamic = rusty::cache::Dynamic::ForceStatic;`",
     };
     for item in file.items {
@@ -1310,7 +1481,7 @@ pub fn codegen(scan: &Scan) -> String {
                 if let Some(sig) = &route.metadata {
                     chain.push((module.clone(), sig));
                 }
-                if !chain.is_empty() {
+                if !chain.is_empty() || route.og_image.is_some() {
                     let _ = writeln!(fns, "    fn meta{i}<'a>(req: &'a ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::Metadata>> {{");
                     let _ = writeln!(fns, "        ::std::boxed::Box::pin(async move {{");
                     let _ = writeln!(fns, "            let meta = ::rusty::Metadata::default();");
@@ -1319,6 +1490,12 @@ pub fn codegen(scan: &Scan) -> String {
                             fns,
                             "            let meta = meta.merge(::rusty::IntoMetadata::into_metadata({})?);",
                             call(m, "metadata", sig, &["req"])
+                        );
+                    }
+                    if let Some(og) = &route.og_image {
+                        let _ = writeln!(
+                            fns,
+                            "            let meta = ::rusty::image::og_metadata(meta, {og:?}, req);"
                         );
                     }
                     let _ = writeln!(
@@ -1386,6 +1563,24 @@ pub fn codegen(scan: &Scan) -> String {
                     let _ = write!(page, ".with_actions(&ACTIONS{i})");
                 }
                 let _ = writeln!(handlers, "            ::rusty::Handler::Page({page}),");
+            }
+            Kind::Api if route.og.is_some() => {
+                let og = route.og.as_ref().expect("checked");
+                let size = if og.size {
+                    format!("{module}::SIZE")
+                } else {
+                    "::rusty::image::OG_SIZE".into()
+                };
+                let _ = writeln!(fns, "    fn api{i}_get(req: ::rusty::Request) -> ::rusty::BoxFuture<'static, ::rusty::Response> {{");
+                let _ = writeln!(
+                    fns,
+                    "        ::std::boxed::Box::pin(async move {{\n            let view = ::rusty::IntoPage::into_page({});\n            ::rusty::image::og_image_response(&req, view, {size}).await\n        }})\n    }}",
+                    call(&module, "image", &og.sig, &["&req"])
+                );
+                let _ = writeln!(
+                    handlers,
+                    "            ::rusty::Handler::Api(::std::vec![(::rusty::Method::Get, api{i}_get as ::rusty::ApiFn)]),"
+                );
             }
             Kind::Api => {
                 let mut entries = Vec::new();
@@ -1503,6 +1698,39 @@ pub fn codegen(scan: &Scan) -> String {
             format!("/_rusty/islands/{js}"),
             format!("/_rusty/islands/{wasm}")
         );
+    }
+
+    if !scan.images.is_empty() {
+        let _ = write!(extra, ".with_images(&[");
+        for image in &scan.images {
+            let variants: Vec<String> = image
+                .variants
+                .iter()
+                .map(|(w, format, file)| {
+                    let format = match format.as_str() {
+                        "avif" => "Avif",
+                        "webp" => "Webp",
+                        "png" => "Png",
+                        _ => "Jpeg",
+                    };
+                    format!(
+                        "::rusty::image::Variant {{ width: {w}, format: ::rusty::image::Format::{format}, url: {:?} }}",
+                        format!("/_rusty/images/{file}")
+                    )
+                })
+                .collect();
+            let _ = write!(
+                extra,
+                "::rusty::image::ImageInfo {{ src: {:?}, width: {}, height: {}, blur: {:?}, hash: {:?}, variants: &[{}] }}, ",
+                image.src,
+                image.width,
+                image.height,
+                image.blur,
+                image.hash,
+                variants.join(", ")
+            );
+        }
+        let _ = write!(extra, "])");
     }
 
     if !scan.js.is_empty() {

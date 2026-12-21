@@ -1617,6 +1617,42 @@ A page did not answer 200 while prerendering or exporting. Fix: render the URL w
 
 The static export could not write its output folder. Fix: pass an output folder of its own (`--out dist`), not the project root or a source folder, and check that it is writable.
 
+#### RUSTY-E150
+
+A bad or refused image request. Fix: request `/_rusty/image?url=/file.jpg&w=640&q=75` with a file in public/, a width from RUSTY_IMAGE_SIZES and a quality from 1 to 100; allow remote hosts with RUSTY_IMAGE_REMOTE_PATTERNS=https://images.example.com/**.
+
+#### RUSTY-E151
+
+An image could not be fetched, decoded or encoded. Fix: use a JPEG, PNG, WebP or GIF file; for a remote image, check that its URL answers 200 without a redirect.
+
+#### RUSTY-E152
+
+An image is too large to resize. Fix: use a smaller file, or raise RUSTY_IMAGE_MAX_BYTES (default 20 MiB) or RUSTY_IMAGE_MAX_PIXELS (default 40000000).
+
+#### RUSTY-E153
+
+Too many images are being resized at once. Fix: retry; run `rusty build` so images are resized ahead of time, or raise RUSTY_IMAGE_CONCURRENCY.
+
+#### RUSTY-E154
+
+Opengraph_image.rs could not be rendered. Fix: return SVG markup from `image()`: `view! { <svg viewBox="0 0 1200 630"><rect width="1200" height="630" fill="#111"/><text x="60" y="320" font-size="72" fill="#fff">"Title"</text></svg> }`.
+
+#### RUSTY-E155
+
+Opengraph_image.rs needs the `og` feature. Fix: add "og" to the features of the rusty dependency in Cargo.toml.
+
+#### RUSTY-E156
+
+Opengraph_image.rs has no `pub fn image`. Fix: add `pub fn image(req: &Request) -> View` (or `pub async fn`) returning SVG markup, and optionally `pub const SIZE: (u32, u32) = (1200, 630);`.
+
+#### RUSTY-E157
+
+Opengraph_image.rs is in a catch-all folder. Fix: move it to the folder above the `[...name]` folder.
+
+#### RUSTY-E158
+
+The image variants could not be generated. Fix: fix or remove the file named in the error (a JPEG, PNG, WebP or GIF in public/); the app still serves it through /_rusty/image.
+
 #### RUSTY-E500
 
 A page or handler failed at runtime. Fix: read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures.
@@ -1712,6 +1748,10 @@ A list in an island has no keys. Fix: give each item a stable key: `for item in 
 #### RUSTY-V023
 
 `key` without a value. Fix: write `key={item.id}`: a value that identifies the item among its siblings.
+
+#### RUSTY-V030
+
+<Image> misuse. Fix: write `<Image src="/hero.jpg" alt="What it shows" width=1200 height=600 sizes="100vw" />`: `src` and `alt` are required (`alt=""` only for decorative images).
 
 #### RUSTY-H001
 

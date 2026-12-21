@@ -119,8 +119,11 @@ fn worker_build(root: &Path, islands: &str, js: &str) -> Result {
     let program = std::env::var("RUSTY_WORKER_BUILD").unwrap_or_else(|_| "worker-build".into());
     let out = format!("{OUT_DIR}/build");
     println!("rusty: compiling to wasm32 with {program} (release)");
+    // The images in public/ and their resized copies (served as static assets).
+    let images = crate::project::prepare_images(root, true);
     let status = Command::new(&program)
         .args(["--release", "--out-dir", &out])
+        .env("RUSTY_IMAGES", images)
         // Namespaces the page cache (Cache API keys): a new build never serves pages
         // stored by an old one. Stable while the sources are unchanged.
         .env("RUSTY_BUILD_ID", build_id(root))
@@ -177,6 +180,15 @@ fn copy_assets(root: &Path) -> Result {
                 std::fs::copy(islands_dir.join(name), dest.join(name))
                     .map_err(|e| format!("copy {name}: {e}"))?;
             }
+        }
+    }
+    // The resized copies of the images in public/ (see `rusty::image`).
+    let copies = crate::images::variant_files(root);
+    if !copies.is_empty() {
+        let dest = assets.join("_rusty").join("images");
+        std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        for (name, from) in copies {
+            std::fs::copy(&from, dest.join(&name)).map_err(|e| format!("copy {name}: {e}"))?;
         }
     }
     // The files of the release JS bundle just made (entries, chunks, CSS, assets).

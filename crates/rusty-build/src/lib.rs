@@ -138,8 +138,10 @@ pub struct Route {
     /// For pages: the Server Actions it exports (`action`, `#[action]` fns).
     pub actions: Vec<ActionSig>,
     /// For pages: generated params structs (`SlugParams`) taken by `page`/`metadata`, with
-    /// their line (checked against the route: `RUSTY-E123`).
+    /// their line (checked against the route: `RUSTY-E133`).
     pub params_types: Vec<(String, usize)>,
+    /// For dynamic pages: `generate_static_params()`, if it exports one.
+    pub static_params: Option<FnSig>,
 }
 
 /// A Server Action in `page.rs`: `pub async fn action(req: &Request)` (the default) or an
@@ -566,6 +568,7 @@ fn scan_dir(
         };
         let actions = find_actions(&page, &rel)?;
         let params_types = find_params_types(&page)?;
+        let static_params = find_static_params(&page, &rel, !params.is_empty())?;
         scan.routes.push(Route {
             path: path.clone(),
             kind: Kind::Page,
@@ -580,6 +583,7 @@ fn scan_dir(
             cache,
             actions,
             params_types,
+            static_params,
         });
     }
     if route.is_file() {
@@ -598,6 +602,14 @@ fn scan_dir(
                 "route.rs exports no handlers: add `pub async fn GET(req: Request) -> Response` (or POST, PUT, PATCH, DELETE)",
             ));
         }
+        if let Some(line) = fn_line(&route, "generate_static_params") {
+            return Err(err(
+                "RUSTY-E120",
+                &rel,
+                line,
+                "`generate_static_params` belongs in a dynamic page.rs; route.rs URLs are not prerendered",
+            ));
+        }
         scan.routes.push(Route {
             path,
             kind: Kind::Api,
@@ -612,6 +624,7 @@ fn scan_dir(
             cache: CacheConsts::default(),
             actions: Vec::new(),
             params_types: Vec::new(),
+            static_params: None,
         });
     }
 
@@ -801,6 +814,68 @@ fn find_params_types(path: &Path) -> Result<Vec<(String, usize)>, BuildError> {
         }
     }
     Ok(out)
+}
+
+/// The line of a top-level `fn <name>` in `path`, if it has one (and parses).
+fn fn_line(path: &Path, name: &str) -> Option<usize> {
+    let src = std::fs::read_to_string(path).ok()?;
+    let file = syn::parse_file(&src).ok()?;
+    file.items.iter().find_map(|item| match item {
+        syn::Item::Fn(f) if f.sig.ident == name => Some(f.sig.ident.span().start().line),
+        _ => None,
+    })
+}
+
+/// `pub [async] fn generate_static_params() -> Vec<Params>` in a `page.rs`. It must be
+/// public, take no arguments and sit in a dynamic route (`RUSTY-E120`).
+fn find_static_params(path: &Path, rel: &str, dynamic: bool) -> Result<Option<FnSig>, BuildError> {
+    const NAME: &str = "generate_static_params";
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| err("RUSTY-E099", rel, 0, format!("cannot read: {e}")))?;
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(None);
+    };
+    for item in file.items {
+        let (ident, found) = match &item {
+            syn::Item::Fn(f) => (&f.sig.ident, None),
+            syn::Item::Const(c) => (&c.ident, Some("a const")),
+            syn::Item::Static(st) => (&st.ident, Some("a static")),
+            _ => continue,
+        };
+        if ident != NAME {
+            continue;
+        }
+        let line = ident.span().start().line;
+        let bad = |message: String| Err(err("RUSTY-E120", rel, line, message));
+        if let Some(kind) = found {
+            return bad(format!(
+                "`{NAME}` must be a function (found {kind}): write `pub fn {NAME}() -> Vec<rusty::Params>`"
+            ));
+        }
+        let syn::Item::Fn(f) = &item else { continue };
+        if !matches!(f.vis, syn::Visibility::Public(_)) {
+            return bad(format!("`fn {NAME}` must be public: write `pub fn {NAME}`"));
+        }
+        if !f.sig.inputs.is_empty() {
+            return bad(format!(
+                "`{NAME}` takes {} argument(s); it takes none: `pub fn {NAME}() -> Vec<rusty::Params>`",
+                f.sig.inputs.len()
+            ));
+        }
+        if !f.sig.generics.params.is_empty() {
+            return bad(format!("`{NAME}` cannot be generic"));
+        }
+        if !dynamic {
+            return bad(format!(
+                "`{NAME}` lists the params of a dynamic route (`[slug]`, `[...rest]`); this page has none, so remove it"
+            ));
+        }
+        return Ok(Some(FnSig {
+            is_async: f.sig.asyncness.is_some(),
+            args: 0,
+        }));
+    }
+    Ok(None)
 }
 
 /// The Server Actions of a `page.rs`: `pub [async] fn action(..)` and every fn marked
@@ -1099,6 +1174,9 @@ pub fn routes_json(scan: &Scan) -> String {
             "layouts": route.layouts,
             "async": is_async,
         });
+        if route.static_params.is_some() {
+            entry["static_params"] = json!(true);
+        }
         if !route.actions.is_empty() {
             // The fn names; `action` is a plain POST, the others `POST ?/<name>`.
             entry["actions"] = json!(route.actions.iter().map(|a| &a.func).collect::<Vec<_>>());
@@ -1257,7 +1335,7 @@ pub fn codegen(scan: &Scan) -> String {
         };
         let _ = writeln!(
             infos,
-            "        ::rusty::RouteInfo {{ path: {:?}, kind: ::rusty::RouteKind::{}, file: {:?}, methods: {}, params: {}, layouts: {}, is_async: {} }},",
+            "        ::rusty::RouteInfo {{ path: {:?}, kind: ::rusty::RouteKind::{}, file: {:?}, methods: {}, params: {}, layouts: {}, is_async: {}, static_params: {} }},",
             route.path,
             if route.kind == Kind::Page { "Page" } else { "Api" },
             route.file,
@@ -1265,6 +1343,7 @@ pub fn codegen(scan: &Scan) -> String {
             str_list(&route.params),
             str_list(&route.layouts),
             is_async,
+            route.static_params.is_some(),
         );
         match route.kind {
             Kind::Page => {
@@ -1327,7 +1406,23 @@ pub fn codegen(scan: &Scan) -> String {
                     let k = error_index(err);
                     let _ = write!(page, ".with_error(error_page{k}, error_section{k})");
                 }
-                if route.cache.revalidate || route.cache.dynamic {
+                if let Some(sig) = &route.static_params {
+                    let _ = writeln!(fns, "    fn static_params{i}() -> ::rusty::BoxFuture<'static, ::rusty::Result<::std::vec::Vec<::rusty::Params>>> {{");
+                    let _ = writeln!(
+                        fns,
+                        "        ::std::boxed::Box::pin(async move {{ ::rusty::IntoStaticParams::into_static_params({}) }})\n    }}",
+                        call(&module, "generate_static_params", sig, &[])
+                    );
+                    let _ = write!(page, ".with_static_params(static_params{i})");
+                }
+                if route.static_params.is_some() && !route.cache.revalidate && !route.cache.dynamic
+                {
+                    // Listed params make the page static: cached until revalidated.
+                    let _ = write!(
+                        page,
+                        ".with_cache(::rusty::cache::Policy::new(::std::option::Option::None, ::rusty::cache::Dynamic::ForceStatic))"
+                    );
+                } else if route.cache.revalidate || route.cache.dynamic {
                     let revalidate = if route.cache.revalidate {
                         format!("{module}::REVALIDATE")
                     } else {
@@ -1727,7 +1822,7 @@ mod tests {
             "pub fn page(req: &Request, p: routes::blog::SlugParams) -> View { todo!() }",
         );
         let e = scan(&t.0).unwrap_err();
-        assert_eq!((e.code, e.line), ("RUSTY-E123", 1));
+        assert_eq!((e.code, e.line), ("RUSTY-E133", 1));
         assert!(e.message.contains("crate::routes::docs::RestParams"), "{e}");
 
         let t = TempApp::new("params-ok");
@@ -1740,6 +1835,56 @@ mod tests {
         assert!(
             code.contains("into_metadata(m0::metadata(::rusty::FromRequest::from_request(req)?))"),
             "{code}"
+        );
+    }
+
+    #[test]
+    fn finds_generate_static_params() {
+        let t = TempApp::new("static-params");
+        t.file("app/page.rs", PAGE).file(
+            "app/blog/[slug]/page.rs",
+            "pub async fn generate_static_params() -> Vec<Params> { todo!() }\npub fn page() -> View { todo!() }",
+        );
+        let s = scan(&t.0).unwrap();
+        let blog = s.routes.iter().find(|r| r.path == "/blog/:slug").unwrap();
+        assert_eq!(
+            blog.static_params,
+            Some(FnSig {
+                is_async: true,
+                args: 0
+            })
+        );
+        assert!(routes_json(&s).contains("\"static_params\": true"));
+        let code = codegen(&s);
+        assert!(code.contains(".with_static_params(static_params"));
+        assert!(code.contains("Dynamic::ForceStatic"));
+
+        let bad = |name: &str, rel: &str, body: &str| {
+            let t = TempApp::new(name);
+            t.file("app/page.rs", PAGE).file(rel, body);
+            let e = scan(&t.0).unwrap_err();
+            assert_eq!(e.code, "RUSTY-E120", "{name}: {e}");
+        };
+        let page = "\npub fn page() -> View { todo!() }";
+        bad(
+            "sp-private",
+            "app/[id]/page.rs",
+            &format!("fn generate_static_params() -> Vec<Params> {{ todo!() }}{page}"),
+        );
+        bad(
+            "sp-args",
+            "app/[id]/page.rs",
+            &format!("pub fn generate_static_params(n: u8) -> Vec<Params> {{ todo!() }}{page}"),
+        );
+        bad(
+            "sp-static-page",
+            "app/about/page.rs",
+            &format!("pub fn generate_static_params() -> Vec<Params> {{ todo!() }}{page}"),
+        );
+        bad(
+            "sp-route",
+            "app/api/[id]/route.rs",
+            "pub fn generate_static_params() -> Vec<Params> { todo!() }\npub fn GET() -> Response { todo!() }",
         );
     }
 

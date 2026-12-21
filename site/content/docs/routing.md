@@ -100,14 +100,14 @@ href!("/blog/hello#comments")                    // concrete paths are checked t
 An item is named after the route: the static segments become modules, the last segment the function (`home` for `/`, `-` becomes `_`). Both return a `rusty::Href`: put it in an attribute (`<a href={routes::about()}>`), print it, or turn it into a `String` for redirects (`Next::Redirect(routes::login().into())`, `ActionResult::redirect(routes::home())`).
 
 ```text
-error: [RUSTY-E120] no route matches `/blgo/[slug]`; did you mean `/blog/[slug]`?
+error: [RUSTY-E130] no route matches `/blgo/[slug]`; did you mean `/blog/[slug]`?
  --> app/page.rs:8:28
   |
 8 |         <a href={href!("/blgo/[slug]", slug = post.slug)}>"Read"</a>
   |                        ^^^^^^^^^^^^^^
 ```
 
-A missing or unknown parameter is `RUSTY-E121`, anything else `href!` cannot read `RUSTY-E122`.
+A missing or unknown parameter is `RUSTY-E131`, anything else `href!` cannot read `RUSTY-E132`.
 
 Every dynamic route also gets a params struct with its decoded values: `routes::blog::SlugParams { slug: String }`, `routes::docs::RestParams { rest: Vec<String> }`. A page or its `metadata` can take it instead of calling `req.param("slug")`:
 
@@ -120,7 +120,7 @@ pub async fn page(params: SlugParams) -> Result<View> {
 }
 ```
 
-Taking the struct of another route fails the build with `RUSTY-E123`. For links still written as strings, `rusty doctor` warns (`RUSTY-E124`) about every `href="/…"` in `view!` that matches no route, public file or framework file.
+Taking the struct of another route fails the build with `RUSTY-E133`. For links still written as strings, `rusty doctor` warns (`RUSTY-E134`) about every `href="/…"` in `view!` that matches no route, public file or framework file.
 
 ## Checking the table
 
@@ -129,4 +129,4 @@ rusty routes            # a table of every page, API route and layout
 rusty routes --json     # the same as /_rusty/routes.json
 ```
 
-Build-time routing errors have codes: `RUSTY-E002` (no `pub fn page`), `RUSTY-E005` (two files map to one URL), `RUSTY-E008` (invalid folder name), `RUSTY-E009` (wrong arguments), and from typed links `RUSTY-E120` to `RUSTY-E123`. See the [error index](/docs/error-index).
+Build-time routing errors have codes: `RUSTY-E002` (no `pub fn page`), `RUSTY-E005` (two files map to one URL), `RUSTY-E008` (invalid folder name), `RUSTY-E009` (wrong arguments), and from typed links `RUSTY-E130` to `RUSTY-E133`. See the [error index](/docs/error-index).

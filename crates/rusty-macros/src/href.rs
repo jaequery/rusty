@@ -29,13 +29,13 @@ impl Parse for Input {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         if input.is_empty() {
             return Err(input.error(
-                "[RUSTY-E122] href! takes a path: `href!(\"/about\")` or `href!(\"/blog/[slug]\", slug = post.slug)`",
+                "[RUSTY-E132] href! takes a path: `href!(\"/about\")` or `href!(\"/blog/[slug]\", slug = post.slug)`",
             ));
         }
         let path: LitStr = input.parse().map_err(|e| {
             syn::Error::new(
                 e.span(),
-                "[RUSTY-E122] href! takes a string literal path first: `href!(\"/blog/[slug]\", slug = post.slug)`",
+                "[RUSTY-E132] href! takes a string literal path first: `href!(\"/blog/[slug]\", slug = post.slug)`",
             )
         })?;
         let mut args = Vec::new();
@@ -47,7 +47,7 @@ impl Parse for Input {
             let name: Ident = input.parse().map_err(|e| {
                 syn::Error::new(
                     e.span(),
-                    "[RUSTY-E122] expected `name = value` (or a variable named like the parameter)",
+                    "[RUSTY-E132] expected `name = value` (or a variable named like the parameter)",
                 )
             })?;
             let value = if input.peek(Token![=]) {
@@ -247,7 +247,7 @@ pub fn resolve<'t>(
         return Ok(route);
     }
     let shown = path.split(['?', '#']).next().unwrap_or(path);
-    let mut msg = format!("[RUSTY-E120] no route matches `{shown}`");
+    let mut msg = format!("[RUSTY-E130] no route matches `{shown}`");
     if let Some(s) = suggest_route(shown, user, table) {
         msg.push_str(&format!("; did you mean `{s}`?"));
     } else if table.is_empty() {
@@ -342,7 +342,7 @@ fn read_table() -> Result<(String, Option<String>), String> {
         if !path.is_empty() {
             return std::fs::read_to_string(&path)
                 .map(|t| (t, Some(path.clone())))
-                .map_err(|e| format!("[RUSTY-E122] cannot read RUSTY_ROUTES_TABLE ({path}): {e}"));
+                .map_err(|e| format!("[RUSTY-E132] cannot read RUSTY_ROUTES_TABLE ({path}): {e}"));
         }
     }
     let Ok(out) = std::env::var("OUT_DIR") else {
@@ -355,7 +355,7 @@ fn read_table() -> Result<(String, Option<String>), String> {
 }
 
 fn no_table() -> String {
-    "[RUSTY-E122] href! needs the app's route table: call `rusty_build::generate()` from build.rs \
+    "[RUSTY-E132] href! needs the app's route table: call `rusty_build::generate()` from build.rs \
      (every `rusty new` project does), or use a plain string here"
         .into()
 }
@@ -372,7 +372,7 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
     let lit = &input.path;
     let path = lit.value();
     let (user, query, fragment) =
-        split_path(&path).map_err(|m| syn::Error::new(lit.span(), format!("[RUSTY-E122] {m}")))?;
+        split_path(&path).map_err(|m| syn::Error::new(lit.span(), format!("[RUSTY-E132] {m}")))?;
     let (table_text, tracked) = read_table().map_err(|m| syn::Error::new(lit.span(), m))?;
     let table = parse_table(&table_text);
     let route = resolve(&table, &path, &user).map_err(|m| syn::Error::new(lit.span(), m))?;
@@ -394,7 +394,7 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
         if seen.contains(&name) {
             return Err(syn::Error::new(
                 arg.name.span(),
-                format!("[RUSTY-E122] `{name}` is given twice"),
+                format!("[RUSTY-E132] `{name}` is given twice"),
             ));
         }
         seen.push(name.clone());
@@ -417,7 +417,7 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
                             .join(", ")
                     )
                 };
-                let mut msg = format!("[RUSTY-E121] unknown parameter `{name}`: {takes}");
+                let mut msg = format!("[RUSTY-E131] unknown parameter `{name}`: {takes}");
                 let mut candidates: Vec<String> = wanted.iter().map(|w| w.to_string()).collect();
                 candidates.extend(["query".to_string(), "fragment".to_string()]);
                 if let Some(s) = suggest(&name, candidates.into_iter()) {
@@ -436,7 +436,7 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
         return Err(syn::Error::new(
             lit.span(),
             format!(
-                "[RUSTY-E121] missing parameter `{missing}` for route `{route_shown}`: write `href!(\"{path}\", {missing} = …)`"
+                "[RUSTY-E131] missing parameter `{missing}` for route `{route_shown}`: write `href!(\"{path}\", {missing} = …)`"
             ),
         ));
     }
@@ -550,7 +550,7 @@ mod tests {
     #[test]
     fn suggests_the_nearest_route() {
         let e = route_of("/blgo/[slug]").unwrap_err();
-        assert!(e.starts_with("[RUSTY-E120]"), "{e}");
+        assert!(e.starts_with("[RUSTY-E130]"), "{e}");
         assert!(e.contains("did you mean `/blog/[slug]`"), "{e}");
         let e = route_of("/blgo/hello").unwrap_err();
         assert!(e.contains("did you mean `/blog/[slug]`"), "{e}");

@@ -1,6 +1,6 @@
 # Deploying
 
-A Rusty app runs in two places from the same code: **Cloudflare Workers** (what Fredrin hosting runs) and a **native server** (tokio and hyper) for `rusty start` and containers.
+A Rusty app runs in two places from the same code: **Cloudflare Workers** (what Fredrin hosting runs) and a **native server** (tokio and hyper) for `rusty start` and containers. An app that needs no server at request time can also be exported as **static files** for any host.
 
 ## Cloudflare Workers
 
@@ -40,9 +40,11 @@ Cookies on a shared hosting domain must use the `__Host-` prefix with `Secure`, 
 ## Native server and Docker
 
 ```sh
-rusty build                    # minified CSS + cargo build --release
+rusty build                    # minified CSS + cargo build --release, then prerenders cached pages
 rusty start --port 3000        # runs the release build from the project root
 ```
+
+`rusty build` prerenders every cached page into `.rusty/cache`, which `rusty start` serves from (see [Static generation](/docs/static-export)).
 
 The binary reads `PORT` and `HOST` (default `127.0.0.1:3000`; use `HOST=0.0.0.0` in a container) and `RUSTY_ROOT` (the directory holding `public/` and `.rusty/`).
 
@@ -55,3 +57,7 @@ docker run --rm -p 3000:3000 my-app           # -v my-app-data:/app/data keeps a
 ```
 
 The image caches dependencies with cargo-chef, builds the CSS with the same pinned Tailwind as `rusty build` (checksum-verified), and runs on `gcr.io/distroless/cc-debian12:nonroot` as a non-root user. Its `HEALTHCHECK` runs `/app/server --healthcheck`, and apps using `rusty::db` apply `migrations/` when the container starts. Islands are not compiled to WebAssembly in the image yet; they render as static HTML there.
+
+## Static files
+
+`rusty build --static` writes every page (and every param set from `generate_static_params`), its Markdown twin, `404.html`, `public/` and the built assets to `dist/`. Upload that folder to any static host: Cloudflare Workers static assets, Netlify, S3, GitHub Pages (with `--trailing-slash`). Routes that need a server (Server Actions, non-`GET` API routes, pages that read cookies) make it fail with `RUSTY-E121`, listed one by one. See [Static generation](/docs/static-export).

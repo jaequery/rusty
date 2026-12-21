@@ -1,4 +1,4 @@
-error: [RUSTY-E121] missing parameter `slug` for route `/blog/[slug]`: write `href!("/blog/[slug]", slug = …)`
+error: [RUSTY-E131] missing parameter `slug` for route `/blog/[slug]`: write `href!("/blog/[slug]", slug = …)`
  --> tests/ui/href/fail_missing_param.rs:4:19
   |
 4 |     let _ = href!("/blog/[slug]");

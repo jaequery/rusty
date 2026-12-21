@@ -275,7 +275,7 @@ pub fn inspect_project(root: &Path) -> Vec<Check> {
     checks
 }
 
-/// `RUSTY-E124` (a warning): `href="/…"` strings in `view!` that match no route, public
+/// `RUSTY-E134` (a warning): `href="/…"` strings in `view!` that match no route, public
 /// file or framework file. Links built with `href!` or `routes::…` are checked by rustc.
 fn links(root: &Path, scan: &rusty_build::Scan) -> Check {
     let lints = rusty_build::lint_links(root, scan);
@@ -290,14 +290,14 @@ fn links(root: &Path, scan: &rusty_build::Scan) -> Check {
         .iter()
         .map(|l| format!("{}:{}: {}", l.file, l.line, l.message()))
         .collect();
-    let mut d = Diagnostic::from_message(&format!("[RUSTY-E124] {}", first.message()));
+    let mut d = Diagnostic::from_message(&format!("[RUSTY-E134] {}", first.message()));
     d.file = Some(first.file.clone());
     d.line = Some(first.line);
     Check {
         name: "links",
         status: Status::Warn,
         message: format!(
-            "[RUSTY-E124] {} link(s) match no route: {}",
+            "[RUSTY-E134] {} link(s) match no route: {}",
             lints.len(),
             listed.join("; ")
         ),
@@ -451,7 +451,7 @@ mod tests {
         let report = report(Some(&dir), &checks);
         assert_eq!(report["ok"], true);
         let d = &report["checks"][2]["diagnostic"];
-        assert_eq!(d["code"], "RUSTY-E124");
+        assert_eq!(d["code"], "RUSTY-E134");
         assert_eq!(d["file"], "app/broken.rs");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -57,8 +57,8 @@ pub fn view(input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// Expands to a [`rusty::Href`]; every value is percent-encoded. An unknown route is
-/// `RUSTY-E120` (with the nearest route), a missing or unknown parameter `RUSTY-E121`,
-/// anything else `RUSTY-E122`. The route table comes from `rusty_build::generate()` in the
+/// `RUSTY-E130` (with the nearest route), a missing or unknown parameter `RUSTY-E131`,
+/// anything else `RUSTY-E132`. The route table comes from `rusty_build::generate()` in the
 /// app's build.rs.
 #[proc_macro]
 pub fn href(input: TokenStream) -> TokenStream {

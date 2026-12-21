@@ -252,7 +252,7 @@ pub mod private {
     pub fn param(req: &Request, name: &str) -> Result<String, Error> {
         req.param(name).map(str::to_string).ok_or_else(|| {
             Error::internal(format!(
-                "[RUSTY-E123] this route has no `{name}` parameter: the page takes a params struct of another route"
+                "[RUSTY-E133] this route has no `{name}` parameter: the page takes a params struct of another route"
             ))
         })
     }

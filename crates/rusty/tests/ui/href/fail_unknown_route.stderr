@@ -1,10 +1,10 @@
-error: [RUSTY-E120] no route matches `/blgo/[slug]`; did you mean `/blog/[slug]`? (routes come from app/**/page.rs and route.rs; run `rusty routes` to list them)
+error: [RUSTY-E130] no route matches `/blgo/[slug]`; did you mean `/blog/[slug]`? (routes come from app/**/page.rs and route.rs; run `rusty routes` to list them)
  --> tests/ui/href/fail_unknown_route.rs:4:19
   |
 4 |     let _ = href!("/blgo/[slug]", slug = "x");
   |                   ^^^^^^^^^^^^^^
 
-error: [RUSTY-E120] no route matches `/abuot`; did you mean `/about`? (routes come from app/**/page.rs and route.rs; run `rusty routes` to list them)
+error: [RUSTY-E130] no route matches `/abuot`; did you mean `/about`? (routes come from app/**/page.rs and route.rs; run `rusty routes` to list them)
  --> tests/ui/href/fail_unknown_route.rs:5:19
   |
 5 |     let _ = href!("/abuot");

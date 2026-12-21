@@ -1,5 +1,5 @@
 //! Typed routes: the generated `routes` module, the route table `href!` reads, the
-//! params-struct check (`RUSTY-E123`) and the link lint `rusty doctor` runs (`RUSTY-E124`).
+//! params-struct check (`RUSTY-E133`) and the link lint `rusty doctor` runs (`RUSTY-E134`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -165,7 +165,7 @@ pub fn route_names(routes: &[Route]) -> Vec<RouteName> {
         .collect()
 }
 
-/// `RUSTY-E123`: a page whose argument is a generated params struct must take its own.
+/// `RUSTY-E133`: a page whose argument is a generated params struct must take its own.
 pub fn check_params_types(scan: &Scan) -> Result<(), BuildError> {
     let names = route_names(&scan.routes);
     for (route, name) in scan.routes.iter().zip(&names) {
@@ -182,7 +182,7 @@ pub fn check_params_types(scan: &Scan) -> Result<(), BuildError> {
                 ),
             };
             return Err(err(
-                "RUSTY-E123",
+                "RUSTY-E133",
                 &route.file,
                 *line,
                 format!(
@@ -365,7 +365,7 @@ fn write_items(out: &mut String, route: &Route, name: &RouteName) {
     out.push_str("    }\n}\n\n");
 }
 
-/// A raw string link that matches no route (a `RUSTY-E124` warning).
+/// A raw string link that matches no route (a `RUSTY-E134` warning).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkLint {
     /// The file, relative to the project.
@@ -379,7 +379,7 @@ pub struct LinkLint {
 }
 
 impl LinkLint {
-    /// The warning text: `[RUSTY-E124] app/page.rs:3: href="/abuot" matches no route; …`.
+    /// The warning text: `[RUSTY-E134] app/page.rs:3: href="/abuot" matches no route; …`.
     pub fn message(&self) -> String {
         let mut m = format!(
             "href=\"{}\" matches no route, public file or framework file",

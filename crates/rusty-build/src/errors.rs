@@ -126,12 +126,18 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E112", "invalid MATCHER in middleware.rs", "write `pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last)"),
     e("RUSTY-E113", "invalid rewrite target", "`Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites"),
     e("RUSTY-E114", "a response header could not be set", "`set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework"),
+    // Static generation (rusty-build, `rusty build`, `rusty build --static`).
+    e("RUSTY-E120", "bad `generate_static_params`", "write `pub fn generate_static_params() -> Vec<rusty::Params>` (or `pub async fn`) with no arguments, in the page.rs of a dynamic route (`[slug]`, `[...rest]`)"),
+    e("RUSTY-E121", "a route cannot be static", "`rusty build --static` writes files a plain file server can answer: give dynamic pages `generate_static_params()`, drop Server Actions, non-GET API routes, dynamic API routes and `DYNAMIC = ForceDynamic`, and keep pages and middleware from reading cookies, headers or the session (or deploy with `rusty build` instead)"),
+    e("RUSTY-E122", "`generate_static_params` returned an unusable param set", "every set must name each dynamic segment of the route, and nothing else, with a non-empty value; only a `[...rest]` value may contain `/`. Errors and panics in the function are reported here too"),
+    e("RUSTY-E123", "a page did not answer 200 while prerendering or exporting", "render the URL with `rusty dev` to see why; a `generate_static_params()` entry for a missing item answers 404, middleware may redirect it"),
+    e("RUSTY-E124", "the static export could not write its output folder", "pass an output folder of its own (`--out dist`), not the project root or a source folder, and check that it is writable"),
     // Typed routes: `href!`, the generated `routes` module, `rusty doctor` link checks.
-    e("RUSTY-E120", "href! links to no route", "fix the path to match a folder in app/ (the error names the nearest route), or add the page; `rusty routes` lists them"),
-    e("RUSTY-E121", "href! is missing a parameter or has an unknown one", "give a value for every `[param]` in the path (`href!(\"/blog/[slug]\", slug = post.slug)`) and nothing else besides `query =` and `fragment =`"),
-    e("RUSTY-E122", "invalid href! call", "write `href!(\"/path\")` or `href!(\"/blog/[slug]\", slug = value)` with a string literal starting with `/`, in a crate whose build.rs calls `rusty_build::generate()`"),
-    e("RUSTY-E123", "a page takes the params struct of another route", "take the struct generated for this page's own route (`crate::routes::blog::SlugParams` for app/blog/[slug]/page.rs), or `req: &Request`"),
-    e("RUSTY-E124", "a link string matches no route", "a warning from `rusty doctor`: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere"),
+    e("RUSTY-E130", "href! links to no route", "fix the path to match a folder in app/ (the error names the nearest route), or add the page; `rusty routes` lists them"),
+    e("RUSTY-E131", "href! is missing a parameter or has an unknown one", "give a value for every `[param]` in the path (`href!(\"/blog/[slug]\", slug = post.slug)`) and nothing else besides `query =` and `fragment =`"),
+    e("RUSTY-E132", "invalid href! call", "write `href!(\"/path\")` or `href!(\"/blog/[slug]\", slug = value)` with a string literal starting with `/`, in a crate whose build.rs calls `rusty_build::generate()`"),
+    e("RUSTY-E133", "a page takes the params struct of another route", "take the struct generated for this page's own route (`crate::routes::blog::SlugParams` for app/blog/[slug]/page.rs), or `req: &Request`"),
+    e("RUSTY-E134", "a link string matches no route", "a warning from `rusty doctor`: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),
     // view! and #[component].

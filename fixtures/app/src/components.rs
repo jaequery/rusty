@@ -27,3 +27,6 @@ pub async fn tick<T>(n: usize, value: T) -> T {
     }
     value
 }
+
+/// Holds `/session/slow` after it loaded the session, until a test opens it.
+pub static SESSION_GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

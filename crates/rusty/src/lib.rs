@@ -21,6 +21,11 @@
 //! * Same-site links swap pages in place (client navigation, on by default): the shared
 //!   layout and its islands keep their state; see [`App::spa`] and [`NAV_HEADER`].
 //!
+//! * [`Request::cookie`], [`Request::set_cookie`] and [`Cookie`] read and set cookies;
+//!   with feature `sessions` (default) [`Cookie::signed`] / [`Cookie::encrypted`] use
+//!   `RUSTY_SECRET`, and [`Request::session`] gives a [`session::Session`].
+//!   Feature `auth` adds Argon2id password hashing in `auth`.
+//!
 //! The core of this crate is runtime-agnostic. The `native` feature (on by default)
 //! adds the tokio + hyper server in `native`; the `workers` feature adds the
 //! Cloudflare Workers adapter in `workers` (wasm32). The `db` feature adds
@@ -29,7 +34,10 @@
 extern crate self as rusty;
 
 mod app;
+#[cfg(feature = "auth")]
+pub mod auth;
 pub mod cache;
+pub mod cookie;
 mod dev;
 mod error;
 mod http;
@@ -39,6 +47,10 @@ mod markdown;
 mod metadata;
 mod nav;
 mod reactive;
+#[cfg(feature = "sessions")]
+mod secret;
+#[cfg(feature = "sessions")]
+pub mod session;
 mod stream;
 mod view;
 
@@ -53,6 +65,7 @@ pub use app::{
     ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest, MetadataFn, Page, PageFn,
     RouteInfo, RouteKind,
 };
+pub use cookie::{Cookie, SameSite};
 pub use dev::{dev_status, DevStatus};
 pub use error::{Error, Result};
 pub use http::{IntoResponse, Json, Method, Request, Response};
@@ -77,9 +90,9 @@ pub use native::run;
 /// Everything a page, layout, component or route handler usually needs.
 pub mod prelude {
     pub use crate::{
-        component, effect, island, json, memo, raw, signal, suspense, view, Component, Error,
-        Event, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata, Method, OpenGraph,
-        Request, Response, Result, Signal, Twitter, View,
+        component, effect, island, json, memo, raw, signal, suspense, view, Component, Cookie,
+        Error, Event, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata, Method,
+        OpenGraph, Request, Response, Result, SameSite, Signal, Twitter, View,
     };
 }
 

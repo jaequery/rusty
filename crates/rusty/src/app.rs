@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::cache;
 use crate::error::{Error, Result};
-use crate::http::{percent_decode, Method, Request, Response};
+use crate::http::{lock_state, percent_decode, Method, Request, Response, SharedState};
 use crate::island::IslandAssets;
 use crate::js::JsModule;
 use crate::metadata::{inject_head, Metadata};
@@ -398,6 +398,10 @@ impl App {
 
     async fn respond(&self, mut req: Request, allow_stream: bool) -> StreamResponse {
         req.manifest = Some(self.manifest);
+        // A fresh cookie jar and session slot for this request (never one carried in
+        // by a reused `Request`).
+        req.state = SharedState::default();
+        let state = req.state.clone();
         let is_head = *req.method() == Method::Head;
         if matches!(req.method(), Method::Get | Method::Head) {
             if let Some(response) = self.agent_file(&req) {
@@ -460,6 +464,7 @@ impl App {
         } else {
             response
         };
+        let response = apply_cookies(&state, response).await;
         if !is_head {
             return response;
         }
@@ -502,6 +507,7 @@ impl App {
             Ok(html) => html,
             Err(err) => return self.page_failed(&req, info, page, err).await,
         };
+        seal_head(&req);
         let is_head = *req.method() == Method::Head;
         if !stream::has_pending(&reg) {
             self.scripts().inject(&mut html);
@@ -783,6 +789,7 @@ struct Rendered {
 async fn render_cacheable(r: CacheRenderer, req: &Request, markdown: bool) -> Result<Rendered> {
     let reg = Registry::shared();
     let mut html = render_shell(r.page, req, &reg).await?;
+    seal_head(req);
     let errors = SectionErrors::new(r.section_error, r.file);
     let response = if stream::has_pending(&reg) {
         Response::html(drive_buffered(html, reg.clone(), req, &errors, r.scripts).await)
@@ -797,7 +804,16 @@ async fn render_cacheable(r: CacheRenderer, req: &Request, markdown: bool) -> Re
         .await;
     let notes = stream::notes(&reg);
     let section_failed = errors.failed.load(std::sync::atomic::Ordering::Relaxed);
+    let personal = {
+        let state = lock_state(&req.state);
+        #[cfg(feature = "sessions")]
+        let session = state.session.is_some();
+        #[cfg(not(feature = "sessions"))]
+        let session = false;
+        !state.set_cookies.is_empty() || session
+    };
     let storable = !notes.uncacheable
+        && !personal
         && !section_failed
         && response.status_code() == 200
         && response.header_value("set-cookie").is_none();
@@ -846,6 +862,46 @@ async fn refresh(
         );
     }
     drop(guard);
+}
+
+/// Marks the response head as decided once a page's shell rendered: cookies and
+/// session changes from `<Suspense>` sections are dropped (`RUSTY-E098`), whether
+/// the page is then streamed or buffered, so the result never depends on the client.
+fn seal_head(req: &Request) {
+    lock_state(&req.state).sent = true;
+}
+
+/// Saves the session and adds the cookies set while answering the request to the
+/// response head. Later cookies and session changes (from a streamed `<Suspense>`
+/// section) are dropped with `RUSTY-E098`.
+async fn apply_cookies(state: &SharedState, response: StreamResponse) -> StreamResponse {
+    #[cfg(feature = "sessions")]
+    let session_cookies = crate::session::commit(state).await;
+    let cookies = {
+        let mut state = lock_state(state);
+        state.sent = true;
+        let cookies = std::mem::take(&mut state.set_cookies);
+        // The session cookie the framework computed wins over one set by hand.
+        #[cfg(feature = "sessions")]
+        let cookies = {
+            let mut cookies = cookies;
+            cookies.retain(|c| !session_cookies.iter().any(|s| s.same_slot(c)));
+            cookies.extend(session_cookies);
+            cookies
+        };
+        cookies
+    };
+    if cookies.is_empty() {
+        return response;
+    }
+    let (mut head, body) = response.into_parts();
+    for cookie in cookies {
+        head = head.set_cookie(cookie);
+    }
+    match body {
+        Some(body) => StreamResponse::streaming(head, body),
+        None => StreamResponse::full(head),
+    }
 }
 
 /// Sets a header on a (buffered or streaming) response.

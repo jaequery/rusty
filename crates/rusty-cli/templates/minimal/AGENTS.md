@@ -21,6 +21,7 @@ from the `{{template}}` template (see [Templates](#templates)).
 | `rusty build --target workers` | Builds the app as a Cloudflare Worker (wasm32) into `.rusty/workers/`, and writes `wrangler.jsonc` if it is missing. See "Cloudflare Workers". |
 | `rusty preview --target workers` | Builds the Worker, applies `migrations/` to a local D1 database, then runs `wrangler dev` (default port 8787, `--port N`). Edits under `app/`, `src/` and `public/` rebuild it. |
 | `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). The app also applies them when it starts. |
+| `rusty db add-sessions` | Adds a migration creating the `rusty_sessions` table, for `RUSTY_SESSION_STORE=db` (see "Cookies and sessions"). |
 | `rusty docker [--json]` | Prints the `docker build` and `docker run` commands for this project's `Dockerfile` (runs nothing). See "Docker". |
 | `rusty new <name> --template T` | Creates a project from `minimal` (default), `blog` or `api-sqlite`. See "Templates". |
 | `cargo check` | The fastest way to type-check without running anything. |
@@ -118,9 +119,11 @@ Route handlers return anything that implements `IntoResponse`: `Response`, `Json
 `String` (text), `(status, body)`, `()` (204), or `Result<T>` (errors become JSON
 `{"error":{"status":..,"message":..}}`).
 
-`Request` gives `method()`, `path()`, `param(name)`, `query_param(name)`, `header(name)`, `body()`,
-`text()`, `json::<T>()` and `manifest()` (the route table). `Response` has `html`, `text`, `json`,
-`redirect`, `new(status)`, `.status(n)` and `.header(k, v)`.
+`Request` gives `method()`, `path()`, `param(name)`, `query_param(name)`, `header(name)`, `cookie(name)`,
+`cookies()`, `body()`, `text()`, `json::<T>()`, `manifest()` (the route table), and `set_cookie(Cookie)`,
+`signed_cookie(name)`, `encrypted_cookie(name)` and `session().await` (see "Cookies and sessions").
+`Response` has `html`, `text`, `json`, `redirect`, `new(status)`, `.status(n)`, `.header(k, v)`
+(replaces), `.append_header(k, v)`, `.set_cookie(Cookie)` and `.delete_cookie(name)`.
 
 ## `view!` syntax
 
@@ -439,6 +442,77 @@ pub async fn POST(req: Request) -> Result<(u16, Json<rusty::serde_json::Value>)>
 - Natively the file is `.rusty/db.sqlite` (`RUSTY_DB` to change it), and a query runs on the request's
   thread, so keep queries short and indexed. On D1, integers travel as JavaScript numbers, so they are
   exact up to 2^53. On both, a float with no fractional part (`3.0`) reads back as an integer.
+
+## Cookies and sessions
+
+Rusty has no built-in login; it gives the pieces. Everything below works in pages, layouts, `metadata()`
+and `route.rs` handlers, natively and on Workers.
+
+```rust
+use rusty::prelude::*;   // Cookie, SameSite
+
+// Read (decoded; a name sent twice: the first wins).
+let theme = req.cookie("theme");                     // Option<String>
+
+// Set from a page or layout (Next.js `cookies().set`): added to this response.
+req.set_cookie(Cookie::new("theme", "dark").max_age(60 * 60 * 24 * 365));
+req.delete_cookie("old");
+
+// Or on a handler's response (several cookies = several Set-Cookie headers).
+Response::json(&body).set_cookie(Cookie::new("seen", "1")).delete_cookie("old")
+```
+
+- `Cookie::new(name, value)` defaults: `Path=/`, `HttpOnly`, `SameSite=Lax`, `Secure` (off only under
+  `rusty dev`). Builders: `.max_age(secs)`, `.expires_at(unix_secs)`, `.path(p)`, `.domain(d)`,
+  `.secure(bool)`, `.http_only(bool)`, `.same_site(SameSite::Strict)`. `__Host-`/`__Secure-` names are
+  always `Secure`; `__Host-` needs `Path=/` and no `Domain`. Values are percent-encoded for you. A cookie
+  with an invalid name or attribute is dropped with `RUSTY-E098`.
+- Session, auth and CSRF cookies on a shared host (Fredrin hosting serves apps under `fredrin.dev`) must use
+  a `__Host-` name, so a neighbouring app cannot plant them.
+- Reading or setting a cookie, or reading the session, makes a cached page personal: it is never stored
+  (`x-rusty-cache: BYPASS`). In a streamed page, set cookies in the page body: a cookie set inside a
+  `<Suspense>` section comes after the head was sent and is dropped (`RUSTY-E098`).
+
+**Signed and encrypted cookies** need `RUSTY_SECRET` (comma-separated secrets, 32+ bytes each, newest first;
+`openssl rand -base64 48`; on Workers `wrangler secret put RUSTY_SECRET`). To rotate, put the new secret
+first and remove the old one once its cookies expired. Without it they fail with `RUSTY-E095` (the server
+logs it at start); `rusty dev` and `rusty preview` use a random one.
+
+```rust
+req.set_cookie(Cookie::new("__Host-cart", cart_id).signed()?);     // value + HMAC-SHA256, visible
+req.set_cookie(Cookie::new("__Host-prefs", json).encrypted()?);    // XChaCha20-Poly1305, hidden
+let cart = req.signed_cookie("__Host-cart");         // None if missing or tampered with
+let prefs = req.encrypted_cookie("__Host-prefs");
+```
+
+**Sessions**: `req.session().await?` returns a `rusty::session::Session`.
+
+```rust
+pub async fn page(req: &Request) -> Result<View> {
+    let session = req.session().await?;
+    let visits = session.get::<u64>("visits").unwrap_or(0) + 1;
+    session.insert("visits", &visits)?;
+    Ok(view! { <p>"Visits: " {visits}</p> })
+}
+```
+
+- `get::<T>(key)`, `insert(key, &value)` (any serde type), `remove(key)`, `contains(key)`, `is_new()`.
+- `regenerate_id()` on every privilege change (sign in, sign out, role change), so an ID someone learned
+  earlier stops working. `clear()` signs out: drops the data, the stored session and the cookie.
+- A session with no data sets no cookie. The cookie is `__Host-rusty-session` (`Secure`, `HttpOnly`,
+  `SameSite=Lax`). Expiry: `RUSTY_SESSION_MAX_AGE` (default 30 days) and idle timeout `RUSTY_SESSION_IDLE`
+  (default 7 days).
+- Stores (`RUSTY_SESSION_STORE`): `cookie` (default) keeps the session encrypted in the cookie (no database,
+  about 3 KB at most, `clear()` cannot revoke a stolen copy); `db` keeps a random 256-bit ID in a signed
+  cookie and the data in the `rusty_sessions` table (feature `db`; SQLite natively, D1 on Workers; run
+  `rusty db add-sessions` then `rusty db migrate`). Prefer `db` for logins. Custom stores implement
+  `rusty::session::SessionStore` and register with `rusty::session::set_store` in `main`.
+- Sessions are saved after the page shell or the handler. Values changed inside a `<Suspense>` section
+  are not saved (`RUSTY-E098`).
+
+**Passwords** (feature `auth`: `features = ["workers", "auth"]`): `rusty::auth::hash_password(&pw)?` returns
+an Argon2id PHC string to store; `rusty::auth::verify_password(&pw, &hash)` returns `bool`. Never store or log
+plain passwords, and call `session.regenerate_id()?` after a successful sign-in.
 
 ## Caching (ISR)
 
@@ -759,6 +833,9 @@ The most common:
 | `RUSTY-E090` | `REVALIDATE` or `DYNAMIC` in `page.rs` is not a `pub const` |
 | `RUSTY-E093` | a cached page failed to re-render in the background; the stale copy is still served |
 | `RUSTY-E094` | `rusty docker` found no `Dockerfile` |
+| `RUSTY-E095` | `RUSTY_SECRET` is not set (signed cookies and sessions fail) |
+| `RUSTY-E097` | the session store failed (missing `rusty_sessions` table, or a cookie session over ~3 KB) |
+| `RUSTY-E098` | a cookie was not set: invalid name or attribute, or set inside `<Suspense>` |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -866,6 +943,9 @@ A missing or empty `title` is `400`. To add a column, add `migrations/0002_<name
 | `RUSTY_TAILWIND_BIN` | `rusty` | use this Tailwind binary instead of downloading one |
 | `RUSTY_WASM_BINDGEN_BIN` | `rusty` | use this wasm-bindgen binary (same version as the `rusty` crate's) instead of downloading one |
 | `RUSTY_WASM_OPT_BIN` | `rusty build` | the `wasm-opt` to run (default: `wasm-opt` on `PATH`, skipped if missing) |
+| `RUSTY_SECRET` | the app (env natively, a Worker secret on Workers) | comma-separated secrets (32+ bytes each, newest first) for signed/encrypted cookies and sessions; `rusty dev` and `rusty preview` make a random one when unset |
+| `RUSTY_SESSION_STORE` | the app | `cookie` (default: encrypted cookie) or `db` (`rusty_sessions` table, feature `db`) |
+| `RUSTY_SESSION_MAX_AGE`, `RUSTY_SESSION_IDLE` | the app | session lifetime and idle timeout in seconds (default 30 days and 7 days; idle `0` = off) |
 | `RUSTY_DB` | the app binary, `rusty db migrate` | SQLite file, relative to the project root (default `.rusty/db.sqlite`) |
 | `RUSTY_WORKER_BUILD` | `rusty build --target workers` | the `worker-build` command (default: `worker-build` on PATH) |
 | `RUSTY_WRANGLER` | `rusty preview` | the wrangler command (default: `wrangler` on PATH, else `npx wrangler@4.176.0`) |
@@ -1124,6 +1204,22 @@ A background revalidation failed. Fix: the stale copy is still served and the ne
 #### RUSTY-E094
 
 No Dockerfile in the project. Fix: copy Dockerfile and .dockerignore from a fresh `rusty new` project into the project root.
+
+#### RUSTY-E095
+
+`RUSTY_SECRET` is not set. Fix: set `RUSTY_SECRET` to a random string of at least 32 bytes (`openssl rand -base64 48`); on Workers `wrangler secret put RUSTY_SECRET`. Signed and encrypted cookies and sessions fail until it is set.
+
+#### RUSTY-E096
+
+`RUSTY_SECRET` is invalid. Fix: every comma-separated secret in `RUSTY_SECRET` must be at least 32 bytes; put the newest first.
+
+#### RUSTY-E097
+
+The session store failed. Fix: for `RUSTY_SESSION_STORE=db` run `rusty db add-sessions` then `rusty db migrate` and enable the `db` feature; keep cookie-store sessions under about 3 KB.
+
+#### RUSTY-E098
+
+A cookie could not be set. Fix: use a cookie name made of letters, digits and `-_.`, no `;` in Path/Domain, `Path=/` and no Domain for `__Host-` names, and set cookies and session values in the page body, not inside `<Suspense>`.
 
 #### RUSTY-E099
 

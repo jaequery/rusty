@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["native"]
+default = ["native", "sessions"]
 # The tokio + hyper server used by `rusty dev`, `rusty start` and Docker.
 # The core (views, routing, requests) never depends on it, so other runtimes
 # (Cloudflare Workers) can reuse it. Inert when compiling for wasm32.
@@ -22,6 +22,11 @@ workers = ["dep:worker"]
 db = ["dep:rusqlite", "worker?/d1"]
 # `rusty::cache::fetch`: a cached HTTP GET (ureq natively, the runtime's fetch on Workers).
 fetch = ["dep:ureq"]
+# Signed and encrypted cookies (`RUSTY_SECRET`) and `rusty::session`. On by default;
+# the browser build of islands turns it off with `default-features = false`.
+sessions = ["dep:hmac", "dep:sha2", "dep:chacha20poly1305", "dep:getrandom", "dep:base64"]
+# `rusty::auth::{hash_password, verify_password}` (Argon2id).
+auth = ["sessions", "dep:argon2"]
 
 [dependencies]
 rusty-macros.workspace = true
@@ -45,7 +50,14 @@ web-sys = { version = "0.3", optional = true, features = [
     "Window",
 ] }
 
+hmac = { version = "0.13", optional = true }
+sha2 = { version = "0.11", optional = true }
+chacha20poly1305 = { version = "0.11", optional = true }
+base64 = { version = "0.23", optional = true }
+argon2 = { version = "0.6", optional = true, default-features = false, features = ["alloc", "password-hash"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = { version = "0.4", optional = true }
 tokio = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
@@ -56,3 +68,5 @@ ureq = { version = "3", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 worker = { workspace = true, optional = true }
+# `wasm_js`: the browser / Workers `crypto.getRandomValues`.
+getrandom = { version = "0.4", optional = true, features = ["wasm_js"] }

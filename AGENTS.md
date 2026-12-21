@@ -22,13 +22,17 @@ crates/
     src/nav.rs      client navigation: layout boundary markers, script injection, `/_rusty/nav.js`
     src/nav.js      the client navigation runtime (plain JS, served comment-stripped)
     src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
+    src/cookie.rs   `Cookie` builder (secure defaults, validation), `Cookie` header parsing
+    src/secret.rs   `RUSTY_SECRET` → `Keys`: HMAC-SHA256 signing, XChaCha20-Poly1305 encryption, rotation
+    src/session.rs  `rusty::session`: `Session`, cookie store, `SessionStore` trait, `DbStore` (`rusty_sessions`)
+    src/auth.rs     `rusty::auth::{hash_password, verify_password}` (Argon2id) behind the `auth` feature
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
   rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
   rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers],
-                    start, preview (wrangler dev), db migrate, routes, doctor, capture, docker, add, remove
+                    start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
@@ -152,7 +156,21 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    (`rusty::db::migrate`, same `d1_migrations` table; `RUSTY_MIGRATE=0` skips). Path dependencies on a
    checkout are passed as the `rusty-src` build context (`rusty docker` prints it; `.dockerignore` at
    the repo root keeps `target/` out). The image does not build islands yet (they render as static HTML).
-13. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
+13. Cookies and sessions (`crates/rusty/src/{cookie,secret,session,auth}.rs`): every `Request` carries a
+   shared `RequestState` (cookie jar + loaded session); `App::respond` replaces it with a fresh one, and
+   `apply_cookies` (after the page shell or handler, before the head is sent) saves the session
+   (`session::commit`) and appends one `Set-Cookie` per cookie (`Response::set_cookie` appends; the
+   hyper and Workers adapters keep repeated headers). After that the state is `sent`: cookies or session
+   changes from a streamed `<Suspense>` section are dropped with `RUSTY-E098`. `Request::cookie(s)`,
+   `set_cookie` and `session` mark the render uncacheable, and `render_cacheable` also refuses to store a
+   render with a non-empty jar or a loaded session. Feature `sessions` (default) brings the crypto
+   (`hmac`, `sha2`, `chacha20poly1305`, `getrandom` with `wasm_js` on wasm32); `RUSTY_SECRET` is read from
+   the env natively and from Worker secrets/vars on Workers (`secret::config_var`). `rusty::run` checks it
+   at start (malformed = fatal `RUSTY-E096`, missing = logged `RUSTY-E095`, every use fails closed).
+   `rusty dev` passes a per-run random secret, `rusty preview` a random `--var` unless `.dev.vars` has one.
+   The `db` session store keeps SHA-256(ID) as the key; its schema is `session::SCHEMA_SQL`, duplicated in
+   `rusty-cli/src/db.rs` for `rusty db add-sessions` (a test checks they match).
+14. `rusty capture <url>` (`crates/rusty-cli/src/capture/`) checks `robots.txt`, then launches Chrome or
    Chromium headless with a throwaway profile and drives it over CDP with a sync WebSocket. It finds the
    browser through `RUSTY_CHROME`, then `PATH`, then the usual install locations, then Playwright's cache.
    `extract.js` runs in the page at 1440 px and 390 px and returns only lengths, sizes, roles and
@@ -211,8 +229,11 @@ utilities, and fill it with the person's own content.
   generated `app()`/`MANIFEST`/`__rusty_workers_app`, the `rusty::db` API, the island
   assets (`IslandAssets`, `.rusty/islands/` + `/_rusty/islands/`), the JS bundles (`JsModule`,
   `JsIsland`/`<rusty-js data-module data-props>`, `.rusty/js/` + its `manifest.json` + `/_rusty/js/`, the
-  `mount(el, props)`/`unmount(el)` module contract and `window.rustyJs.mount/unmount`), and `rusty::cache` (`REVALIDATE`/`DYNAMIC`,
-  `x-rusty-cache` values, `revalidate_path`/`revalidate_tag`/`cached`/`fetch`). Change them deliberately and update both AGENTS.md files.
+  `mount(el, props)`/`unmount(el)` module contract and `window.rustyJs.mount/unmount`), `rusty::cache` (`REVALIDATE`/`DYNAMIC`,
+  `x-rusty-cache` values, `revalidate_path`/`revalidate_tag`/`cached`/`fetch`), the cookie and session API
+  (`Cookie`, `Request::cookie/set_cookie/signed_cookie/encrypted_cookie/session`, `Response::set_cookie`,
+  `rusty::session`, the `__Host-rusty-session` cookie and `rusty_sessions` table, `RUSTY_SECRET` format)
+  and `rusty::auth`. Change them deliberately and update both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
   and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).
   Never renumber an existing code; add new ones. Every code must be in `crates/rusty-build/src/errors.rs`
@@ -226,6 +247,8 @@ utilities, and fill it with the person's own content.
   the `--json` outputs of `rusty build|dev|routes|doctor` and the diagnostic JSON shape.
 - `rusty capture` must never copy content: no page text (only lengths), no downloaded images, logos or
   fonts, no cookies, and `robots.txt` is obeyed unless `--respect-robots=false`.
+- Never log cookie values, session data or secrets (`Cookie`, `Keys` and `Session` redact `Debug`). Secrets
+  and signatures are compared in constant time.
 - `view!` output must stay escaped by default. `raw()` is the only escape hatch.
 - Spans matter: macro errors must point at the user's tokens (`quote_spanned!` with the input span).
 - Browser-only code goes behind `feature = "hydrate"`, never `target_arch = "wasm32"`: the Workers
@@ -260,7 +283,11 @@ utilities, and fill it with the person's own content.
 - `fixtures/app/tests/app.rs`: generated routing end to end: static, dynamic, catch-all, groups, nested
   layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,
   out-of-order, buffered, section errors; `app/stream/`), and the page cache (`app/cache/`, `app/api/cache/`:
-  miss, hit, stale, path and tag revalidation, personal and credentialed requests, force-dynamic, sections). It also covers `/llms.txt` (with `app/llms.txt`),
+  miss, hit, stale, path and tag revalidation, personal and credentialed requests, force-dynamic, sections),
+  and cookies and sessions in their own test binaries (they set `RUSTY_SECRET` etc. for the process):
+  `tests/cookies.rs` (`app/cookies/`, `app/session/`, `app/api/cookies/`: parsing, several `Set-Cookie`
+  through `handle` and `handle_stream`, signed tampering, rotation, the SQLite session store, cache
+  BYPASS) and `tests/cookie_session.rs` (the encrypted cookie store). It also covers `/llms.txt` (with `app/llms.txt`),
   `/_rusty/routes.json` and `Accept: text/markdown`, and client navigation (`nav_*`: layout boundary markers,
   the script on every page and `/_rusty/nav.js`, buffered `x-rusty-nav` requests with their `<head>`).
 - `crates/rusty/src/nav.rs`: boundary hashing and script injection. The client runtime is checked in a real

@@ -426,10 +426,30 @@ pub fn preview(port: u16) -> Result {
 
     let port = port.to_string();
     println!("rusty: starting wrangler dev on http://127.0.0.1:{port}");
-    let status = run(&["dev", "--port", &port, "--ip", "127.0.0.1"])?;
+    let mut args = vec!["dev", "--port", &port, "--ip", "127.0.0.1"];
+    // Signed cookies and sessions need RUSTY_SECRET: unless `.dev.vars` sets one, the
+    // preview gets a random one. Never the environment's: it would show in `ps`.
+    let secret_var;
+    if !dev_vars_set(&root, "RUSTY_SECRET") {
+        println!("rusty: no RUSTY_SECRET in .dev.vars; the preview uses a random one (sessions end when it stops)");
+        secret_var = format!("RUSTY_SECRET:{}", crate::dev::random_secret());
+        args.extend(["--var", &secret_var]);
+    }
+    let status = run(&args)?;
     if status.success() {
         Ok(())
     } else {
         Err(format!("[RUSTY-E084] wrangler dev exited with {status}"))
     }
+}
+
+/// Whether `.dev.vars` (wrangler's local secrets file) sets `name`.
+fn dev_vars_set(root: &Path, name: &str) -> bool {
+    std::fs::read_to_string(root.join(".dev.vars")).is_ok_and(|vars| {
+        vars.lines().any(|l| {
+            l.trim_start()
+                .strip_prefix(name)
+                .is_some_and(|r| r.trim_start().starts_with('='))
+        })
+    })
 }

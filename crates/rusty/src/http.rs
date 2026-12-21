@@ -88,6 +88,9 @@ pub(crate) struct RequestState {
     pub(crate) headers: Vec<(String, String)>,
     /// The response head was built: later cookies and session changes are dropped.
     pub(crate) sent: bool,
+    /// The first way the answer depended on the visitor (read headers or cookies, set a
+    /// cookie, used the session): such a page cannot be written by `rusty build --static`.
+    pub(crate) reads: Option<String>,
     #[cfg(feature = "sessions")]
     pub(crate) session: Option<crate::session::State>,
 }
@@ -98,6 +101,7 @@ impl fmt::Debug for RequestState {
             .field("set_cookies", &self.set_cookies)
             .field("headers", &self.headers)
             .field("sent", &self.sent)
+            .field("reads", &self.reads)
             .finish_non_exhaustive()
     }
 }
@@ -179,13 +183,26 @@ impl Request {
     /// cache does not store it (`x-rusty-cache: BYPASS`).
     pub fn header(&self, name: &str) -> Option<&str> {
         crate::stream::note(|n| n.uncacheable = true);
+        // `rusty build --static` sends the `--host` it was given: reading it is fine there.
+        if !name.eq_ignore_ascii_case("host") {
+            self.note_read(|| format!("reads the `{}` header", name.to_ascii_lowercase()));
+        }
         self.header_untracked(name)
+    }
+
+    /// Records the first way this answer depends on the visitor (see `RequestState::reads`).
+    pub(crate) fn note_read(&self, what: impl FnOnce() -> String) {
+        let mut state = lock_state(&self.state);
+        if state.reads.is_none() {
+            state.reads = Some(what());
+        }
     }
 
     /// All headers. Reading them while a page renders makes that response personal
     /// (never cached), like [`Request::header`].
     pub fn headers(&self) -> &[(String, String)] {
         crate::stream::note(|n| n.uncacheable = true);
+        self.note_read(|| "reads the request headers".into());
         &self.headers
     }
 
@@ -209,6 +226,7 @@ impl Request {
     /// response personal: the page cache does not store it.
     pub fn cookies(&self) -> Vec<(String, String)> {
         crate::stream::note(|n| n.uncacheable = true);
+        self.note_read(|| "reads cookies".into());
         self.cookies_untracked()
     }
 
@@ -217,6 +235,7 @@ impl Request {
     /// Makes a page render personal (never cached), like [`Request::header`].
     pub fn cookie(&self, name: &str) -> Option<String> {
         crate::stream::note(|n| n.uncacheable = true);
+        self.note_read(|| format!("reads the cookie `{name}`"));
         self.cookie_untracked(name)
     }
 
@@ -270,6 +289,7 @@ impl Request {
     /// (`RUSTY-E098` is logged). Set it in the page body instead.
     pub fn set_cookie(&self, cookie: Cookie) {
         crate::stream::note(|n| n.uncacheable = true);
+        self.note_read(|| format!("sets the cookie `{}`", cookie.name()));
         let mut state = lock_state(&self.state);
         if state.sent {
             eprintln!(

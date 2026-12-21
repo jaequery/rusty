@@ -218,6 +218,7 @@ impl Request {
     /// cannot be read. Makes a page render personal (never cached).
     pub async fn session(&self) -> Result<Session> {
         crate::stream::note(|n| n.uncacheable = true);
+        self.note_read(|| "uses the session".into());
         let handle = Session {
             state: self.state.clone(),
         };

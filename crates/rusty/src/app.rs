@@ -41,6 +41,76 @@ pub type ErrorPageFn = for<'a> fn(&'a Request, &'a Error) -> BoxFuture<'a, Resul
 pub type MetadataFn = for<'a> fn(&'a Request) -> BoxFuture<'a, Result<Metadata>>;
 /// A Server Action from `page.rs` (see [`crate::form`]).
 pub type ActionFn = for<'a> fn(&'a Request) -> BoxFuture<'a, Result<ActionResult>>;
+/// A dynamic page's `generate_static_params()` (generated from `page.rs`).
+pub type StaticParamsFn = fn() -> BoxFuture<'static, Result<Vec<Params>>>;
+
+/// One set of values for a dynamic route's segments, returned by a page's
+/// `generate_static_params()`: `Params::from([("slug", "hello-world")])`. A catch-all
+/// segment (`[...rest]`) takes the whole rest of the path: `("rest", "guides/intro")`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Params(Vec<(String, String)>);
+
+impl Params {
+    /// No values yet.
+    pub fn new() -> Self {
+        Params(Vec::new())
+    }
+
+    /// Sets `name` to `value` (replacing an earlier value of `name`).
+    pub fn set(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        let (name, value) = (name.into(), value.into());
+        match self.0.iter_mut().find(|(k, _)| *k == name) {
+            Some(slot) => slot.1 = value,
+            None => self.0.push((name, value)),
+        }
+        self
+    }
+
+    /// The value of `name`.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Every `(name, value)`, in the order they were set.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+}
+
+impl<K: Into<String>, V: Into<String>> FromIterator<(K, V)> for Params {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
+        iter.into_iter()
+            .fold(Params::new(), |params, (k, v)| params.set(k, v))
+    }
+}
+
+impl<K: Into<String>, V: Into<String>, const N: usize> From<[(K, V); N]> for Params {
+    fn from(pairs: [(K, V); N]) -> Self {
+        pairs.into_iter().collect()
+    }
+}
+
+/// What `generate_static_params()` may return: `Vec<Params>` (or anything that converts
+/// into `Params`), or a `Result` of it.
+pub trait IntoStaticParams {
+    /// Converts into `Result<Vec<Params>>`.
+    fn into_static_params(self) -> Result<Vec<Params>>;
+}
+
+impl<P: Into<Params>> IntoStaticParams for Vec<P> {
+    fn into_static_params(self) -> Result<Vec<Params>> {
+        Ok(self.into_iter().map(Into::into).collect())
+    }
+}
+
+impl<P: Into<Params>, E: Into<Error>> IntoStaticParams for std::result::Result<Vec<P>, E> {
+    fn into_static_params(self) -> Result<Vec<Params>> {
+        self.map_err(Into::into)?.into_static_params()
+    }
+}
 
 /// One Server Action of a page: `action` (name `""`, a plain `POST`) or an `#[action]`
 /// fn (`POST ?/name`, or a `_action=name` field).
@@ -70,6 +140,9 @@ pub struct Page {
     pub cache: Option<cache::Policy>,
     /// The Server Actions in `page.rs`: the page answers `POST` when there are any.
     pub actions: &'static [Action],
+    /// `generate_static_params()` from a dynamic `page.rs`: the param sets prerendered by
+    /// `rusty build` and written by `rusty build --static`.
+    pub static_params: Option<StaticParamsFn>,
 }
 
 impl Page {
@@ -82,7 +155,14 @@ impl Page {
             section_error: None,
             cache: None,
             actions: &[],
+            static_params: None,
         }
+    }
+
+    /// Sets `generate_static_params()`.
+    pub const fn with_static_params(mut self, params: StaticParamsFn) -> Self {
+        self.static_params = Some(params);
+        self
     }
 
     /// Sets the Server Actions.
@@ -164,6 +244,9 @@ pub struct RouteInfo {
     pub layouts: &'static [&'static str],
     /// Whether the page or handler is `async`.
     pub is_async: bool,
+    /// Whether the page exports `generate_static_params()`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub static_params: bool,
 }
 
 /// Everything `rusty-build` discovered: routes, app files and public files.
@@ -408,6 +491,25 @@ impl App {
         self.manifest
     }
 
+    /// The handler of `manifest().routes[i]`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn handler(&self, i: usize) -> &Handler {
+        &self.handlers[i]
+    }
+
+    /// Whether client navigation is on (pages load `/_rusty/nav.js`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spa_enabled(&self) -> bool {
+        self.spa
+    }
+
+    /// The `not_found.rs` page (or the built-in one) for `req`, as a 404 response.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn not_found_page(&self, mut req: Request) -> Response {
+        req.manifest = Some(self.manifest);
+        self.render_not_found(&req).await
+    }
+
     /// Finds the route for `path`, returning its index and decoded params.
     pub fn match_route(&self, path: &str) -> Option<(&'static RouteInfo, Vec<(String, String)>)> {
         let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
@@ -430,7 +532,26 @@ impl App {
         self.respond(req, true).await
     }
 
-    async fn respond(&self, mut req: Request, allow_stream: bool) -> StreamResponse {
+    async fn respond(&self, req: Request, allow_stream: bool) -> StreamResponse {
+        self.respond_with(req, allow_stream, true).await.0
+    }
+
+    /// Answers `req` buffered, for `rusty build` (`crate::export`): no form tokens, and
+    /// what the request state recorded (whether the answer read the request).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn respond_static(&self, req: Request) -> (Response, Option<String>) {
+        let (response, state) = self.respond_with(req, false, false).await;
+        let response = response.collect().await;
+        let reads = lock_state(&state).reads.clone();
+        (response, reads)
+    }
+
+    async fn respond_with(
+        &self,
+        mut req: Request,
+        allow_stream: bool,
+        form_tokens: bool,
+    ) -> (StreamResponse, SharedState) {
         req.manifest = Some(self.manifest);
         // A fresh cookie jar and session slot for this request (never one carried in
         // by a reused `Request`).
@@ -446,39 +567,52 @@ impl App {
                 req.path(),
                 req.body().len()
             );
-            return StreamResponse::full(crate::form::body_too_large(max_body));
+            return (
+                StreamResponse::full(crate::form::body_too_large(max_body)),
+                state,
+            );
         }
         let csrf = crate::csrf::context(&req);
         if matches!(req.method(), Method::Get | Method::Head) {
             if let Some(response) = self.agent_file(&req) {
-                return StreamResponse::full(if is_head {
+                let response = if is_head {
                     response.body(Vec::new())
                 } else {
                     response
-                });
+                };
+                return (StreamResponse::full(response), state);
             }
         }
         let markdown = wants_markdown(&req);
-        let response = match self.run_middleware(&mut req).await {
+        let early = self.run_middleware(&mut req).await;
+        {
+            // Name middleware as the reader, for `rusty build --static`.
+            let mut s = lock_state(&state);
+            if let Some(what) = s.reads.take() {
+                s.reads = Some(format!("app/middleware.rs {what}"));
+            }
+        }
+        let response = match early {
             Some(early) => early,
             None => self.route(req, allow_stream).await,
         };
         let response = apply_head(&state, response).await;
         // The form token goes in after the page cache: a stored page never holds one.
-        let response = if is_head || markdown {
+        let response = if is_head || markdown || !form_tokens {
             response
         } else {
             crate::csrf::apply(csrf, response)
         };
         if !is_head {
-            return response;
+            return (response, state);
         }
         let (head, body) = response.into_parts();
-        match body {
+        let response = match body {
             // Pages answer HEAD buffered (and empty) themselves.
             Some(body) => StreamResponse::streaming(head, body),
             None => StreamResponse::full(head.body(Vec::new())),
-        }
+        };
+        (response, state)
     }
 
     /// Matches `req` to a route and answers it (after middleware).

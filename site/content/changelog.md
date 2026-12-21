@@ -13,6 +13,7 @@ The first version of Rusty, built in the open.
 - **Streaming SSR.** `<Suspense>` sends the shell first and each section when it is ready, in order without JavaScript and out of order with it. Bots and Markdown requests get the whole page.
 - **Cloudflare Workers.** `rusty build --target workers` compiles the same app to WebAssembly with workers-rs; `rusty preview --target workers` runs it under `wrangler dev` with a local D1 database.
 - **Caching (ISR).** `pub const REVALIDATE` in `page.rs` serves a stored copy and refreshes it in the background (`x-rusty-cache: HIT|MISS|STALE|BYPASS`), natively and on Workers; `revalidate_path`/`revalidate_tag` and a data cache. See [Caching](/docs/caching).
+- **Cookies and sessions.** `req.cookie`/`req.set_cookie` with secure defaults from pages and handlers, signed and encrypted cookies keyed by `RUSTY_SECRET` (with rotation), `rusty::session` in an encrypted cookie or the `rusty_sessions` table (SQLite natively, D1 on Workers), and Argon2id password hashing. See [Cookies and sessions](/docs/cookies-and-sessions).
 - **`rusty::db`.** One async SQL API over SQLite natively and D1 on Workers, with `rusty db migrate` and plain SQL migrations recorded in `d1_migrations`.
 
 ### Tooling

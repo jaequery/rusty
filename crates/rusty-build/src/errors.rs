@@ -97,6 +97,11 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E092", "a cached fetch failed", "read the URL and status in the message; errors are never cached, so the next call tries again"),
     e("RUSTY-E093", "a background revalidation failed", "the stale copy is still served and the next request retries; fix the error in the page named in the log line"),
     e("RUSTY-E094", "no Dockerfile in the project", "copy Dockerfile and .dockerignore from a fresh `rusty new` project into the project root"),
+    // Cookies and sessions (rusty, feature `sessions`).
+    e("RUSTY-E095", "RUSTY_SECRET is not set", "set RUSTY_SECRET to a random string of at least 32 bytes (`openssl rand -base64 48`); on Workers `wrangler secret put RUSTY_SECRET`. Signed and encrypted cookies and sessions fail until it is set"),
+    e("RUSTY-E096", "RUSTY_SECRET is invalid", "every comma-separated secret in RUSTY_SECRET must be at least 32 bytes; put the newest first"),
+    e("RUSTY-E097", "the session store failed", "for RUSTY_SESSION_STORE=db run `rusty db add-sessions` then `rusty db migrate` and enable the `db` feature; keep cookie-store sessions under about 3 KB"),
+    e("RUSTY-E098", "a cookie could not be set", "use a cookie name made of letters, digits and `-_.`, no `;` in Path/Domain, `Path=/` and no Domain for `__Host-` names, and set cookies and session values in the page body, not inside <Suspense>"),
     e("RUSTY-E099", "an internal I/O error", "check file permissions in the project; report it if it persists"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),

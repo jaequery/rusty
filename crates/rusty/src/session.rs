@@ -4,7 +4,7 @@
 //! pub async fn page(req: &Request) -> rusty::Result<View> {
 //!     let session = req.session().await?;
 //!     let visits = session.get::<u64>("visits").unwrap_or(0) + 1;
-//!     session.insert("visits", visits)?;
+//!     session.insert("visits", &visits)?;
 //!     Ok(view! { <p>"Visits: " {visits}</p> })
 //! }
 //! ```

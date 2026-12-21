@@ -14,3 +14,8 @@ pub async fn POST(req: Request) -> Result<Json<rusty::serde_json::Value>> {
     let body: Greeting = req.json()?;
     Ok(Json(json!({ "created": body.name })))
 }
+
+/// Runs for `HEAD` instead of `GET`; the framework drops the body.
+pub async fn HEAD() -> Response {
+    Response::text("dropped for HEAD").header("x-handler", "explicit-head")
+}

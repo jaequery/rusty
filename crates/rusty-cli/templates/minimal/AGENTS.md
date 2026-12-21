@@ -106,7 +106,7 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 | `app/(marketing)/pricing/page.rs` | `/pricing`. `(group)` folders are not part of the URL. |
 | `app/_lib/...` | not routed (folders starting with `_` are private) |
 | `app/**/layout.rs` | wraps every page in that folder and below, outermost first |
-| `app/api/**/route.rs` | API handlers: `GET`, `POST`, `PUT`, `PATCH`, `DELETE` (and `HEAD`, `OPTIONS`) |
+| `app/api/**/route.rs` | API handlers: `GET`, `POST`, `PUT`, `PATCH`, `DELETE` (and `HEAD`, `OPTIONS`; without a `HEAD` handler, `HEAD` runs `GET`; `HEAD` bodies are always dropped) |
 | `action` / `#[action]` fns in `page.rs` | Server Actions: `POST` to the page (`?/name` for named ones), see "Forms and Server Actions" |
 | `app/not_found.rs` | the 404 page (inside the root layout) |
 | `app/middleware.rs` | runs before route matching for the paths in its `MATCHER` (root only; see "Middleware") |

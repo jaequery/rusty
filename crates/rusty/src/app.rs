@@ -1148,11 +1148,14 @@ impl App {
         info: &RouteInfo,
         req: Request,
     ) -> Response {
-        let wanted = match req.method() {
-            Method::Head => Method::Get,
-            m => m.clone(),
+        // An explicit `HEAD` handler wins; without one, `HEAD` is answered by `GET`.
+        // Either way `respond_with` sends the body empty.
+        let find = |wanted: &Method| methods.iter().find(|(m, _)| m == wanted);
+        let found = match find(req.method()) {
+            None if *req.method() == Method::Head => find(&Method::Get),
+            found => found,
         };
-        let Some((_, handler)) = methods.iter().find(|(m, _)| *m == wanted) else {
+        let Some((_, handler)) = found else {
             let allow: Vec<&str> = methods.iter().map(|(m, _)| m.as_str()).collect();
             if *req.method() == Method::Options {
                 return Response::new(204).header("allow", allow.join(", "));

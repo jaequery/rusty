@@ -267,6 +267,37 @@ async fn api_methods_params_and_405() {
     app.post("/").await.assert_status(405);
 }
 
+/// GitHub #1: an explicit `HEAD` handler runs instead of `GET`; without one, `HEAD`
+/// falls back to `GET`. The body is empty either way, buffered or streamed.
+#[tokio::test]
+async fn api_head_handlers() {
+    let app = client();
+    for (path, handler) in [
+        ("/api/hello", Some("explicit-head")),
+        ("/api/head-only", Some("head-only")),
+        ("/api/posts/42", None),
+    ] {
+        let res = app.head(path).await;
+        res.assert_status(200);
+        assert_eq!(res.header("x-handler"), handler, "{path}");
+        assert!(res.body_bytes().is_empty(), "{path}");
+
+        let res = send(Request::new(Method::Head, path)).await;
+        assert_eq!(res.status_code(), 200, "{path}");
+        assert_eq!(res.header_value("x-handler"), handler, "{path}");
+        assert!(res.body_bytes().is_empty(), "{path}");
+    }
+    // `GET` still goes to the `GET` handler.
+    let get = app.get("/api/hello").await;
+    assert_eq!(get.header("x-handler"), None);
+    assert_eq!(get.text(), r#"{"hello":"world"}"#);
+    // A HEAD-only route has no `GET` fallback the other way.
+    app.get("/api/head-only")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "HEAD");
+}
+
 #[test]
 fn manifest_lists_routes_layouts_and_files() {
     let blog = MANIFEST.route_for_file("app/blog/[slug]/page.rs").unwrap();
@@ -275,7 +306,7 @@ fn manifest_lists_routes_layouts_and_files() {
     assert_eq!(blog.layouts, ["app/layout.rs", "app/blog/layout.rs"]);
     assert!(blog.is_async);
     let api = MANIFEST.route_for_file("app/api/hello/route.rs").unwrap();
-    assert_eq!(api.methods, ["GET", "POST"]);
+    assert_eq!(api.methods, ["GET", "POST", "HEAD"]);
     assert_eq!(
         MANIFEST.public,
         [
@@ -308,7 +339,7 @@ async fn llms_txt_indexes_pages_and_appends_app_llms_txt() {
         "{text}"
     );
     assert!(
-        text.contains("- `GET, POST /api/hello`: app/api/hello/route.rs"),
+        text.contains("- `GET, POST, HEAD /api/hello`: app/api/hello/route.rs"),
         "{text}"
     );
     // app/llms.txt is appended last.
@@ -368,7 +399,7 @@ async fn routes_json_is_gated_and_lists_every_route() {
     assert_eq!(layout["layouts"], rusty::json!(["app/layout.rs"]));
     let api = routes.iter().find(|r| r["path"] == "/api/hello").unwrap();
     assert_eq!(api["kind"], "route");
-    assert_eq!(api["methods"], rusty::json!(["GET", "POST"]));
+    assert_eq!(api["methods"], rusty::json!(["GET", "POST", "HEAD"]));
     assert_eq!(table["not_found"], "app/not_found.rs");
     assert_eq!(table["error"], "app/error.rs");
 }

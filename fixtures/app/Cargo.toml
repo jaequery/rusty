@@ -14,5 +14,6 @@ serde.workspace = true
 rusty-build.workspace = true
 
 [dev-dependencies]
+rusty = { workspace = true, features = ["db", "test"] }
 tokio = { workspace = true }
 futures-util.workspace = true

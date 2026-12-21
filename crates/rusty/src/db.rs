@@ -113,10 +113,55 @@ pub struct Db {
 /// Fails with `RUSTY-E087` when the database cannot be opened (natively) or the
 /// `DB` binding is missing (on Workers).
 pub fn db() -> Result<Db> {
+    #[cfg(all(feature = "test", not(target_arch = "wasm32")))]
+    if let Some(db) = testing::current() {
+        return Ok(db);
+    }
     backend::open()
 }
 
+/// The per-test databases of `rusty::test::db()`: while one is alive, [`db`] on its thread
+/// returns it instead of the app's database file.
+#[cfg(all(feature = "test", not(target_arch = "wasm32")))]
+pub(crate) mod testing {
+    use std::cell::RefCell;
+
+    use super::Db;
+    use crate::error::Result;
+
+    thread_local! {
+        static STACK: RefCell<Vec<Db>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn current() -> Option<Db> {
+        STACK.with(|s| s.borrow().last().cloned())
+    }
+
+    /// A fresh in-memory SQLite database with the `.sql` files of `dir` applied, installed
+    /// for this thread until [`pop`].
+    pub(crate) fn push(dir: &std::path::Path) -> Result<Db> {
+        let db = super::backend::open_memory()?;
+        super::backend::migrate(&db, dir)?;
+        STACK.with(|s| s.borrow_mut().push(db.clone()));
+        Ok(db)
+    }
+
+    pub(crate) fn pop(db: &Db) {
+        STACK.with(|s| {
+            let mut stack = s.borrow_mut();
+            if let Some(i) = stack.iter().rposition(|d| d.same(db)) {
+                stack.remove(i);
+            }
+        });
+    }
+}
+
 impl Db {
+    #[cfg(all(feature = "test", not(target_arch = "wasm32")))]
+    pub(crate) fn same(&self, other: &Db) -> bool {
+        std::sync::Arc::ptr_eq(&self.conn, &other.conn)
+    }
+
     /// Runs a query and deserializes every row into `T`.
     pub async fn query<T: DeserializeOwned>(&self, sql: &str, params: &[Value]) -> Result<Vec<T>> {
         let rows = backend::query(self, sql, params).await?;
@@ -265,6 +310,16 @@ mod backend {
                 "[RUSTY-E087] database unavailable: {e}"
             ))),
         }
+    }
+
+    #[cfg(feature = "test")]
+    pub(super) fn open_memory() -> Result<Db> {
+        let conn = Connection::open_in_memory()
+            .and_then(|c| c.execute_batch("PRAGMA foreign_keys = ON;").map(|_| c))
+            .map_err(|e| Error::internal(format!("[RUSTY-E087] database unavailable: {e}")))?;
+        Ok(Db {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     pub(super) fn migrate(db: &Db, dir: &std::path::Path) -> Result<Vec<String>> {

@@ -1074,6 +1074,9 @@ The most common:
 | `RUSTY-E110` | `middleware.rs` outside `app/`'s root; `RUSTY-E112` an invalid `MATCHER` |
 | `RUSTY-E113` | `Next::Rewrite` to something that is not a path on this site |
 | `RUSTY-E114` | `set_response_header` with an invalid name or value, or a framework header |
+| `RUSTY-E130` | a test failed (`rusty test`) |
+| `RUSTY-E131` | a snapshot in `tests/snapshots/` does not match |
+| `RUSTY-E132` | a `rusty::test` response assertion failed |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -1538,6 +1541,22 @@ Invalid rewrite target. Fix: `Next::Rewrite` takes a path on this site starting 
 #### RUSTY-E114
 
 A response header could not be set. Fix: `set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework.
+
+#### RUSTY-E130
+
+A test failed. Fix: read the panic message and the file:line it names; run `rusty test -- <name>` to rerun one test.
+
+#### RUSTY-E131
+
+A snapshot does not match. Fix: if the new output is right, run `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` and commit tests/snapshots/; otherwise fix the page.
+
+#### RUSTY-E132
+
+A response assertion failed. Fix: compare the expected and actual values in the message; `res.text()` prints the whole body.
+
+#### RUSTY-E133
+
+Invalid CSS selector. Fix: use tags, `#id`, `.class`, `[attr]`, `[attr=value]`, `:first-child`, `:last-child`, ` `, `>`, `+`, `~` and `,`; select a list and index it instead of `:nth-child`.
 
 #### RUSTY-E500
 

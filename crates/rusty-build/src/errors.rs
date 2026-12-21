@@ -126,6 +126,11 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E112", "invalid MATCHER in middleware.rs", "write `pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last)"),
     e("RUSTY-E113", "invalid rewrite target", "`Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites"),
     e("RUSTY-E114", "a response header could not be set", "`set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework"),
+    // Testing (rusty::test, `rusty test`).
+    e("RUSTY-E130", "a test failed", "read the panic message and the file:line it names; run `rusty test -- <name>` to rerun one test"),
+    e("RUSTY-E131", "a snapshot does not match", "if the new output is right, run `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` and commit tests/snapshots/; otherwise fix the page"),
+    e("RUSTY-E132", "a response assertion failed", "compare the expected and actual values in the message; `res.text()` prints the whole body"),
+    e("RUSTY-E133", "invalid CSS selector", "use tags, `#id`, `.class`, `[attr]`, `[attr=value]`, `:first-child`, `:last-child`, ` `, `>`, `+`, `~` and `,`; select a list and index it instead of `:nth-child`"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),
     // view! and #[component].

@@ -34,6 +34,10 @@
 //! * `app/middleware.rs` runs before route matching for auth gates, redirects, rewrites
 //!   and response headers; see [`Next`].
 //!
+//! * Feature `test` adds [`test`](mod@test): send requests to the app in process (cookie
+//!   jar, CSRF, redirects), assert on the response with CSS selectors, snapshot its HTML
+//!   (`assert_snapshot!`) and give each test a fresh database.
+//!
 //! The core of this crate is runtime-agnostic. The `native` feature (on by default)
 //! adds the tokio + hyper server in `native`; the `workers` feature adds the
 //! Cloudflare Workers adapter in `workers` (wasm32). The `db` feature adds
@@ -66,6 +70,8 @@ mod secret;
 #[cfg(feature = "sessions")]
 pub mod session;
 mod stream;
+#[cfg(all(feature = "test", not(target_arch = "wasm32")))]
+pub mod test;
 mod view;
 
 #[cfg(feature = "db")]
@@ -134,6 +140,39 @@ macro_rules! routes {
     () => {
         include!(concat!(env!("OUT_DIR"), "/rusty_routes.rs"));
     };
+}
+
+/// Compares a response (or HTML) with its snapshot in `tests/snapshots/` (feature `test`).
+///
+/// `assert_snapshot!(res)` names the file after the test file and fn
+/// (`tests/snapshots/app__home_page.snap.html`); `assert_snapshot!("name", res)` names it.
+/// The HTML is normalized (one tag per line; CSRF tokens, hashed asset names, layout hashes
+/// and the build id masked). A missing snapshot is written (under `CI` it fails instead);
+/// a different one fails with `RUSTY-E131` and a diff. `RUSTY_UPDATE_SNAPSHOTS=1` accepts
+/// the new output. See [`test`](crate::test).
+#[cfg(all(feature = "test", not(target_arch = "wasm32")))]
+#[macro_export]
+macro_rules! assert_snapshot {
+    ($name:expr, $value:expr $(,)?) => {{
+        fn __rusty_snapshot_anchor() {}
+        $crate::test::snapshot::assert(
+            env!("CARGO_MANIFEST_DIR"),
+            file!(),
+            Some($name),
+            $crate::test::snapshot::type_name_of(__rusty_snapshot_anchor),
+            &$value,
+        )
+    }};
+    ($value:expr $(,)?) => {{
+        fn __rusty_snapshot_anchor() {}
+        $crate::test::snapshot::assert(
+            env!("CARGO_MANIFEST_DIR"),
+            file!(),
+            None,
+            $crate::test::snapshot::type_name_of(__rusty_snapshot_anchor),
+            &$value,
+        )
+    }};
 }
 
 #[doc(hidden)]

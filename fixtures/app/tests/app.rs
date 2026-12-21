@@ -30,137 +30,133 @@ fn plain(html: &str) -> String {
     out
 }
 
+// The tests below use `rusty::test` (the in-process client, selectors and assertions);
+// the rest of the file drives `App::handle` directly.
+
+fn client() -> rusty::test::TestApp {
+    rusty::test::app(app())
+}
+
 #[tokio::test]
 async fn static_route_renders_inside_root_layout() {
-    let res = get("/").await;
-    assert_eq!(res.status_code(), 200);
-    assert_eq!(
-        res.header_value("content-type"),
-        Some("text/html; charset=utf-8")
-    );
-    let html = plain(&res.body_text());
+    let res = client().get("/").await;
+    res.assert_status(200)
+        .assert_header("content-type", "text/html; charset=utf-8");
+    let html = plain(&res.text());
     assert!(
         html.starts_with("<!DOCTYPE html><html lang=\"en\">"),
         "{html}"
     );
-    assert!(
-        html.contains("<body data-layout=\"root\"><h1>Home</h1>"),
-        "{html}"
-    );
+    assert_eq!(res.select("body").attr("data-layout").as_deref(), Some("root"));
+    res.select("body > h1:first-child").assert_text("Home");
     // The page renders the real route table.
-    assert!(html.contains("<li>/blog/:slug</li>"), "{html}");
-    assert!(html.contains("<li>/api/hello</li>"), "{html}");
+    let routes = res.select("li").texts();
+    assert!(routes.contains(&"/blog/:slug".to_string()), "{routes:?}");
+    assert!(routes.contains(&"/api/hello".to_string()), "{routes:?}");
 }
 
 #[tokio::test]
 async fn dynamic_route_gets_params_and_nested_layouts() {
-    let html = plain(&get("/blog/hello%20world").await.body_text());
-    assert!(
-        html.contains(
-            "<body data-layout=\"root\"><div data-layout=\"blog\"><section class=\"card\"><h2>Post hello world</h2><p class=\"slug\">hello world</p></section></div></body>"
-        ),
-        "{html}"
+    let res = client().get("/blog/hello%20world").await;
+    let card = res.select("body[data-layout=root] > div[data-layout=blog] > section.card");
+    card.assert_count(1);
+    assert_eq!(
+        card.html(),
+        "<section class=\"card\"><h2>Post hello world</h2><p class=\"slug\">hello world</p></section>"
     );
 }
 
 #[tokio::test]
 async fn params_are_escaped() {
-    let html = get("/blog/%3Cscript%3E").await.body_text();
-    assert!(
-        html.contains("<p class=\"slug\">&lt;script&gt;</p>"),
-        "{html}"
-    );
-    assert!(!html.contains("<script>"), "{html}");
+    let res = client().get("/blog/%3Cscript%3E").await;
+    res.assert_contains("<p class=\"slug\">&lt;script&gt;</p>")
+        .assert_not_contains("<script>");
+    assert_eq!(res.select("p.slug").text(), "<script>");
 }
 
 #[tokio::test]
 async fn static_segment_beats_dynamic_and_trailing_slash_matches() {
-    let html = plain(&get("/blog/").await.body_text());
-    assert!(
-        html.contains("<div data-layout=\"blog\"><h1>Blog index</h1></div>"),
-        "{html}"
-    );
+    client()
+        .get("/blog/")
+        .await
+        .select("div[data-layout=blog] > h1")
+        .assert_text("Blog index");
 }
 
 #[tokio::test]
 async fn catch_all_and_route_groups() {
-    let html = get("/docs/a/b").await.body_text();
-    assert!(html.contains("<p>docs: a/b</p>"), "{html}");
-    let about = get("/about").await;
-    assert_eq!(about.status_code(), 200);
-    assert!(about.body_text().contains("<h1>About</h1>"));
+    let app = client();
+    app.get("/docs/a/b").await.assert_contains("<p>docs: a/b</p>");
+    app.get("/about")
+        .await
+        .assert_status(200)
+        .select("h1")
+        .assert_text("About");
 }
 
 #[tokio::test]
 async fn not_found_page_uses_root_layout() {
-    let res = get("/nope").await;
-    assert_eq!(res.status_code(), 404);
-    let html = plain(&res.body_text());
-    assert!(
-        html.contains("<body data-layout=\"root\"><h1 class=\"nf\">Nothing at /nope</h1>"),
-        "{html}"
-    );
+    let app = client();
+    let res = app.get("/nope").await;
+    res.assert_status(404);
+    res.select("body[data-layout=root] > h1.nf")
+        .assert_text("Nothing at /nope");
 
     // A page returning Error::not_found() renders the same page.
-    let res = get("/blog/missing").await;
-    assert_eq!(res.status_code(), 404);
-    assert!(res.body_text().contains("class=\"nf\""));
+    app.get("/blog/missing")
+        .await
+        .assert_status(404)
+        .assert_contains("class=\"nf\"");
 }
 
 #[tokio::test]
 async fn error_page_renders_failed_pages() {
-    let res = get("/broken").await;
-    assert_eq!(res.status_code(), 500);
-    assert!(res
-        .body_text()
-        .contains("<h1 class=\"err\">Failed: database is down</h1>"));
+    client()
+        .get("/broken")
+        .await
+        .assert_status(500)
+        .select("h1.err")
+        .assert_text("Failed: database is down");
 }
 
 #[tokio::test]
 async fn api_get_returns_json() {
-    let res = get("/api/hello?name=agent").await;
-    assert_eq!(res.status_code(), 200);
-    assert_eq!(res.header_value("content-type"), Some("application/json"));
-    assert_eq!(res.body_text(), r#"{"hello":"agent"}"#);
+    let res = client().get("/api/hello?name=agent").await;
+    res.assert_status(200)
+        .assert_header("content-type", "application/json");
+    assert_eq!(
+        res.json::<rusty::serde_json::Value>(),
+        rusty::json!({ "hello": "agent" })
+    );
 }
 
 #[tokio::test]
 async fn api_post_parses_json_and_reports_bad_input() {
-    let ok = send(Request::new(Method::Post, "/api/hello").with_body(r#"{"name":"rusty"}"#)).await;
-    assert_eq!(ok.status_code(), 200);
-    assert_eq!(ok.body_text(), r#"{"created":"rusty"}"#);
+    let app = client();
+    let ok = app.post("/api/hello").json(&rusty::json!({ "name": "rusty" })).await;
+    ok.assert_status(200);
+    assert_eq!(ok.text(), r#"{"created":"rusty"}"#);
 
-    let bad = send(Request::new(Method::Post, "/api/hello").with_body("not json")).await;
-    assert_eq!(bad.status_code(), 400);
-    assert!(
-        bad.body_text().contains("\"status\":400"),
-        "{}",
-        bad.body_text()
-    );
+    let bad = app.post("/api/hello").body("not json").await;
+    bad.assert_status(400).assert_contains("\"status\":400");
 }
 
 #[tokio::test]
 async fn api_methods_params_and_405() {
-    let res = get("/api/posts/42").await;
-    assert_eq!(res.body_text(), "post 42");
-    assert_eq!(
-        res.header_value("content-type"),
-        Some("text/plain; charset=utf-8")
-    );
-
-    let del = send(Request::new(Method::Delete, "/api/posts/42")).await;
-    assert_eq!(del.status_code(), 202);
-
-    let put = send(Request::new(Method::Put, "/api/posts/42")).await;
-    assert_eq!(put.status_code(), 405);
-    assert_eq!(put.header_value("allow"), Some("GET, DELETE"));
-
-    let head = send(Request::new(Method::Head, "/api/posts/42")).await;
-    assert_eq!(head.status_code(), 200);
+    let app = client();
+    app.get("/api/posts/42")
+        .await
+        .assert_header("content-type", "text/plain; charset=utf-8")
+        .assert_contains("post 42");
+    app.delete("/api/posts/42").await.assert_status(202);
+    app.put("/api/posts/42")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, DELETE");
+    let head = app.head("/api/posts/42").await;
+    head.assert_status(200);
     assert!(head.body_bytes().is_empty());
-
-    let post_page = send(Request::new(Method::Post, "/")).await;
-    assert_eq!(post_page.status_code(), 405);
+    app.post("/").await.assert_status(405);
 }
 
 #[test]

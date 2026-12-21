@@ -15,6 +15,7 @@ mod npm;
 mod project;
 mod routes;
 mod tailwind;
+mod test;
 mod workers;
 
 use std::process::ExitCode;
@@ -60,6 +61,18 @@ enum Command {
         /// Print a JSON report with coded diagnostics on stdout (native target)
         #[arg(long)]
         json: bool,
+    },
+    /// Run the app's tests (`cargo test`) and report failures as coded diagnostics
+    ///
+    /// Arguments go to `cargo test`: `rusty test home_page`, `rusty test --test app -- --nocapture`.
+    /// Write tests with `rusty::test` (feature `test`); RUSTY_UPDATE_SNAPSHOTS=1 accepts new snapshots.
+    Test {
+        /// Print one JSON event per line (building, build, test, done) with coded diagnostics
+        #[arg(long)]
+        json: bool,
+        /// Arguments for `cargo test` (a name filter, `--test app`, `-- --nocapture`)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Print the route table (the same JSON as /_rusty/routes.json with --json)
     Routes {
@@ -163,6 +176,7 @@ fn main() -> ExitCode {
             target: Target::Workers,
             json: true,
         } => Err("`--json` is not supported with `--target workers` yet".into()),
+        Command::Test { json, args } => test::run(json, &args),
         Command::Routes { json } => routes::run(json),
         Command::Doctor { json } => doctor::run(json),
         Command::Docker { json } => docker::run(json),

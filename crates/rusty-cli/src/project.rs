@@ -201,7 +201,8 @@ fn cargo(
     let status = child.wait().map_err(|e| e.to_string())?;
     let captured = stderr_thread.join().unwrap_or_default();
     if status.success() {
-        if subcommand == "check" {
+        // `check` and `test --no-run` produce no app binary to hand back.
+        if subcommand == "check" || subcommand == "test" {
             return Ok(BuildOutput {
                 binary: None,
                 errors: String::new(),

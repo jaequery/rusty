@@ -25,6 +25,9 @@ fetch = ["dep:ureq"]
 # Signed and encrypted cookies (`RUSTY_SECRET`) and `rusty::session`. On by default;
 # the browser build of islands turns it off with `default-features = false`.
 sessions = ["dep:hmac", "dep:sha2", "dep:chacha20poly1305", "dep:getrandom", "dep:base64"]
+# `rusty::test`: in-process requests, response assertions, snapshots and a fresh
+# database per test (with `db`). For `[dev-dependencies]`; needs no async runtime.
+test = []
 # `rusty::auth::{hash_password, verify_password}` (Argon2id).
 auth = ["sessions", "dep:argon2"]
 

@@ -9,7 +9,8 @@
 mod component;
 mod href;
 mod island;
-mod view;
+
+use rusty_build::view;
 
 use proc_macro::TokenStream;
 
@@ -32,13 +33,27 @@ use proc_macro::TokenStream;
 #[proc_macro]
 pub fn view(input: TokenStream) -> TokenStream {
     match syn::parse::<view::Nodes>(input) {
-        Ok(nodes) => view::expand(&nodes).into(),
+        Ok(nodes) => view::expand(&nodes, template_key().as_deref()).into(),
         Err(err) => {
             // A block, so several errors still form one valid expression.
             let errors = err.to_compile_error();
             quote::quote!({ #errors ::rusty::View::empty() }).into()
         }
     }
+}
+
+/// The hot-patch key of this `view!` call: the invoking file (canonical) and where the
+/// invocation ends. `None` when the compiler gives no source file (then debug builds get
+/// the plain code and the call is never hot-patched).
+fn template_key() -> Option<String> {
+    let span = proc_macro2::Span::call_site();
+    let file = span.local_file()?;
+    let file = std::fs::canonicalize(&file).unwrap_or(file);
+    let end = span.end();
+    if end.line == 0 {
+        return None;
+    }
+    Some(view::template_key(&file, end.line, end.column))
 }
 
 /// Turns `fn Card(title: String, children: View) -> View` into a component used as

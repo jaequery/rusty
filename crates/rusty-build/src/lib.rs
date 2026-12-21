@@ -34,6 +34,8 @@ use std::path::{Path, PathBuf};
 
 pub mod errors;
 mod typed;
+#[doc(hidden)]
+pub mod view;
 
 pub use typed::{
     lint_links, path_is_served, route_names, route_table, routes_module, LinkLint, RouteName,

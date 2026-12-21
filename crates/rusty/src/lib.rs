@@ -63,6 +63,7 @@ mod error;
 pub mod export;
 mod fiber;
 pub mod form;
+mod hot;
 mod href;
 mod http;
 mod island;
@@ -186,6 +187,7 @@ macro_rules! assert_snapshot {
 
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::hot::template;
     pub use crate::href::private as href;
     #[cfg(feature = "hydrate")]
     pub use crate::island::hydrate_island;

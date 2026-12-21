@@ -17,3 +17,6 @@ rusty-build.workspace = true
 rusty = { workspace = true, features = ["db", "test"] }
 tokio = { workspace = true }
 futures-util.workspace = true
+# tests/hot.rs: finds the template patches the way `rusty dev` does.
+rusty-build.workspace = true
+serde_json.workspace = true

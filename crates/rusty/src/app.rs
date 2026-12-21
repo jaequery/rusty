@@ -573,6 +573,10 @@ impl App {
                 state,
             );
         }
+        // `rusty dev`'s template patches: before middleware and routing.
+        if let Some(response) = crate::hot::endpoint(&req) {
+            return (StreamResponse::full(response), state);
+        }
         let csrf = crate::csrf::context(&req);
         if matches!(req.method(), Method::Get | Method::Head) {
             if let Some(response) = self.agent_file(&req) {

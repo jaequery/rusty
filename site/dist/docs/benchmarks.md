@@ -105,7 +105,26 @@ Method: 3 runs per page, each on a freshly started server; 3 s warmup then 10 s 
 - **Cores.** Node runs JavaScript on one thread per process, and the Next.js server here is one process. Rusty's server uses every core it is given (two here). The CPU-per-request column factors that out: it is total CPU time divided by requests served. Running Next.js as a cluster of processes would raise its throughput, at the cost of its memory per process.
 - **The machine.** The numbers above come from a cloud VM in a gVisor sandbox, whose user-space network stack slows every request on both sides. Absolute numbers on bare metal are higher. Trust the ratios more than the raw req/s.
 
-## Method
+## Dev loop
+
+How long from saving a file to the dev server serving the new HTML? `bench/devloop.mjs` edits the `/` page of both bench apps while their dev servers run (`rusty dev`, `next dev`), and polls `GET /` until the new text appears.
+
+Measured 2026-12-21 with `node bench/devloop.mjs` (5 runs per edit; median, min–max). Machine: unknown (4 CPUs, 16 GB), Linux 4.19.0-gvisor x64; rustc 1.100.1 (20ddd0171 2026-11-25); Node.js v24.22.3.
+
+| Edit on `/` | Rusty (`rusty dev`) | Next.js 16 (`next dev`) |
+| --- | --- | --- |
+| Markup: the `<h1>` text (Rusty: hot patch, no build) | **63 ms** (59–89) | **78 ms** (67–149) |
+| Code: the page title in `metadata()` (Rusty: cargo build + restart) | **3279 ms** (1752–7978) | **88 ms** (77–116) |
+
+Rusty's own step timing (`rusty dev --json`, medians):
+
+- markup: classify 52 ms (50 ms debounce included) · patch 1 ms · first byte 1 ms
+- code: classify 54 ms · build 3114 ms · restart 35 ms · first byte 3 ms
+
+The clock starts right before the file is written and stops when `GET /` returns the new text (polled every 5 ms), so it includes each tool's file watching and debounce.
+
+- **Markup edits skip the compiler.** Changing text, a class or other static markup inside `view!` is hot-patched into the running app: `rusty dev` re-reads the file, checks that only literal markup changed, and sends the new strings to the app. There is no `cargo build` and no restart. Expressions, control flow, components and code outside `view!` still rebuild, and so does a save that mixes both kinds.
+- **Code edits are a Rust build.** The page title lives in `metadata()`, Rust code, so `rusty dev` runs `cargo build` and restarts the app. The new template's lean dev profile (`debug = "line-tables-only"`) and `mold` (when installed) keep that short. This is the row where Next.js, which only re-bundles JavaScript, can win.
 
 The two apps are in `bench/rusty/` (Rusty from this checkout, release build, client navigation on) and `bench/next/` (Next.js 16.4.6, React 19.3.0, `next build` with `output: "standalone"`, served by `node server.js`). Both render the same markup, link the same stylesheet and read the same 100 rows (`bench/seed.sql`) from SQLite: `rusty::db` on one side, Node's built-in `node:sqlite` on the other. The data pages are `force-dynamic` in Next.js, so neither side caches them.
 
@@ -132,6 +151,13 @@ bench/run.sh                                              # about 10 minutes
 RUNS=1 DURATION=3 WARMUP=1 COLD_STARTS=2 bench/run.sh     # a quick smoke run
 ```
 
+The dev-loop table comes from a separate script:
+
+```sh
+node bench/devloop.mjs                    # Rusty and Next.js, 5 runs per edit
+NEXT=0 node bench/devloop.mjs             # Rusty only
+```
+
 It needs Linux, Node.js 22.13 or newer and a Rust toolchain. The settings (runs, duration, concurrency, CPU pinning) are in `bench/README.md`. It is not part of CI, because shared runners are too noisy to compare. The `bench` GitHub workflow runs it on demand and uploads the results.
 
 [← Previous
@@ -142,7 +168,7 @@ On this page
 
 - [Results](#results)
 - [Reading the numbers](#reading-the-numbers)
-- [Method](#method)
+- [Dev loop](#dev-loop)
 - [Run it yourself](#run-it-yourself)
 
 Agents: request this page with Accept: text/markdown.

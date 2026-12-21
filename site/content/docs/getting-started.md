@@ -26,7 +26,14 @@ cd my-app
 rusty dev                                 # http://localhost:3000
 ```
 
-The first build compiles dependencies (about a minute). After that, saving a file rebuilds in about a second and reloads the browser. The welcome page draws your real files and routes, straight from the route table.
+The first build compiles dependencies (about a minute). After that, saving a file reloads the browser. An edit that only changes `view!` markup (text, classes, static elements) is hot-patched into the running app in a few milliseconds, with no build. Any other edit rebuilds in a few seconds. `rusty dev` prints how long each step took:
+
+```
+rusty dev: Edited app/page.rs → hot-patched 1 template in 61 ms (classify 55 · patch 3 · first byte 2 ms)
+rusty dev: Edited app/page.rs → reloaded in 1830 ms (classify 52 · build 1700 · restart 40 · first byte 4 ms)
+```
+
+Markup edits inside `src/islands.rs` always rebuild, because islands are also compiled to WebAssembly. `rusty doctor` checks the settings that keep rebuilds fast: the dev profile `rusty new` writes, the linker (`rusty dev` links through `mold -run` when mold is installed) and Cranelift (nightly only, so never used). The welcome page draws your real files and routes, straight from the route table.
 
 ## Your first page
 
@@ -70,7 +77,7 @@ Shared code (components, data access) goes in `src/` modules declared in `src/li
 | Command | What it does |
 |---|---|
 | `rusty new <name> [--template minimal\|blog\|api-sqlite]` | create a project |
-| `rusty dev [--port 3000] [--json]` | dev server with live reload and an error overlay |
+| `rusty dev [--port 3000] [--json]` | dev server with live reload, hot-patched `view!` markup and an error overlay |
 | `rusty build [--json]` | minified CSS plus a release binary |
 | `rusty docker [--json]` | print the `docker build` / `docker run` commands for the project's Dockerfile |
 | `rusty start [--port 3000]` | run the release build |

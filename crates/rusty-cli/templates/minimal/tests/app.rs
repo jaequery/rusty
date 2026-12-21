@@ -6,13 +6,12 @@ use rusty::test;
 use {{crate_ident}}::app;
 
 #[tokio::test]
-async fn home_page_renders_the_route_table() {
+async fn home_page_says_hello() {
     let app = test::app(app());
     let res = app.get("/").await;
     res.assert_status(200)
-        .assert_header("content-type", "text/html; charset=utf-8")
-        .assert_contains("/api/hello");
-    assert!(res.select("h1").exists());
+        .assert_header("content-type", "text/html; charset=utf-8");
+    assert_eq!(res.select("h1").text(), "Hello, world!");
 }
 
 #[tokio::test]

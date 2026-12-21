@@ -13,5 +13,5 @@ errors). Tests: `fixtures/app/tests/app.rs`.
 | `curl -s -o /dev/null -w '%{http_code}' $URL/nope` | 404 (default page, or `app/not_found.rs` if present) |
 | Add `app/x/page.rs` with `fn page()` (not `pub`) | build fails: `[RUSTY-E004] app/x/page.rs:N` in `dev.log` and in the overlay |
 
-Side effects: every added or removed file under `app/` triggers a rebuild. The welcome page route list and
-file tree update after the reload.
+Side effects: every added or removed file under `app/` triggers a rebuild. `rusty routes` and
+`/_rusty/routes.json` show the new table after the reload.

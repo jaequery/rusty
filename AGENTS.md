@@ -62,8 +62,10 @@ crates/
                          the JS island demo (js/chart.ts, /chart, package.json + package-lock.json)
     templates/blog/      overlay: content/posts/*.md, src/posts.rs, src/markdown.rs, /blog/[slug]
     templates/api-sqlite/  overlay: migrations/0001_init.sql, src/items.rs, app/api/items/ CRUD
+    templates/i18n/      overlay: rusty.toml (en, fr), messages/*.toml, app/ pages using t!, a language switcher
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
 scripts/check-templates.sh   CI: `rusty new` every template, build, serve, GET / = 200 plus per-template checks
+                             (i18n: `/` English, `/fr` French, the switcher links, cookie/Accept-Language)
 scripts/export-site.sh       `rusty build --static` of site/ into site/dist/ (committed): what Fredrin hosting serves
 bench/              Rusty vs Next.js on the same five pages (bench/rusty: own [workspace]; bench/next: pinned
                     Next.js); bench/run.sh → bench/results/latest.{json,md}, shown on /docs/benchmarks.

@@ -22,6 +22,7 @@ Core
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
 - [Navigation](/docs/navigation)
 - [Islands](/docs/islands)
@@ -114,7 +115,7 @@ Middleware runs before the [page cache](/docs/caching) is read, on every request
 Cookies and sessions](/docs/cookies-and-sessions)
 [Next →
 
-Forms and Server Actions](/docs/forms)
+Internationalization](/docs/i18n)
 
 On this page
 
@@ -144,8 +145,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

@@ -22,6 +22,7 @@ Core
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
 - [Navigation](/docs/navigation)
 - [Islands](/docs/islands)
@@ -160,7 +161,7 @@ With JavaScript on, POST forms to this site are sent with `fetch`. While the req
 
 [← Previous
 
-Middleware](/docs/middleware)
+Internationalization](/docs/i18n)
 [Next →
 
 Navigation](/docs/navigation)
@@ -195,8 +196,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

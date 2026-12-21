@@ -104,8 +104,7 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
     let key_span = input.key.span();
     let key = input.key.value();
     let config = config(key_span)?;
-    let catalogs =
-        i18n::load_catalogs(&config).map_err(|e| syn::Error::new(key_span, e.to_string()))?;
+    let catalogs = cached_catalogs(&config).map_err(|e| syn::Error::new(key_span, e))?;
     if catalogs.is_empty() {
         return Err(syn::Error::new(
             key_span,
@@ -307,6 +306,37 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
             }
         }
     })
+}
+
+/// The catalogs of `config`, parsed once per compiler process while the files are unchanged
+/// (every `t!` of a crate would otherwise re-read and re-parse them).
+fn cached_catalogs(config: &Config) -> Result<Vec<Catalog>, String> {
+    use std::sync::Mutex;
+    type Stamp = Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)>;
+    static CACHE: Mutex<Option<(Stamp, Vec<Catalog>)>> = Mutex::new(None);
+    let stamp: Stamp = std::iter::once(config.root.join(i18n::MESSAGES_DIR))
+        .chain(config.locales.iter().map(|l| {
+            config
+                .root
+                .join(i18n::MESSAGES_DIR)
+                .join(format!("{l}.toml"))
+        }))
+        .map(|p| {
+            let meta = std::fs::metadata(&p)
+                .ok()
+                .and_then(|m| Some((m.modified().ok()?, m.len())));
+            (p, meta)
+        })
+        .collect();
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((s, catalogs)) = cache.as_ref() {
+        if *s == stamp {
+            return Ok(catalogs.clone());
+        }
+    }
+    let catalogs = i18n::load_catalogs(config).map_err(|e| e.to_string())?;
+    *cache = Some((stamp, catalogs.clone()));
+    Ok(catalogs)
 }
 
 fn capitalize(s: &str) -> String {

@@ -22,6 +22,7 @@ Core
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
 - [Navigation](/docs/navigation)
 - [Islands](/docs/islands)
@@ -81,6 +82,9 @@ Cookies with secure defaults, signed and encrypted cookies, sessions in a cookie
 [Middleware
 
 app/middleware.rs runs before routes: auth gates, redirects, rewrites and response headers, with a MATCHER.](/docs/middleware)
+[Internationalization
+
+Locales in rusty.toml: every page under /{locale}/, locale detection, compile-time checked t! messages with plurals, and hreflang.](/docs/i18n)
 [Forms and Server Actions
 
 Server Actions in page.rs: form and multipart parsing, uploads, field errors, 303 redirects, cross-site protection and no-reload submits.](/docs/forms)
@@ -142,8 +146,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

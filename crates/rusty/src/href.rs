@@ -42,7 +42,7 @@ impl Href {
     /// prefix it has is replaced, `/fr/about` → `/about` for the unprefixed default locale.
     /// Page links from `routes::…` and `href!` already carry the current locale; use this
     /// for a language switcher: `routes::home().locale("fr")`. An unknown locale, or an app
-    /// without locales, leaves the link as it is (in debug builds an unknown locale panics).
+    /// without locales, leaves the link as it is (an unknown locale is logged, `RUSTY-E157`).
     pub fn locale(self, locale: &str) -> Self {
         let Some(config) = crate::i18n::current()
             .map(|(c, _)| c)
@@ -51,9 +51,9 @@ impl Href {
             return self;
         };
         let Some(locale) = config.find(locale) else {
-            debug_assert!(
-                false,
-                "Href::locale: `{locale}` is not one of the app's locales {:?}",
+            eprintln!(
+                "rusty: [RUSTY-E157] Href::locale: `{}` is not one of the app's locales {:?}; the link is unchanged",
+                locale.escape_debug(),
                 config.locales()
             );
             return self;

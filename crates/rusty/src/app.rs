@@ -12,8 +12,9 @@ use crate::cache;
 use crate::error::{Error, Result};
 use crate::http::{percent_decode, Method, Request, Response};
 use crate::island::IslandAssets;
-use crate::js::{JsModule, Scripts};
+use crate::js::JsModule;
 use crate::metadata::{inject_head, Metadata};
+use crate::nav::Scripts;
 use crate::stream::{
     self, BodyStream, Mode, Registry, RenderNotes, Scoped, SectionErrors, SharedRegistry,
     StreamResponse,
@@ -246,7 +247,9 @@ pub struct App {
     not_found: Option<PageFn>,
     error: Option<ErrorPageFn>,
     error_section: Option<ErrorPageFn>,
-    scripts: Scripts,
+    islands: Option<IslandAssets>,
+    js_modules: &'static [JsModule],
+    spa: bool,
     llms_txt: Option<&'static str>,
     routes_json: Option<&'static str>,
 }
@@ -281,7 +284,9 @@ impl App {
             not_found: None,
             error: None,
             error_section: None,
-            scripts: Scripts::default(),
+            islands: None,
+            js_modules: &[],
+            spa: true,
             llms_txt: None,
             routes_json: None,
         }
@@ -316,26 +321,45 @@ impl App {
     /// Serves islands with these browser assets: pages whose HTML contains a
     /// `<rusty-island>` get the loader script; other pages get no JavaScript.
     pub fn with_islands(mut self, assets: IslandAssets) -> Self {
-        self.scripts.islands = Some(assets);
+        self.islands = Some(assets);
         self
+    }
+
+    /// Turns client navigation on (the default) or off. When on, every HTML page loads
+    /// `/_rusty/nav.js`, which swaps same-site pages in place instead of reloading the
+    /// document (see `crate::nav`). Off: pages ship no navigation script and links are
+    /// plain links. One page or link opts out with `data-rusty-reload` instead.
+    pub fn spa(mut self, on: bool) -> Self {
+        self.spa = on;
+        self
+    }
+
+    /// The scripts added to HTML pages: the islands loader, the JS islands loader and the
+    /// navigation runtime.
+    fn scripts(&self) -> Scripts {
+        Scripts {
+            islands: self.islands,
+            js: self.js_modules,
+            nav: self.spa,
+        }
     }
 
     /// The island assets, when `rusty dev` or `rusty build` compiled `src/islands.rs`.
     pub fn islands(&self) -> Option<&IslandAssets> {
-        self.scripts.islands.as_ref()
+        self.islands.as_ref()
     }
 
     /// Serves JS islands with these bundled modules (from `js/`, built into `.rusty/js/`):
     /// pages whose HTML contains a `<rusty-js>` get the JS island loader; other pages get no
     /// JavaScript. Set by the generated `app()`.
     pub fn with_js_modules(mut self, modules: &'static [JsModule]) -> Self {
-        self.scripts.js = modules;
+        self.js_modules = modules;
         self
     }
 
     /// The bundled JS modules, when `rusty dev` or `rusty build` bundled `js/`.
     pub fn js_modules(&self) -> &'static [JsModule] {
-        self.scripts.js
+        self.js_modules
     }
 
     /// Uses `section` (`app/error.rs` without layouts) when a `<Suspense>` section
@@ -376,7 +400,7 @@ impl App {
         req.manifest = Some(self.manifest);
         let is_head = *req.method() == Method::Head;
         if matches!(req.method(), Method::Get | Method::Head) {
-            if let Some(response) = self.agent_file(req.path()) {
+            if let Some(response) = self.agent_file(&req) {
                 return StreamResponse::full(if is_head {
                     response.body(Vec::new())
                 } else {
@@ -447,9 +471,10 @@ impl App {
         }
     }
 
-    /// `/llms.txt` and `/_rusty/routes.json`.
-    fn agent_file(&self, path: &str) -> Option<Response> {
-        match path {
+    /// `/llms.txt`, `/_rusty/routes.json` and `/_rusty/nav.js`.
+    fn agent_file(&self, req: &Request) -> Option<Response> {
+        match req.path() {
+            crate::nav::NAV_SCRIPT_PATH => Some(crate::nav::serve(req)),
             "/llms.txt" => self.llms_txt.map(|text| {
                 Response::new(200)
                     .header("content-type", "text/plain; charset=utf-8")
@@ -479,7 +504,7 @@ impl App {
         };
         let is_head = *req.method() == Method::Head;
         if !stream::has_pending(&reg) {
-            self.scripts.inject(&mut html);
+            self.scripts().inject(&mut html);
             let response = Response::html(html);
             return StreamResponse::full(if is_head {
                 response.body(Vec::new())
@@ -490,7 +515,7 @@ impl App {
 
         let errors = SectionErrors::new(page.section_error.or(self.error_section), info.file);
         if !allow_stream || stream::wants_buffered(&req) {
-            let body = drive_buffered(html, reg, &req, &errors, self.scripts).await;
+            let body = drive_buffered(html, reg, &req, &errors, self.scripts()).await;
             let response = Response::html(body).header("x-rusty-render", "buffered");
             return StreamResponse::full(if is_head {
                 response.body(Vec::new())
@@ -511,7 +536,7 @@ impl App {
                 "streamed-in-order"
             },
         );
-        let scripts = self.scripts;
+        let scripts = self.scripts();
         let body = BodyStream::new(move |sink| async move {
             let req = req;
             stream::drive(html, reg, mode, &req, &errors, scripts, |c| sink.push(c)).await;
@@ -539,7 +564,7 @@ impl App {
             page,
             file: info.file,
             section_error,
-            scripts: self.scripts,
+            scripts: self.scripts(),
         };
         let key = cache::page_key(&req, markdown);
         // HEAD is rendered (and stored) as GET; `respond` drops the body.
@@ -911,7 +936,7 @@ impl App {
     fn html_response(&self, status: u16, view: View) -> Response {
         let mut html = view.into_string();
         add_doctype(&mut html);
-        self.scripts.inject(&mut html);
+        self.scripts().inject(&mut html);
         Response::html(html).status(status)
     }
 }

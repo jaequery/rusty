@@ -56,7 +56,8 @@ That renders `<rusty-js data-module="chart" data-props="{…}" class="h-64" styl
 
 ## What the browser gets
 
-- **Pages without a JS island ship no JavaScript.** A page that renders one gets a small module loader before `</body>` (streamed pages too).
+- **Pages without a JS island get no JS island code.** A page that renders one gets a small module loader before `</body>` (streamed pages too).
+- **Client navigation:** when a link swaps the page in place, JS islands in the removed content are unmounted and those in the new content are mounted.
 - When an element comes within 200 px of the viewport, the loader imports its module from `/_rusty/js/` and calls `mount(el, props)`. CSS the module imports (`import "leaflet/dist/leaflet.css"`) is bundled into a stylesheet that is linked first.
 - For client-side navigation, `window.rustyJs.unmount(root)` runs each mounted module's `unmount(el)` export and cleanup function, and `window.rustyJs.mount(root)` mounts new content.
 - Errors appear in the browser console: `RUSTY-H007` (module missing, not bundled, or no `mount` export) and `RUSTY-H008` (`mount` threw).

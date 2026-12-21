@@ -260,8 +260,8 @@ pub fn page(req: &Request) -> View {
   converts into `Error`. Move owned values in (clone `String`s out of `req` first).
 - Browsers with JavaScript see the `fallback`, and then the section is swapped in by a tiny inline script.
   Without JavaScript, and on the first visit, the response pauses at the section and continues in order,
-  so the page is correct without JavaScript. Bots, `HEAD` and `Accept: text/markdown` get the whole page at
-  once. The response header `x-rusty-render` says which happened (`streamed-in-order`,
+  so the page is correct without JavaScript. Bots, `HEAD`, `Accept: text/markdown` and client navigations
+  (`x-rusty-nav: 1`) get the whole page at once. The response header `x-rusty-render` says which happened (`streamed-in-order`,
   `streamed-out-of-order`, `buffered`).
 - If a section fails (`Err` or panic), the nearest `error.rs` renders in its place, without layouts, and the
   log shows `RUSTY-E050`. The status stays 200 because the shell was already sent.
@@ -362,6 +362,7 @@ owner's permission). It sends no cookies and downloads no assets.
 | `/AGENTS.md` | this file |
 | `/llms.txt` | an index of the docs, every page and every API route ([llms.txt](https://llmstxt.org) format). Always served. |
 | `/_rusty/routes.json` | the route table (same as `rusty routes --json`). Served under `rusty dev`; in production only with `RUSTY_EXPOSE_ROUTES=1`. |
+| `/_rusty/nav.js` | the client navigation script every page loads (see Client navigation). |
 | any page with `Accept: text/markdown` | the page converted to Markdown (headings, links, lists, tables, code), `content-type: text/markdown`. Pages send `Vary: Accept`. |
 
 `/_rusty/routes.json` looks like this. `kind` is `page`, `route` (API) or `layout`; `layouts` is the chain that wraps
@@ -535,9 +536,39 @@ On Workers:
   Return `Err` instead of panicking.
 - Keep the compressed Worker under 10 MB.
 
+## Client navigation
+
+Links navigate like a single-page app by default. Every HTML page loads `/_rusty/nav.js` (about 4 KB
+gzipped). A plain click on a same-site `<a href>` fetches the next page with `x-rusty-nav: 1`, keeps the
+layouts both pages share (and their islands, with their state), swaps in the rest, syncs `<title>` and
+the `metadata()` tags, and pushes the URL. With JavaScript off, links are normal links. You write
+nothing for it: plain `<a href>` and `<form method="get">` are enough.
+
+- **Layout boundaries.** Each layout's children are wrapped in
+  `<!--rusty-layout:app/x/layout.rs:<hash>-->…<!--/rusty-layout:…-->`. The hash covers the layout's own
+  markup, so a layout that renders differently on the next page (an active nav link) is replaced, and
+  one that renders the same stays. Do not strip these comments.
+- **Navigation requests** (`x-rusty-nav: 1`) are rendered buffered: `<Suspense>` sections arrive
+  resolved, no streaming.
+- **Prefetch** on hover, focus and touch (30 s); `data-rusty-prefetch` on a link prefetches it when it
+  scrolls into view, `data-rusty-prefetch="false"` never. Not with Save-Data, `rel="nofollow"` or other
+  origins.
+- **Back/forward** restore the page and its scroll position. New pages scroll to the top or `#hash`,
+  focus `<main>`, and the title is announced in an `aria-live` region.
+- **Falls back to a full load** on a 5xx, a non-HTML response, a network error, links to files
+  (`/report.pdf`), `target`, `download`, modifier keys, and pages whose `<html>`/`<body>` has
+  `data-rusty-reload`.
+- **Opt out:** `data-rusty-reload` on a link, a form, any element around them, or `<body>` in a layout;
+  `rusty::run(app().spa(false))` for the whole app (native).
+- **Forms:** GET forms navigate the same way. Other methods submit normally after a cancelable
+  `rusty:submit` event (`detail: { form, submitter, method, action }`) on the form.
+- **Scripts** inside swapped-in HTML run again on each visit. Code that must run after every navigation
+  listens for `rusty:navigate` on `document` (`detail: { url, status }`). `window.rusty.navigate(url)`
+  navigates from JavaScript.
+
 ## Islands
 
-Pages are server-rendered HTML with no JavaScript. For interactivity, write an **island**: a component
+Pages are server-rendered HTML with no JavaScript of their own (only the navigation script above). For interactivity, write an **island**: a component
 in `src/islands.rs` (or `src/islands/mod.rs`) marked `#[island]`. The server renders its HTML, then
 the browser hydrates it from WebAssembly compiled from the same Rust code. Only pages that render an
 island load anything: a small loader, then the WASM when the first island scrolls into view, and
@@ -646,14 +677,15 @@ pub fn page() -> View {
   `module` is required; `props` (any `Serialize` value, default `null`) and `class` are optional. Props
   are serialized with serde and attribute-escaped like island props. Outside `view!`:
   `JsIsland::new("chart", &props).class("h-64").children(view! { .. })`.
-- **Only pages that render a `<JsIsland>` load JavaScript:** one small loader before `</body>`. When an
+- **Only pages that render a `<JsIsland>` load JS island code:** one small loader before `</body>`. When an
   element comes within 200 px of the viewport, the loader imports its module from `/_rusty/js/` and calls
   `mount(el, props)`. If the module imports CSS (`import "leaflet/dist/leaflet.css"`), its stylesheet is
   added first.
 - **Module contract:** `export function mount(el, props)` (required); it may return a cleanup function.
-  `export function unmount(el)` is optional. For client-side navigation, `window.rustyJs.unmount(root)`
-  calls `unmount`/the cleanup of every island mounted under `root`, and `window.rustyJs.mount(root)`
-  mounts the islands in new content.
+  `export function unmount(el)` is optional. Client navigation calls both for you: JS islands in content
+  it removes are unmounted (`unmount(el)`, then the cleanup), and those in new content are mounted
+  (islands in kept layouts stay mounted). Custom code can do the same with `window.rustyJs.unmount(root)`
+  and `window.rustyJs.mount(root)`.
 - Files in `js/` whose name starts with `_` (`js/_shared.ts`) are shared modules, not entries. Entry
   names use letters, digits, `-` and `_` (`RUSTY-E106` otherwise).
 - **Bundling** uses a pinned esbuild ({{esbuild_version}}), downloaded once into the user cache and SHA-256

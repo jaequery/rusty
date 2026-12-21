@@ -11,6 +11,25 @@ async fn get(path: &str) -> Response {
     send(Request::get(path)).await
 }
 
+/// `html` without what client navigation adds to every page: the layout boundary
+/// markers and the `/_rusty/nav.js` script (both checked in the `nav_*` tests).
+fn plain(html: &str) -> String {
+    let mut out = html.to_string();
+    for (open, close) in [
+        ("<!--rusty-layout:", "-->"),
+        ("<!--/rusty-layout:", "-->"),
+        ("<script type=\"module\" src=\"/_rusty/nav.js", "</script>"),
+    ] {
+        while let Some(i) = out.find(open) {
+            let end = out[i..]
+                .find(close)
+                .map_or(out.len(), |j| i + j + close.len());
+            out.replace_range(i..end, "");
+        }
+    }
+    out
+}
+
 #[tokio::test]
 async fn static_route_renders_inside_root_layout() {
     let res = get("/").await;
@@ -19,7 +38,7 @@ async fn static_route_renders_inside_root_layout() {
         res.header_value("content-type"),
         Some("text/html; charset=utf-8")
     );
-    let html = res.body_text();
+    let html = plain(&res.body_text());
     assert!(
         html.starts_with("<!DOCTYPE html><html lang=\"en\">"),
         "{html}"
@@ -35,7 +54,7 @@ async fn static_route_renders_inside_root_layout() {
 
 #[tokio::test]
 async fn dynamic_route_gets_params_and_nested_layouts() {
-    let html = get("/blog/hello%20world").await.body_text();
+    let html = plain(&get("/blog/hello%20world").await.body_text());
     assert!(
         html.contains(
             "<body data-layout=\"root\"><div data-layout=\"blog\"><section class=\"card\"><h2>Post hello world</h2><p class=\"slug\">hello world</p></section></div></body>"
@@ -56,7 +75,7 @@ async fn params_are_escaped() {
 
 #[tokio::test]
 async fn static_segment_beats_dynamic_and_trailing_slash_matches() {
-    let html = get("/blog/").await.body_text();
+    let html = plain(&get("/blog/").await.body_text());
     assert!(
         html.contains("<div data-layout=\"blog\"><h1>Blog index</h1></div>"),
         "{html}"
@@ -76,7 +95,7 @@ async fn catch_all_and_route_groups() {
 async fn not_found_page_uses_root_layout() {
     let res = get("/nope").await;
     assert_eq!(res.status_code(), 404);
-    let html = res.body_text();
+    let html = plain(&res.body_text());
     assert!(
         html.contains("<body data-layout=\"root\"><h1 class=\"nf\">Nothing at /nope</h1>"),
         "{html}"
@@ -378,7 +397,7 @@ async fn stream_buffered_handle_places_sections_in_order() {
     let res = get("/stream?who=%3Cb%3E").await;
     assert_eq!(res.status_code(), 200);
     assert_eq!(res.header_value("x-rusty-render"), Some("buffered"));
-    let html = res.body_text();
+    let html = plain(&res.body_text());
     order(
         &html,
         &[
@@ -479,7 +498,7 @@ async fn stream_bots_markdown_and_head_are_buffered() {
         let markdown = req.header("accept") == Some("text/markdown");
         let res = app().handle_stream(req).await;
         assert!(!res.is_streaming());
-        let body = res.collect().await.body_text();
+        let body = plain(&res.collect().await.body_text());
         if markdown {
             // Buffered, every section resolved, then converted to Markdown.
             assert!(body.contains("\nSlow: world\n"), "{body}");
@@ -507,7 +526,7 @@ async fn stream_pages_without_sections_are_not_streamed() {
 async fn nested_error_rs_handles_failed_pages_below_it() {
     let res = get("/stream/broken").await;
     assert_eq!(res.status_code(), 500);
-    let html = res.body_text();
+    let html = plain(&res.body_text());
     assert!(
         html.contains("<body data-layout=\"root\"><p class=\"section-err\">Section failed: stream page broke</p></body>"),
         "{html}"
@@ -713,12 +732,13 @@ async fn js_island_pages_get_the_js_loader_and_others_do_not() {
             "</rusty-js>",
             "<script type=\"module\" data-rusty-js>",
             "{\"chart\":[\"/_rusty/js/chart-0a1b2c3d.js\",null],\"map\":[\"/_rusty/js/map-4e5f6a7b.js\",\"/_rusty/js/map-4e5f6a7b.css\"]}",
-            "R.mount();</script></body>",
+            "R.mount();</script>",
+            "</body>",
         ],
     );
-    // Pages without a JS island ship no JavaScript.
+    // Pages without a JS island ship no JS island code (only the navigation runtime).
     let home = app.handle(Request::get("/")).await.body_text();
-    assert!(!home.contains("<script"), "{home}");
+    assert!(!home.contains("data-rusty-js"), "{home}");
     assert!(!home.contains("/_rusty/js/"), "{home}");
 }
 
@@ -744,4 +764,133 @@ async fn js_island_in_a_streamed_section_gets_the_loader_at_the_end() {
     assert_eq!(html.matches("data-rusty-js").count(), 1, "{html}");
     // The shell alone did not have it: the loader came with the last chunks.
     assert!(!chunks[0].contains("data-rusty-js"), "{}", chunks[0]);
+}
+
+// Client navigation (`crates/rusty/src/nav.rs`).
+
+/// The layout boundary start markers of a page, outermost first.
+fn boundaries(html: &str) -> Vec<String> {
+    html.match_indices("<!--rusty-layout:")
+        .map(|(i, _)| {
+            let end = i + html[i..].find("-->").unwrap();
+            html[i + 4..end].to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn nav_layout_boundaries_wrap_each_layouts_children() {
+    let a = get("/blog/a").await.body_text();
+    let b = get("/blog/b").await.body_text();
+    let home = get("/").await.body_text();
+    let (ba, bb, bh) = (boundaries(&a), boundaries(&b), boundaries(&home));
+    assert_eq!(ba.len(), 2, "{a}");
+    assert!(ba[0].starts_with("rusty-layout:app/layout.rs:"), "{ba:?}");
+    assert!(
+        ba[1].starts_with("rusty-layout:app/blog/layout.rs:"),
+        "{ba:?}"
+    );
+    // Same layout markup on both posts: the client keeps both layouts and swaps the page.
+    assert_eq!(ba, bb);
+    // The root layout renders the same markup on `/`; the blog layout is not there.
+    assert_eq!(bh, ba[..1]);
+    // The markers sit directly around the children, and close in reverse order.
+    let root = &ba[0];
+    let blog = &ba[1];
+    assert!(a.contains(&format!("<body data-layout=\"root\"><!--{root}--><div data-layout=\"blog\"><!--{blog}--><section class=\"card\"><h2>Post a</h2>")), "{a}");
+    assert!(
+        a.contains(&format!(
+            "</section><!--/{blog}--></div><!--/{root}--><script"
+        )),
+        "{a}"
+    );
+    // Error and 404 pages are wrapped in the same layouts.
+    let nf = get("/nope").await.body_text();
+    assert_eq!(boundaries(&nf), ba[..1], "{nf}");
+}
+
+#[tokio::test]
+async fn nav_script_is_on_every_page_and_served() {
+    let tag = "<script type=\"module\" src=\"/_rusty/nav.js?v=";
+    for path in ["/", "/about", "/blog/x", "/nope", "/stream"] {
+        let html = get(path).await.body_text();
+        assert_eq!(html.matches(tag).count(), 1, "{path}: {html}");
+        assert!(
+            html.ends_with("data-rusty-nav></script></body></html>"),
+            "{path}: {html}"
+        );
+    }
+    // Streamed pages get it right before the held-back `</body></html>`.
+    let (_, chunks) = chunks(Request::get("/stream")).await;
+    assert!(chunks[chunks.len() - 2].contains(tag), "{chunks:?}");
+    assert_eq!(chunks.last().unwrap(), "</body></html>");
+    // Not in Markdown, not in API responses.
+    let md = send(Request::get("/about").with_header("accept", "text/markdown")).await;
+    assert!(!md.body_text().contains("nav.js"), "{}", md.body_text());
+    assert!(!get("/api/hello").await.body_text().contains("nav.js"));
+
+    let html = get("/").await.body_text();
+    let src = &html[html.find(tag).unwrap() + "<script type=\"module\" src=\"".len()..];
+    let src = &src[..src.find('"').unwrap()];
+    let js = get(src).await;
+    assert_eq!(js.status_code(), 200);
+    assert_eq!(
+        js.header_value("content-type"),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert_eq!(
+        js.header_value("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert!(js.body_text().contains("x-rusty-nav"));
+    assert_eq!(
+        get("/_rusty/nav.js").await.header_value("cache-control"),
+        Some("no-cache")
+    );
+
+    // `App::spa(false)`: no script.
+    let off = app()
+        .spa(false)
+        .handle(Request::get("/about"))
+        .await
+        .body_text();
+    assert!(!off.contains("nav.js"), "{off}");
+}
+
+#[tokio::test]
+async fn nav_requests_are_buffered_with_full_head() {
+    let req = Request::get("/stream").with_header("x-rusty-nav", "1");
+    let res = app().handle_stream(req).await;
+    assert!(
+        !res.is_streaming(),
+        "a navigation gets the whole page at once"
+    );
+    let res = res.collect().await;
+    assert_eq!(res.header_value("x-rusty-render"), Some("buffered"));
+    let html = plain(&res.body_text());
+    order(
+        &html,
+        &[
+            "<title>Stream · Fixture</title>",
+            "<p class=\"slow\">Slow: world</p>",
+            "<p class=\"fast\">fast</p>",
+            "<footer>end</footer></body></html>",
+        ],
+    );
+    assert!(!html.contains("<template"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+
+    // The `<head>` the client syncs: title, description and canonical from `metadata()`.
+    let req = Request::get("/blog/%3Cscript%3E%22x").with_header("x-rusty-nav", "1");
+    let html = send(req).await.body_text();
+    let head = &html[..html.find("</head>").unwrap()];
+    assert!(
+        head.contains("<title>&lt;script&gt;&quot;x · Fixture</title>"),
+        "{head}"
+    );
+    assert!(head.contains("<meta name=\"description\""), "{head}");
+    assert!(
+        head.contains("<link rel=\"canonical\" href=\"/blog/&lt;script&gt;&quot;x\">"),
+        "{head}"
+    );
 }

@@ -383,17 +383,17 @@ fn with_fallbacks(html: &str, fallbacks: &HashMap<usize, String>) -> String {
 
 /// Renders `shell` and its sections, calling `emit` with each chunk.
 ///
-/// The islands loader goes right before the held-back `</body></html>` when any chunk (the
-/// shell or a section) rendered a `<rusty-island>`, and the JS islands loader when one
-/// rendered a `<rusty-js>`. They are module scripts, so they run once the whole document
-/// has arrived.
+/// `scripts` go right before the held-back `</body></html>`: the islands loader when any
+/// chunk (the shell or a section) rendered a `<rusty-island>`, the JS islands loader when
+/// one rendered a `<rusty-js>`, and the navigation runtime. They are module scripts, so
+/// they run once the whole document has arrived.
 pub(crate) async fn drive(
     mut shell: String,
     reg: SharedRegistry,
     mode: Mode,
     req: &Request,
     errors: &SectionErrors,
-    scripts: crate::js::Scripts,
+    scripts: crate::nav::Scripts,
     mut emit: impl FnMut(String),
 ) {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -401,11 +401,10 @@ pub(crate) async fn drive(
     let seen_island = AtomicBool::new(false);
     let seen_js = AtomicBool::new(false);
     let seen = |chunk: &str| {
-        let (island, js) = scripts.wanted(chunk);
-        if island {
+        if scripts.islands.is_some() && chunk.contains("<rusty-island") {
             seen_island.store(true, Relaxed);
         }
-        if js {
+        if chunk.contains(crate::js::MARKER) {
             seen_js.store(true, Relaxed);
         }
     };
@@ -479,9 +478,9 @@ pub(crate) async fn drive(
             }
         }
     }
-    let loaders = scripts.loaders(seen_island.load(Relaxed), seen_js.load(Relaxed));
-    if !loaders.is_empty() {
-        emit(loaders);
+    let tail = scripts.tail(seen_island.load(Relaxed), seen_js.load(Relaxed));
+    if !tail.is_empty() {
+        emit(tail);
     }
     if !suffix.is_empty() {
         emit(suffix);
@@ -489,9 +488,10 @@ pub(crate) async fn drive(
 }
 
 /// Whether `req` must get a fully buffered page: `HEAD`, `Accept: text/markdown`,
+/// client navigations (`x-rusty-nav: 1`: the page is swapped in whole, see `crate::nav`)
 /// and crawlers / link-preview bots (by `User-Agent`).
 pub fn wants_buffered(req: &Request) -> bool {
-    if *req.method() == crate::http::Method::Head {
+    if *req.method() == crate::http::Method::Head || crate::nav::is_nav(req) {
         return true;
     }
     if req

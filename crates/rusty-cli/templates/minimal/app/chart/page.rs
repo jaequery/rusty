@@ -1,5 +1,5 @@
 //! An example JS island: js/chart.ts draws this chart with Chart.js (an npm package). This
-//! page loads its bundle; pages without a JS island (like the welcome page) ship no JavaScript.
+//! page loads its bundle; pages without a JS island (like the welcome page) load no JS island code.
 
 use rusty::prelude::*;
 

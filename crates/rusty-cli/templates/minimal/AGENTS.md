@@ -81,7 +81,6 @@ src/lib.rs                the app: declares modules and includes the route table
 src/main.rs               native entry point (`rusty::run(<crate>::app())`); rarely edited
 src/components.rs         starter components: Nav, Hero, Button, FeatureGrid, Card, CtaBand, Footer
 src/islands.rs            interactive components (#[island]); also compiled to WebAssembly (minimal template)
-src/welcome.rs            components for the welcome page (minimal template; delete when you replace it)
 public/                   static files served at / (public/favicon.svg → /favicon.svg); images for <Image>
 build.rs                  generates the route table from app/ on every build
 tests/app.rs              example tests (`rusty test`); snapshots go to tests/snapshots/ (commit them)
@@ -439,7 +438,7 @@ Design tokens live in the `@theme` block of `app/globals.css`: `--color-accent` 
 self-hosted in `public/fonts/`. Class names must appear literally in the source: build them with
 `if`/`match` choosing between complete strings, never by concatenating fragments.
 
-**Starter components.** `src/components.rs` has a polished set in the welcome page's style. Import them
+**Starter components.** `src/components.rs` has a polished set in the app's dark theme. Import them
 with `use crate::components::{Nav, Hero, Button, GhostButton, FeatureGrid, Feature, Card, CardGrid, CtaBand, Footer, Link};`:
 
 ```rust
@@ -1422,7 +1421,7 @@ with the design tokens, `src/components.rs`, `public/` with the fonts, this file
 
 | Template | What it adds |
 |---|---|
-| `minimal` (default) | the welcome page (`src/welcome.rs`, real data from the route table), `app/api/hello/route.rs`, an example island (`src/islands.rs`, `/counter`) and an example JS island (`js/chart.ts` with Chart.js from npm, `/chart`, `package.json` + `package-lock.json`) |
+| `minimal` (default) | a Hello World page at `/` (`app/page.rs`), `app/api/hello/route.rs`, an example island (`src/islands.rs`, `/counter`) and an example JS island (`js/chart.ts` with Chart.js from npm, `/chart`, `package.json` + `package-lock.json`) |
 | `blog` | Markdown posts in `content/posts/*.md`, the index at `/`, posts at `/blog/[slug]` with per-post metadata |
 | `api-sqlite` | `migrations/0001_init.sql`, CRUD routes in `app/api/items/`, a page at `/` listing the rows, `rusty::db` on |
 | `i18n` | `rusty.toml` with `en` and `fr`, `messages/en.toml` + `messages/fr.toml`, `/` and `/about` in both languages (`/fr`, `/fr/about`) read with `t!`, a language switcher in the root layout |

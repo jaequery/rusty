@@ -28,7 +28,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/api/items -d 'title=form' 
 ```
 
 Screenshot `/` of each template (desktop 1280 and mobile 390): the starter components (Nav, Hero,
-Card, FeatureGrid, CtaBand, Footer) should match the welcome page's look. To check restyling, change
+Card, FeatureGrid, CtaBand, Footer) should match the app's dark theme. To check restyling, change
 `--color-accent` in `$APP/app/globals.css`: buttons, links and highlights change on the next CSS event.
 
 ## Docker

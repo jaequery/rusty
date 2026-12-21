@@ -52,7 +52,7 @@ says what to check for each area:
 | `view!` macro: escaping, components, compile errors | [features/view.md](features/view.md) |
 | Dev reload: rebuild on save, SSE `reload`, error overlay | [features/dev-reload.md](features/dev-reload.md) |
 | Tailwind v4: pinned CLI, compiled utilities | [features/tailwind.md](features/tailwind.md) |
-| Welcome page (C2): real route table, screenshot | [features/welcome-page.md](features/welcome-page.md) |
+| Welcome page: Hello World at `/`, screenshot | [features/welcome-page.md](features/welcome-page.md) |
 | Metadata (`<head>` tags) and streaming SSR (`<Suspense>`, chunk timings, JS off) | [features/metadata-streaming.md](features/metadata-streaming.md) |
 | Agent tooling: `/llms.txt`, `/_rusty/routes.json`, Markdown pages, `rusty doctor/routes`, coded `--json` diagnostics | [features/agent-tooling.md](features/agent-tooling.md) |
 | Islands: `#[island]`, WASM hydration, no islands JS elsewhere, mismatch errors | [features/islands.md](features/islands.md) |

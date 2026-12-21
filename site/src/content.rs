@@ -196,8 +196,8 @@ pub const TEMPLATES: &[Template] = &[
     Template {
         name: "minimal",
         command: "rusty new my-app",
-        summary: "The default. One page, one layout, the global CSS, an example API route and island, plus the C2 welcome page that draws your real route table.",
-        files: &["app/layout.rs", "app/page.rs", "app/globals.css", "app/api/hello/route.rs", "src/welcome.rs", "src/components.rs", "Dockerfile", "AGENTS.md"],
+        summary: "The default. One page, one layout, the global CSS, an example API route and island, plus a Hello World page at /.",
+        files: &["app/layout.rs", "app/page.rs", "app/globals.css", "app/api/hello/route.rs", "src/components.rs", "Dockerfile", "AGENTS.md"],
         features: &["File routing", "Tailwind v4", "API route", "Workers-ready"],
         available: true,
     },

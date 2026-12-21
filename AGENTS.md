@@ -77,7 +77,7 @@ crates/
                     copies (builds, manifest.json) of public/ images; `RUSTY_IMAGES` for rusty-build (E158)
     src/npm.rs      `rusty add` / `rusty remove`, lockfile-frozen installs; npm, pnpm or bun (E100, E101)
     templates/minimal/   the base starter project (every template starts from it), embedded by build.rs:
-                         welcome page, src/components.rs (starter components), Dockerfile, .dockerignore,
+                         Hello World page, src/components.rs (starter components), Dockerfile, .dockerignore,
                          the JS island demo (js/chart.ts, /chart, package.json + package-lock.json),
                          the image demo (public/images/hero.jpg, /images) and app/opengraph_image.rs
     templates/blog/      overlay: content/posts/*.md, src/posts.rs, src/markdown.rs, /blog/[slug]
@@ -478,9 +478,9 @@ utilities, and fill it with the person's own content.
 - JS supply chain: the esbuild tarball is verified before it is unpacked or run; Rusty never adds flags
   that loosen the package manager's defaults (install scripts run only as it allows) and never talks to
   the registry for packages itself.
-- The welcome page (template `app/page.rs` + `src/welcome.rs`) must render real data from
-  `req.manifest()`, use Tailwind classes, and ship no client JavaScript of its own: no islands on it
-  (the template's example island lives on `/counter`); only the framework's `/_rusty/nav.js`.
+- The welcome page (template `app/page.rs`) is a plain Hello World: Tailwind classes with the theme
+  tokens, and no client JavaScript of its own: no islands on it (the template's example island lives
+  on `/counter`); only the framework's `/_rusty/nav.js`.
 
 ## Tests
 

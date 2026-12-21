@@ -33,7 +33,7 @@ rusty dev: Edited app/page.rs → hot-patched 1 template in 61 ms (classify 55 �
 rusty dev: Edited app/page.rs → reloaded in 1830 ms (classify 52 · build 1700 · restart 40 · first byte 4 ms)
 ```
 
-Markup edits inside `src/islands.rs` always rebuild, because islands are also compiled to WebAssembly. `rusty doctor` checks the settings that keep rebuilds fast: the dev profile `rusty new` writes, the linker (`rusty dev` links through `mold -run` when mold is installed) and Cranelift (nightly only, so never used). The welcome page draws your real files and routes, straight from the route table.
+Markup edits inside `src/islands.rs` always rebuild, because islands are also compiled to WebAssembly. `rusty doctor` checks the settings that keep rebuilds fast: the dev profile `rusty new` writes, the linker (`rusty dev` links through `mold -run` when mold is installed) and Cranelift (nightly only, so never used). `/` is a plain Hello World page: edit `app/page.rs` and save to make it yours.
 
 ## Your first page
 

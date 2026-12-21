@@ -1,0 +1,9 @@
+{
+  "name": "rust-next",
+  "private": true,
+  "description": "Deploys Rusty's site (site/, exported to site/dist/) to Fredrin hosting as Cloudflare Workers static assets. The framework itself is Rust: see README.md.",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/hosting-build.mjs"
+  }
+}

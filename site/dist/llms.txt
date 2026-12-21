@@ -1,0 +1,39 @@
+# rusty-site
+
+> Rusty's own site: the marketing page, the docs, the templates gallery and the changelog, built with Rusty. Every page is also served as Markdown: request it with `Accept: text/markdown`.
+
+## Docs
+
+- [AGENTS.md](/AGENTS.md): conventions, file layout, commands and the error index
+- [Route table](/_rusty/routes.json): every route with its methods, params, source file and layouts (under `rusty dev`, or with `RUSTY_EXPOSE_ROUTES=1`)
+
+## Pages
+
+- [/](/): app/page.rs
+- [/changelog](/changelog): app/changelog/page.rs
+- [/docs](/docs): app/docs/page.rs
+- `/docs/:slug`: app/docs/[slug]/page.rs (dynamic: replace `slug`)
+- [/templates](/templates): app/templates/page.rs
+
+## Rusty docs
+
+Every doc is also served as Markdown: request its URL with `Accept: text/markdown`.
+
+- [Getting started](/docs/getting-started): install the rusty CLI, create an app, run it and make your first page
+- [Routing](/docs/routing): pages, layouts, dynamic and catch-all segments, groups, API routes, 404 and error pages
+- [view! and components](/docs/view): quoted text, expressions, attributes, control flow, escaping and #[component]
+- [Data loading](/docs/data-loading): async pages and layouts, reading the request, errors with ?, API handlers
+- [Metadata](/docs/metadata): titles, descriptions, canonical URLs, Open Graph and Twitter tags through the layout chain
+- [Streaming](/docs/streaming): streaming SSR with <Suspense>, correct without JavaScript
+- [Caching](/docs/caching): ISR-style page cache (REVALIDATE, x-rusty-cache), revalidate_path/revalidate_tag, data cache, native and on Workers
+- [Islands](/docs/islands): interactive components compiled to WebAssembly (in progress)
+- [Styling with Tailwind](/docs/styling): Tailwind v4 through the pinned standalone CLI, tokens, fonts, rusty capture
+- [Database](/docs/database): rusty::db over SQLite natively and Cloudflare D1 on Workers, with SQL migrations
+- [Deploying](/docs/deploying): Fredrin hosting on Cloudflare Workers, the native server and Docker
+- [Agent tooling](/docs/agent-tooling): AGENTS.md, /llms.txt, /_rusty/routes.json, Markdown responses, rusty doctor --json
+- [Error index](/docs/error-index): every RUSTY-* error code with what it means and how to fix it
+
+## More
+
+- [Templates](/templates): the starter templates rusty new can create
+- [Changelog](/changelog): what changed, release by release

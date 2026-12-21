@@ -16,6 +16,7 @@ Build the CLI once from the repo root (`cargo build -p rusty-cli`), then, in `si
 | `../target/debug/rusty routes` | its route table |
 | `../target/debug/rusty build --target workers` | the Cloudflare Worker in `.rusty/workers/`, plus `wrangler.jsonc` |
 | `../target/debug/rusty preview --target workers` | the Worker under `wrangler dev` on :8787 |
+| `../scripts/export-site.sh` | the static export in `dist/` that Fredrin hosting serves; commit it after any change |
 
 ## Layout
 
@@ -34,6 +35,8 @@ content/changelog.md       the changelog
 src/content.rs             DOCS (slug, section, title, description), TEMPLATES, Markdown → HTML
 src/seo.rs                 per-page title, description, canonical, Open Graph and Twitter tags
 public/og/*.jpg            static Open Graph images (1200×630)
+examples/export.rs         static export: renders every page through app() into dist/ (run by scripts/export-site.sh)
+dist/                      the committed export, copied to the repo root's dist/ by `npm run build` and served
 build.rs                   route table, plus the error table for /docs/error-index from rusty_build::errors
 ```
 

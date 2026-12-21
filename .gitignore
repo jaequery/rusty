@@ -1,3 +1,8 @@
 /target
 **/target
 .rusty/
+
+# npm run build output for Fredrin hosting (a copy of site/dist/)
+/dist
+/node_modules
+/.wrangler

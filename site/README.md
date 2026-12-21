@@ -8,9 +8,30 @@ cargo build -p rusty-cli            # from the repo root, once
 cd site && ../target/debug/rusty dev
 ```
 
-## Deploying (Fredrin hosting, Cloudflare Workers)
+## Deploying (Fredrin hosting)
 
-The site builds and runs as a Cloudflare Worker:
+Fredrin hosts this repository as `rust-next` on Cloudflare Workers. Its builder runs JavaScript pipelines
+only (it cannot run cargo), so the site is exported to static files ahead of time and the export is
+committed:
+
+```sh
+scripts/export-site.sh           # from the repo root: CSS + every page → site/dist/ (commit it)
+npm run build                    # what the host runs: copies site/dist/ to dist/
+npx wrangler dev                 # serves dist/ like the host does, on http://127.0.0.1:8787
+```
+
+`examples/export.rs` renders every page in-process through `rusty_site::app()` (the home page, `/docs`,
+every doc, `/templates`, `/changelog`, `/llms.txt` and `404.html`) and copies `public/`, the CSS and
+`AGENTS.md`. The root `package.json` and `wrangler.jsonc` serve only `dist/` (no Worker script), so none
+of the repository's source is served. **Re-run `scripts/export-site.sh` and commit `site/dist/` whenever
+the site, its docs or the framework's error index change**, or the hosted site goes stale.
+
+A static host cannot negotiate content, so `Accept: text/markdown` answers HTML there; the full Rusty
+runtime still serves Markdown under `rusty dev` and the Worker build below.
+
+### As a Rusty Worker
+
+The site also builds and runs as a Cloudflare Worker with the full runtime:
 
 ```sh
 cd site
@@ -18,29 +39,6 @@ cd site
 ../target/debug/rusty preview --target workers    # wrangler dev on http://127.0.0.1:8787
 ```
 
-Under `rusty preview` every page, `/llms.txt`, Markdown responses, Open Graph images, fonts and the CSS
-answer 200, the same as under `rusty dev`. `wrangler.jsonc` (committed) is the standard shape
-`rusty build --target workers` writes: `main` `.rusty/workers/build/index.js`, `build.command`
-`rusty build --target workers`, `assets.directory` `.rusty/workers/assets`, and D1 bound as `DB` (unused
-by the site; Fredrin binds it at deploy).
-
-### Status: not live yet (blocked on a person's step)
-
-The site is not on Fredrin hosting yet, for these exact reasons (checked 2026-12-20):
-
-1. **The hosted app does not exist and cannot be created by a ticket Worker.** `GET
-   /api/v1/projects/rust-next/hosting` returns `hosted: false`, `app: null`, `deploys: []`. The Fredrin API
-   exposes no route to create the hosted app, start a deploy or run a dry build (only read, domains,
-   variables, S3 settings and logs). Creating hosting and deploying are taps in the Hosting app.
-2. **The builder's support for this project shape is unconfirmed.** Fredrin hosting documents JavaScript
-   pipelines only (Next.js via OpenNext, SvelteKit, Astro, Nuxt, React Router). This site needs a builder
-   that, from the `site/` directory, runs `rusty build --target workers`, which requires stable Rust with
-   the `wasm32-unknown-unknown` target, `worker-build` 0.9.0 (`cargo install worker-build --version 0.9.0
-   --locked`) and the `rusty` CLI (`cargo install --path crates/rusty-cli`). The Workers spike (RUST-0G0ZCP)
-   reached the same conclusion for any Rusty app.
-3. **The app lives in a subdirectory.** `wrangler.jsonc` is in `site/`, not at the repository root, so the
-   hosted app must be pointed at `site/` as its root directory.
-
-To finish: in the Hosting app, create the app for this project with `site/` as its root and deploy. If the
-builder cannot run Rust, the fallback is a build that ships the prebuilt `site/.rusty/workers/` output,
-which is a decision for the hosting side.
+`site/wrangler.jsonc` is the standard shape `rusty build --target workers` writes. Hosting it this way
+needs a builder with stable Rust, the `wasm32-unknown-unknown` target, `worker-build` 0.9.0 and the
+`rusty` CLI, which Fredrin hosting does not provide today.

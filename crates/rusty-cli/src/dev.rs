@@ -662,6 +662,31 @@ fn overlay(title: &str, detail: &str) -> String {
     )
 }
 
+/// `RUSTY_SECRET` for the app under `rusty dev`: the one in the environment, else a
+/// random one kept for this `rusty dev` run, so sessions survive rebuilds.
+pub(crate) fn dev_secret() -> String {
+    static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SECRET
+        .get_or_init(|| match std::env::var("RUSTY_SECRET") {
+            Ok(s) if !s.trim().is_empty() => s,
+            _ => {
+                eprintln!(
+                    "rusty: RUSTY_SECRET is not set; signed cookies and sessions use a random secret until `rusty dev` exits"
+                );
+                random_secret()
+            }
+        })
+        .clone()
+}
+
+/// 48 random bytes, base64: a secret for `RUSTY_SECRET`.
+pub(crate) fn random_secret() -> String {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 48];
+    getrandom::fill(&mut bytes).expect("rusty: the system random number generator failed");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -712,29 +737,4 @@ mod tests {
         assert!(page.contains("expected `&lt;/p&gt;`, found &lt;span&gt;"));
         assert!(page.contains("data-rusty-dev"));
     }
-}
-
-/// `RUSTY_SECRET` for the app under `rusty dev`: the one in the environment, else a
-/// random one kept for this `rusty dev` run, so sessions survive rebuilds.
-pub(crate) fn dev_secret() -> String {
-    static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    SECRET
-        .get_or_init(|| match std::env::var("RUSTY_SECRET") {
-            Ok(s) if !s.trim().is_empty() => s,
-            _ => {
-                eprintln!(
-                    "rusty: RUSTY_SECRET is not set; signed cookies and sessions use a random secret until `rusty dev` exits"
-                );
-                random_secret()
-            }
-        })
-        .clone()
-}
-
-/// 48 random bytes, base64: a secret for `RUSTY_SECRET`.
-pub(crate) fn random_secret() -> String {
-    use base64::Engine as _;
-    let mut bytes = [0u8; 48];
-    getrandom::fill(&mut bytes).expect("rusty: the system random number generator failed");
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }

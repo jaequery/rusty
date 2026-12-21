@@ -843,13 +843,15 @@ async fn apply_cookies(state: &SharedState, response: StreamResponse) -> StreamR
     let cookies = {
         let mut state = lock_state(state);
         state.sent = true;
-        let mut cookies = std::mem::take(&mut state.set_cookies);
+        let cookies = std::mem::take(&mut state.set_cookies);
+        // The session cookie the framework computed wins over one set by hand.
         #[cfg(feature = "sessions")]
-        {
-            // The session cookie the framework computed wins over one set by hand.
+        let cookies = {
+            let mut cookies = cookies;
             cookies.retain(|c| !session_cookies.iter().any(|s| s.same_slot(c)));
             cookies.extend(session_cookies);
-        }
+            cookies
+        };
         cookies
     };
     if cookies.is_empty() {

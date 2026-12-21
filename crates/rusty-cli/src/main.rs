@@ -42,7 +42,7 @@ enum Command {
     New {
         /// Project directory (and crate) name
         name: String,
-        /// Starter template: minimal, blog or api-sqlite
+        /// Starter template: minimal, blog, api-sqlite or i18n
         #[arg(long, default_value = "minimal")]
         template: String,
     },

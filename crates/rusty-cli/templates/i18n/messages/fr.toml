@@ -1,0 +1,17 @@
+# Messages en français : les mêmes clés que messages/en.toml.
+[nav]
+home = "Accueil"
+about = "À propos"
+language = "English"
+
+[home]
+eyebrow = "Une app, deux langues"
+title = "Bonjour de la part de {{name}}."
+lead = "Cette page est servie à / en anglais et à /fr en français. Son texte vient de messages/en.toml et messages/fr.toml via t!, vérifié à la compilation."
+languages = { one = "Disponible en {count} langue.", other = "Disponible en {count} langues." }
+cta = "Comment ça marche"
+
+[about]
+title = "Comment ça marche"
+body = "rusty.toml liste les langues. La langue vient de l'URL, puis du cookie rusty-locale, puis de l'Accept-Language du navigateur. Les liens la conservent, et chaque page reçoit des balises hreflang pour les moteurs de recherche."
+back = "Retour à l'accueil"

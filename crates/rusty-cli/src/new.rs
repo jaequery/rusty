@@ -1,4 +1,4 @@
-//! `rusty new <name> [--template minimal|blog|api-sqlite]`.
+//! `rusty new <name> [--template minimal|blog|api-sqlite|i18n]`.
 //!
 //! `templates/minimal/` is the base every project starts from. Other templates are
 //! overlays: their files are written over the base (replacing files with the same
@@ -59,6 +59,21 @@ pub const TEMPLATE_LIST: &[Template] = &[
             "package-lock.json",
         ],
         features: &["workers", "db"],
+    },
+    Template {
+        name: "i18n",
+        about: "English and French: rusty.toml locales, messages/*.toml read with t!, /fr/ URLs and a language switcher",
+        drop: &[
+            "src/welcome.rs",
+            "src/islands.rs",
+            "app/api/hello/route.rs",
+            "app/counter/page.rs",
+            "app/chart/page.rs",
+            "js/chart.ts",
+            "package.json",
+            "package-lock.json",
+        ],
+        features: &["workers"],
     },
 ];
 

@@ -1,0 +1,3 @@
+# The locales the `t!` UI tests compile against (RUSTY_I18N_ROOT points here).
+[i18n]
+locales = ["en", "fr"]

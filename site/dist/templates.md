@@ -63,6 +63,23 @@ $ rusty new my-api --template api-sqlite
 
 rusty::db Migrations D1
 
+template ● available
+
+## i18n
+
+English at / and French at /fr: locales in rusty.toml, messages read with a compile-time checked t!, hreflang tags and a language switcher.
+
+$ rusty new my-site --template i18n
+
+- · rusty.toml
+- · messages/en.toml
+- · messages/fr.toml
+- · app/layout.rs
+- · app/page.rs
+- · app/about/page.rs
+
+Locales t! messages hreflang
+
 Every template also ships the starter components in `src/components.rs`, styled by the `@theme` tokens, and a multi-stage Dockerfile. See [Getting started](/docs/getting-started).
 
 [rusty](/)
@@ -83,8 +100,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

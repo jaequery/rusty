@@ -33,6 +33,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub mod errors;
+pub mod i18n;
 mod typed;
 #[doc(hidden)]
 pub mod view;
@@ -235,6 +236,8 @@ pub struct Scan {
     pub islands: Option<(String, String)>,
     /// Bundled JS entries in `.rusty/js/`, by name: `(name, js file, css file)`.
     pub js: Vec<(String, String, Option<String>)>,
+    /// `[i18n]` from `rusty.toml`, if the app has locales.
+    pub i18n: Option<i18n::Config>,
 }
 
 /// The bundled JS entries (`(name, js, css)` file names in `.rusty/js/`), if `rusty dev` or
@@ -320,6 +323,8 @@ pub fn generate() {
         PathBuf::from(std::env::var("OUT_DIR").expect("rusty-build: run from build.rs (OUT_DIR)"));
     println!("cargo:rerun-if-changed=app");
     println!("cargo:rerun-if-changed=public");
+    println!("cargo:rerun-if-changed={}", i18n::CONFIG_FILE);
+    println!("cargo:rerun-if-changed={}", i18n::MESSAGES_DIR);
     let scanned = scan(&root).map(|mut scan| {
         if let Ok(name) = std::env::var("CARGO_PKG_NAME") {
             scan.name = name;
@@ -442,6 +447,12 @@ pub fn scan(root: &Path) -> Result<Scan, BuildError> {
     scan.routes
         .sort_by(|a, b| a.path.cmp(&b.path).then(a.file.cmp(&b.file)));
     typed::check_params_types(&scan)?;
+    scan.i18n = i18n::load_config(root)?;
+    if let Some(config) = &scan.i18n {
+        i18n::check_routes(config, &scan.routes)?;
+        // Checked here so a broken catalog fails the build even before a `t!` reads it.
+        i18n::load_catalogs(config)?;
+    }
     Ok(scan)
 }
 
@@ -1191,7 +1202,7 @@ pub fn routes_json(scan: &Scan) -> String {
             .map(|_| Value::String(format!("app/{name}")))
             .unwrap_or(Value::Null)
     };
-    let table = json!({
+    let mut table = json!({
         "app": scan.name,
         "routes": entries.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
         "not_found": special(&scan.not_found, "not_found.rs"),
@@ -1202,6 +1213,13 @@ pub fn routes_json(scan: &Scan) -> String {
             "async": m.sig.is_async,
         })),
     });
+    if let Some(config) = &scan.i18n {
+        table["i18n"] = json!({
+            "locales": config.locales,
+            "default_locale": config.default_locale,
+            "prefix_default": config.prefix_default,
+        });
+    }
     serde_json::to_string_pretty(&table).unwrap_or_default() + "\n"
 }
 
@@ -1255,6 +1273,26 @@ pub fn llms_txt(scan: &Scan) -> String {
         for r in apis {
             let methods: Vec<&str> = r.methods.iter().map(|(m, _)| m.as_str()).collect();
             let _ = writeln!(out, "- `{} {}`: {}", methods.join(", "), r.path, r.file);
+        }
+    }
+    if let Some(config) = &scan.i18n {
+        out.push_str("\n## Locales\n\n");
+        for l in &config.locales {
+            let prefix = if *l == config.default_locale && !config.prefix_default {
+                "/".to_string()
+            } else {
+                format!("/{l}/")
+            };
+            let default = if *l == config.default_locale {
+                " (default)"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "- `{l}`{default}: every page under `{prefix}`; this index with its links: [{}llms.txt]({}llms.txt)",
+                prefix, prefix
+            );
         }
     }
     if let Some(extra) = scan.llms_extra.as_deref().filter(|e| !e.trim().is_empty()) {
@@ -1570,6 +1608,14 @@ pub fn codegen(scan: &Scan) -> String {
             } else {
                 String::new()
             }
+        );
+    }
+
+    if let Some(config) = &scan.i18n {
+        let _ = write!(
+            extra,
+            ".with_i18n({{ static I18N: ::rusty::I18n = {}; &I18N }})",
+            config.codegen()
         );
     }
 

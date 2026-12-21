@@ -272,9 +272,13 @@ async fn unsafe_response_headers_are_dropped_and_vary_is_merged() {
     assert_eq!(res.header_value("x-bad"), None);
     assert!(res.header_values("set-cookie").is_empty());
 
-    // `Vary: Accept` (Markdown negotiation) survives a middleware `vary`.
+    // `Vary: Accept` (Markdown negotiation) survives a middleware `vary` (`Cookie`, merged
+    // without a duplicate into the locale sources the fixture's unprefixed pages vary on).
     let res = get("/mw/vary").await;
-    assert_eq!(res.header_value("vary"), Some("Accept, Cookie"));
+    assert_eq!(
+        res.header_value("vary"),
+        Some("Accept, Cookie, Accept-Language")
+    );
 }
 
 #[tokio::test]

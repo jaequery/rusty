@@ -361,6 +361,7 @@ pub struct App {
     llms_txt: Option<&'static str>,
     routes_json: Option<&'static str>,
     middleware: Option<Middleware>,
+    i18n: Option<&'static crate::i18n::I18n>,
 }
 
 impl App {
@@ -399,7 +400,22 @@ impl App {
             llms_txt: None,
             routes_json: None,
             middleware: None,
+            i18n: None,
         }
+    }
+
+    /// Serves every page in each of `config`'s locales (`/fr/about`) and detects the
+    /// locale of unprefixed URLs. Set by the generated `app()` from `[i18n]` in
+    /// `rusty.toml`; see [`crate::i18n`].
+    pub fn with_i18n(mut self, config: &'static crate::i18n::I18n) -> Self {
+        crate::i18n::install(config);
+        self.i18n = Some(config);
+        self
+    }
+
+    /// The app's locales, if it has any.
+    pub fn i18n(&self) -> Option<&'static crate::i18n::I18n> {
+        self.i18n
     }
 
     /// Serves `text` at `/llms.txt`. The generated `app()` sets the index built from
@@ -578,6 +594,7 @@ impl App {
             return (StreamResponse::full(response), state);
         }
         let csrf = crate::csrf::context(&req);
+        self.resolve_locale(&mut req);
         if matches!(req.method(), Method::Get | Method::Head) {
             if let Some(response) = self.agent_file(&req) {
                 let response = if is_head {
@@ -588,8 +605,12 @@ impl App {
                 return (StreamResponse::full(response), state);
             }
         }
+        if let Some(redirect) = self.locale_redirect(&req) {
+            return (StreamResponse::full(redirect), state);
+        }
         let markdown = wants_markdown(&req);
-        let early = self.run_middleware(&mut req).await;
+        let locale = req.active_locale();
+        let early = crate::i18n::WithLocale::new(locale, self.run_middleware(&mut req)).await;
         {
             // Name middleware as the reader, for `rusty build --static`.
             let mut s = lock_state(&state);
@@ -599,7 +620,11 @@ impl App {
         }
         let response = match early {
             Some(early) => early,
-            None => self.route(req, allow_stream).await,
+            None => {
+                // Middleware may have rewritten the path into another locale.
+                let locale = req.active_locale();
+                crate::i18n::WithLocale::new(locale, self.route(req, allow_stream)).await
+            }
         };
         let response = apply_head(&state, response).await;
         // The form token goes in after the page cache: a stored page never holds one.
@@ -623,6 +648,12 @@ impl App {
     /// Matches `req` to a route and answers it (after middleware).
     async fn route(&self, mut req: Request, allow_stream: bool) -> StreamResponse {
         let markdown = wants_markdown(&req);
+        // An unprefixed page's locale comes from the cookie or `Accept-Language`.
+        let vary = if self.i18n.is_some() && !req.locale_in_path {
+            "Accept, Cookie, Accept-Language"
+        } else {
+            "Accept"
+        };
         let mut is_page = false;
         let segments: Vec<String> = req
             .path()
@@ -672,6 +703,11 @@ impl App {
                         }
                         _ => StreamResponse::full(method_not_allowed("GET, HEAD")),
                     },
+                    // API routes are not localized: `/fr/api/x` is not `/api/x`.
+                    Handler::Api(_) if req.locale_in_path => {
+                        is_page = true;
+                        StreamResponse::full(self.render_not_found(&req).await)
+                    }
                     Handler::Api(methods) => {
                         StreamResponse::full(self.call_api(methods, info, req).await)
                     }
@@ -679,7 +715,7 @@ impl App {
             }
         };
         if is_page {
-            negotiate(response, markdown).await
+            negotiate(response, markdown, vary).await
         } else {
             response
         }
@@ -747,6 +783,17 @@ impl App {
 
     /// `/llms.txt`, `/_rusty/routes.json` and `/_rusty/nav.js`.
     fn agent_file(&self, req: &Request) -> Option<Response> {
+        if req.locale_in_path {
+            // `/fr/llms.txt`: the index with French links.
+            return match (req.path(), self.i18n, req.locale) {
+                ("/llms.txt", Some(config), Some(locale)) => self.llms_txt.map(|text| {
+                    Response::new(200)
+                        .header("content-type", "text/plain; charset=utf-8")
+                        .body(crate::i18n::localize_llms_txt(config, text, locale))
+                }),
+                _ => None,
+            };
+        }
         match req.path() {
             crate::nav::NAV_SCRIPT_PATH => Some(crate::nav::serve(req)),
             "/llms.txt" => self.llms_txt.map(|text| {
@@ -762,6 +809,62 @@ impl App {
             }),
             _ => None,
         }
+    }
+
+    /// Sets `req.locale`: from a leading locale segment (which is taken off the path), else
+    /// detected from the `rusty-locale` cookie and `Accept-Language`.
+    fn resolve_locale(&self, req: &mut Request) {
+        req.locale = None;
+        req.locale_in_path = false;
+        req.i18n = self.i18n;
+        let Some(config) = self.i18n else {
+            return;
+        };
+        if req.path().starts_with("/_rusty/") {
+            req.locale = Some(config.default_locale());
+            return;
+        }
+        let (from_path, rest) = config.split(req.path());
+        match from_path {
+            Some(locale) => {
+                let rest = rest.to_string();
+                req.rewrite(&rest, None);
+                req.locale = Some(locale);
+                req.locale_in_path = true;
+            }
+            None => req.locale = Some(config.detect(req)),
+        }
+    }
+
+    /// With `prefix_default = true`, an unprefixed page URL (`/`, `/about`) redirects
+    /// (`307`) to the detected locale (`/fr`, `/fr/about`). API routes and framework
+    /// files are never redirected.
+    fn locale_redirect(&self, req: &Request) -> Option<Response> {
+        let config = self.i18n.filter(|c| c.prefixes_default())?;
+        if req.locale_in_path
+            || !matches!(req.method(), Method::Get | Method::Head)
+            || req.path().starts_with("/_rusty/")
+        {
+            return None;
+        }
+        if self
+            .match_route(req.path())
+            .is_some_and(|(info, _)| info.kind == RouteKind::Api)
+        {
+            return None;
+        }
+        let locale = req.locale.unwrap_or(config.default_locale());
+        let mut location = config.localize(req.path(), locale);
+        if !req.query().is_empty() {
+            location.push('?');
+            location.push_str(req.query());
+        }
+        Some(
+            Response::new(307)
+                .header("location", location)
+                .header("vary", "Cookie, Accept-Language")
+                .header("cache-control", "private, no-cache"),
+        )
     }
 
     async fn render_page(
@@ -1118,6 +1221,7 @@ impl App {
 /// Renders a page's shell with `reg` as its `<Suspense>` registry: the page in its
 /// layouts, the merged metadata in `<head>`, and the doctype. A panic becomes a 500.
 async fn render_shell(page: Page, req: &Request, reg: &SharedRegistry) -> Result<String> {
+    stream::set_locale(reg, req.active_locale());
     let render = async {
         let metadata = async {
             match page.metadata {
@@ -1136,13 +1240,32 @@ async fn render_shell(page: Page, req: &Request, reg: &SharedRegistry) -> Result
         Err(panic) => return Err(Error::internal(panic_message(&panic))),
     };
     let mut html = view.into_string();
+    let og_locale_set = metadata
+        .as_ref()
+        .and_then(|m| m.open_graph.as_ref())
+        .is_some_and(|og| og.locale.is_some());
     if let Some(metadata) = metadata {
         let tags = metadata.render();
         let has_title = metadata.title.is_some() || metadata.absolute_title.is_some();
         inject_head(&mut html, &tags, has_title);
     }
+    localize_document(&mut html, req, og_locale_set);
     add_doctype(&mut html);
     Ok(html)
+}
+
+/// For an app with locales: `<html lang>`, and the `hreflang` / `og:locale` tags of a
+/// whole document (a fragment without `<html>` is left alone).
+fn localize_document(html: &mut String, req: &Request, og_locale_set: bool) {
+    let Some((config, locale)) = req.active_locale() else {
+        return;
+    };
+    if !html.contains("<html") {
+        return;
+    }
+    crate::i18n::set_html_lang(html, locale);
+    let tags = crate::i18n::head_tags(config, locale, req.path(), req.query(), og_locale_set);
+    inject_head(html, &tags, false);
 }
 
 /// Resolves every `<Suspense>` section of `html` in place.
@@ -1194,7 +1317,7 @@ async fn render_cacheable(r: CacheRenderer, req: &Request, markdown: bool) -> Re
         r.scripts.inject(&mut html);
         Response::html(html)
     };
-    let response = negotiate(StreamResponse::full(response), markdown)
+    let response = negotiate(StreamResponse::full(response), markdown, "Accept")
         .await
         .collect()
         .await;
@@ -1363,9 +1486,9 @@ fn wants_markdown(req: &Request) -> bool {
 /// Adds `Vary: Accept` to a page response and converts its HTML to Markdown when asked.
 /// Markdown requests are always rendered buffered (`stream::wants_buffered`), so a
 /// streaming body only reaches here for HTML; it is collected first just in case.
-async fn negotiate(response: StreamResponse, markdown: bool) -> StreamResponse {
+async fn negotiate(response: StreamResponse, markdown: bool, vary: &str) -> StreamResponse {
     let (head, body) = response.into_parts();
-    let head = head.header("vary", "Accept");
+    let head = head.header("vary", vary);
     let is_html = head
         .header_value("content-type")
         .is_some_and(|t| t.starts_with("text/html"));
@@ -1429,6 +1552,9 @@ fn add_doctype(html: &mut String) {
 impl App {
     fn html_response(&self, status: u16, view: View) -> Response {
         let mut html = view.into_string();
+        if let (Some(_), Some(locale)) = (self.i18n, crate::i18n::current_locale()) {
+            crate::i18n::set_html_lang(&mut html, locale);
+        }
         add_doctype(&mut html);
         self.scripts().inject(&mut html);
         Response::html(html).status(status)

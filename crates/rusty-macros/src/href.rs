@@ -335,6 +335,20 @@ fn distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// `page` or `route`: the kind of `route` in the table text.
+fn table_kind<'a>(text: &'a str, route: &TableRoute) -> Option<&'a str> {
+    let routes = parse_table(text);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.split_whitespace().nth(1).is_some())
+        .collect();
+    routes
+        .iter()
+        .zip(lines)
+        .find(|(r, _)| *r == route)
+        .and_then(|(_, l)| l.split_whitespace().next())
+}
+
 /// Reads the route table: `(contents, Some(path))` when it came from `RUSTY_ROUTES_TABLE`
 /// (the expansion then `include_bytes!`es it so rustc rebuilds when it changes).
 fn read_table() -> Result<(String, Option<String>), String> {
@@ -388,6 +402,7 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
         .collect();
     let mut query_arg = None;
     let mut fragment_arg = None;
+    let mut locale_arg = None;
     let mut seen: Vec<String> = Vec::new();
     for arg in &input.args {
         let name = arg.name.to_string();
@@ -404,6 +419,7 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
         match name.as_str() {
             "query" => query_arg = Some(&arg.value),
             "fragment" => fragment_arg = Some(&arg.value),
+            "locale" => locale_arg = Some(&arg.value),
             _ => {
                 let takes = if wanted.is_empty() {
                     format!("`{path}` takes no parameters")
@@ -419,7 +435,11 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
                 };
                 let mut msg = format!("[RUSTY-E131] unknown parameter `{name}`: {takes}");
                 let mut candidates: Vec<String> = wanted.iter().map(|w| w.to_string()).collect();
-                candidates.extend(["query".to_string(), "fragment".to_string()]);
+                candidates.extend([
+                    "query".to_string(),
+                    "fragment".to_string(),
+                    "locale".to_string(),
+                ]);
                 if let Some(s) = suggest(&name, candidates.into_iter()) {
                     msg.push_str(&format!("; did you mean `{s}`?"));
                 } else if route.params().iter().any(|p| *p == name) {
@@ -440,6 +460,39 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
             ),
         ));
     }
+
+    // `locale = "fr"`: a page link in another locale, checked against rusty.toml.
+    let is_page = table_kind(&table_text, route) == Some("page");
+    let finish = match locale_arg {
+        None if is_page => quote! { ::rusty::__private::href::finish_page },
+        None => quote! { ::rusty::__private::href::finish },
+        Some(v) => {
+            if !is_page {
+                return Err(syn::Error::new(
+                    v.span(),
+                    format!("[RUSTY-E157] `{route_shown}` is an API route: API URLs have no locale, drop `locale =`"),
+                ));
+            }
+            if let Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(l),
+                ..
+            }) = v
+            {
+                let config = crate::t::config(l.span())?;
+                if !config.locales.contains(&l.value()) {
+                    return Err(syn::Error::new(
+                        l.span(),
+                        format!(
+                            "[RUSTY-E157] `{}` is not a locale of this app (rusty.toml lists {})",
+                            l.value(),
+                            config.locales.join(", ")
+                        ),
+                    ));
+                }
+            }
+            quote_spanned! {v.span()=> (|buf| ::rusty::__private::href::finish_page_in(buf, &(#v))) }
+        }
+    };
 
     // Build the link: static text accumulates, each parameter is encoded at run time.
     let buf = Ident::new("__rusty_href", Span::mixed_site());
@@ -501,12 +554,12 @@ fn expand_inner(input: TokenStream) -> syn::Result<TokenStream> {
     let body = if query_arg.is_some() && !fragment.is_empty() && fragment_arg.is_none() {
         let f = fragment.trim_start_matches('#');
         quote! {
-            ::rusty::__private::href::finish(#buf) #tail .fragment(#f)
+            (#finish)(#buf) #tail .fragment(#f)
         }
     } else {
         quote! {
             #literal_fragment
-            ::rusty::__private::href::finish(#buf) #tail
+            (#finish)(#buf) #tail
         }
     };
     Ok(quote! {

@@ -1,0 +1,7 @@
+# Locales: every page is served in each of them (`/` in English, `/fr/` in French).
+# See AGENTS.md "Internationalization (i18n)".
+[i18n]
+locales = ["en", "fr"]
+default_locale = "en"
+# true: English moves under /en/ too, and `/` redirects to the visitor's language.
+prefix_default = false

@@ -268,10 +268,41 @@ pub fn inspect_project(root: &Path) -> Vec<Check> {
                     scan.layouts.len()
                 ),
             ));
+            checks.push(links(root, &scan));
         }
         Err(e) => checks.push(failed("routes", Diagnostic::from_build_error(&e))),
     }
     checks
+}
+
+/// `RUSTY-E124` (a warning): `href="/…"` strings in `view!` that match no route, public
+/// file or framework file. Links built with `href!` or `routes::…` are checked by rustc.
+fn links(root: &Path, scan: &rusty_build::Scan) -> Check {
+    let lints = rusty_build::lint_links(root, scan);
+    let Some(first) = lints.first() else {
+        return check(
+            "links",
+            Status::Ok,
+            "every href=\"/…\" string in view! matches a route or a public file",
+        );
+    };
+    let listed: Vec<String> = lints
+        .iter()
+        .map(|l| format!("{}:{}: {}", l.file, l.line, l.message()))
+        .collect();
+    let mut d = Diagnostic::from_message(&format!("[RUSTY-E124] {}", first.message()));
+    d.file = Some(first.file.clone());
+    d.line = Some(first.line);
+    Check {
+        name: "links",
+        status: Status::Warn,
+        message: format!(
+            "[RUSTY-E124] {} link(s) match no route: {}",
+            lints.len(),
+            listed.join("; ")
+        ),
+        diagnostic: Some(d),
+    }
 }
 
 fn build(root: &Path) -> Check {
@@ -397,6 +428,31 @@ mod tests {
             report["checks"][1]["diagnostic"]["docs"],
             "AGENTS.md#rusty-e005"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_string_links_warn_with_e124() {
+        let dir = project("links");
+        std::fs::write(
+            dir.join("app/broken.rs"),
+            "fn x() -> View { view! { <a href=\"/nope?x=1\">\"x\"</a> <a href=\"/\">\"home\"</a> <a href=\"https://example.com\">\"e\"</a> } }",
+        )
+        .unwrap();
+        let checks = inspect_project(&dir);
+        let links = checks.iter().find(|c| c.name == "links").unwrap();
+        assert_eq!(links.status, Status::Warn, "{links:?}");
+        assert!(
+            links.message.contains("href=\"/nope?x=1\""),
+            "{}",
+            links.message
+        );
+        assert!(!links.message.contains("example.com"), "{}", links.message);
+        let report = report(Some(&dir), &checks);
+        assert_eq!(report["ok"], true);
+        let d = &report["checks"][2]["diagnostic"];
+        assert_eq!(d["code"], "RUSTY-E124");
+        assert_eq!(d["file"], "app/broken.rs");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

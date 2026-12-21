@@ -26,7 +26,7 @@ pub fn page(req: &Request) -> Result<View> {
     let body = post.html();
     Ok(view! {
         <main class="mx-auto max-w-[720px] px-6 pt-10 pb-20">
-            <a href="/" class="font-mono text-[11px] tracking-[0.14em] text-muted uppercase hover:text-accent">"← All posts"</a>
+            <a href={href!("/")} class="font-mono text-[11px] tracking-[0.14em] text-muted uppercase hover:text-accent">"← All posts"</a>
             <p class="mt-10 font-mono text-[11px] tracking-[0.14em] text-faint uppercase">{&post.date}</p>
             <h1 class="mt-4 text-[clamp(2.25rem,5vw,3.25rem)] leading-[1] tracking-[-0.02em] uppercase">{&post.title}</h1>
             <p class="mt-6 text-lg leading-relaxed text-muted">{&post.description}</p>

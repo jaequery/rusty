@@ -101,7 +101,9 @@ fn generated_routes_build_encoded_links() {
     assert_eq!(routes::blog::slug("hello world"), "/blog/hello%20world");
     assert_eq!(routes::blog::slug("a/b?c#d"), "/blog/a%2Fb%3Fc%23d");
     assert_eq!(routes::docs::rest(["a", "b c"]), "/docs/a/b%20c");
-    assert_eq!(routes::docs::rest(&vec!["x".to_string()]), "/docs/x");
+    let parts = vec!["x".to_string()];
+    assert_eq!(routes::docs::rest(&parts), "/docs/x");
+    assert_eq!(parts.len(), 1);
     assert_eq!(routes::api::posts::id(7), "/api/posts/7");
     assert_eq!(routes::mw::variant::bucket("b"), "/mw/variant/b");
     assert_eq!(

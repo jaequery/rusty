@@ -35,7 +35,7 @@ macro_rules! doc {
 /// Every docs page, in reading order.
 pub const DOCS: &[Doc] = &[
     doc!("getting-started", "Start", "Getting started", "Install the rusty CLI, create an app, run it and make your first page."),
-    doc!("routing", "Core", "Routing", "File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, 404 and error pages."),
+    doc!("routing", "Core", "Routing", "File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, typed links checked at compile time (href!), 404 and error pages."),
     doc!("view", "Core", "view! and components", "The view! macro: quoted text, expressions, attributes, control flow, escaping and #[component]."),
     doc!("data-loading", "Core", "Data loading", "Async pages and layouts, reading the request, errors with ?, and API handlers."),
     doc!("metadata", "Core", "Metadata", "Titles, descriptions, canonical URLs and Open Graph and Twitter tags merged through the layout chain."),

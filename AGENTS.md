@@ -24,6 +24,7 @@ crates/
     src/nav.rs      client navigation: layout boundary markers, script injection, `/_rusty/nav.js`
     src/nav.js      the client navigation runtime (plain JS, served comment-stripped)
     src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
+    src/href.rs     `Href` (typed links: encoding, AttrValue/IntoView), `FromRequest` (page args)
     src/form.rs     forms: urlencoded/multipart parsing, body/file limits, `ActionResult`, `ActionData`,
                     `FieldErrors`, view helpers (`value`, `invalid`, `field_error`)
     src/csrf.rs     Server Action CSRF: Origin/Sec-Fetch-Site checks, signed `__Host-rusty-csrf` token,
@@ -36,9 +37,11 @@ crates/
     src/middleware.rs `Next`, `IntoNext`, `Middleware` (MATCHER), rewrite target checks
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
-  rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs)
+  rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs),
+                    href! (src/href.rs: reads the route table, RUSTY-E120..E122)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
+    src/typed.rs    typed routes: the generated `routes` module, `rusty_routes.txt`, RUSTY-E123, the link lint
   rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers],
                     start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
@@ -80,6 +83,15 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    list of string literals in the route syntax, checked at build time (`RUSTY-E112`).
    It also bakes in the `/llms.txt` index (`rusty_build::llms_txt`, plus `app/llms.txt`) and the route
    table (`rusty_build::routes_json`), so `rusty routes --json` and `/_rusty/routes.json` are identical.
+   Typed routes (`crates/rusty-build/src/typed.rs`): the same file ends with `pub mod routes` (one link fn
+   per page/API route, `home` for `/`, statics as modules, `[param]` → `impl Display`, `[...rest]` →
+   `impl IntoIterator`; a `XParams` struct per dynamic route implementing `rusty::FromRequest`), and
+   `generate` writes `$OUT_DIR/rusty_routes.txt` (`page|route <pattern>` per line). The `href!` proc macro
+   reads that table while the app compiles (through cargo's `OUT_DIR`, or `RUSTY_ROUTES_TABLE` for crates
+   without the build script, e.g. trybuild tests) and reports `RUSTY-E120` (no route, nearest suggested),
+   `RUSTY-E121` (missing/unknown param) and `RUSTY-E122`. Page and page-`metadata` arguments are built with
+   `rusty::FromRequest::from_request(req)?` (`&Request` or the route's params struct; another route's struct
+   is `RUSTY-E123` at build time). `rusty doctor` runs `rusty_build::lint_links` (`RUSTY-E124`, a warning).
 2. `rusty::routes!()` includes that file. `app()` returns a `rusty::App`.
 3. `App::handle(Request) -> Response` serves the framework files (`/llms.txt`, `/_rusty/*`), then runs the
    middleware when it `applies` (never for `/_rusty/*`; else no matcher or a matching pattern), then
@@ -295,6 +307,8 @@ utilities, and fill it with the person's own content.
   `rusty::form`, `ActionResult`, `#[action]`, the `_rusty_csrf` field, `x-rusty-csrf` header and
   `__Host-rusty-csrf` cookie, `RUSTY_MAX_BODY`/`RUSTY_MAX_FILE_SIZE`/`RUSTY_ALLOWED_ORIGINS`), the island
   component API (`use_state`, `use_effect`, `use_memo`, `use_ref`, `use_reducer`, `Deps`/`Mount`, `key=`),
+  typed routes (the generated `routes` module and its naming, `XParams` structs, `href!`, `Href`,
+  `FromRequest`, `$OUT_DIR/rusty_routes.txt`, `RUSTY_ROUTES_TABLE`),
   and middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
   `Request::matches`, the `middleware` key of `/_rusty/routes.json`). Change them deliberately and update
   both AGENTS.md files.
@@ -342,6 +356,8 @@ utilities, and fill it with the person's own content.
 ## Tests
 
 - `crates/rusty/tests/view.rs`: the `view!` macro, components and escaping.
+- `crates/rusty/tests/href_ui.rs`: trybuild UI tests of `href!` (`tests/ui/href/`: a pass case and the
+  `RUSTY-E120..E122` errors against a fixed `routes.txt`); regenerate `.stderr` with `TRYBUILD=overwrite`.
 - `crates/rusty/tests/island.rs`: island prop serialization and markers, and the component model through
   `__private::TestIsland` (re-renders, batching, hooks and effects, keyed components, `RUSTY-H009/H010/H011`,
   signals still working). `crates/rusty/src/reconcile.rs`: the DOM diff on an in-memory DOM.
@@ -351,7 +367,8 @@ utilities, and fill it with the person's own content.
 - `crates/rusty/src/{metadata,stream}.rs`: metadata merging and `<head>` injection; markers, bot detection.
 - `fixtures/app/tests/app.rs`: generated routing end to end: static, dynamic, catch-all, groups, nested
   layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,
-  out-of-order, buffered, section errors; `app/stream/`), and the page cache (`app/cache/`, `app/api/cache/`:
+  out-of-order, buffered, section errors; `app/stream/`), typed links (`routes::…`, `href!` and
+  `SlugParams`/`RestParams` pages in `app/blog/`, `app/docs/`), and the page cache (`app/cache/`, `app/api/cache/`:
   miss, hit, stale, path and tag revalidation, personal and credentialed requests, force-dynamic, sections),
   and cookies and sessions in their own test binaries (they set `RUSTY_SECRET` etc. for the process):
   `tests/cookies.rs` (`app/cookies/`, `app/session/`, `app/api/cookies/`: parsing, several `Set-Cookie`

@@ -66,7 +66,7 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 |---|---|
 | `app/page.rs` | `/` |
 | `app/about/page.rs` | `/about` |
-| `app/blog/[slug]/page.rs` | `/blog/:slug`. Read it with `req.param("slug")`. |
+| `app/blog/[slug]/page.rs` | `/blog/:slug`. Read it with `req.param("slug")` or take `routes::blog::SlugParams`. |
 | `app/docs/[...rest]/page.rs` | `/docs/*rest`: one or more segments, joined with `/`. |
 | `app/(marketing)/pricing/page.rs` | `/pricing`. `(group)` folders are not part of the URL. |
 | `app/_lib/...` | not routed (folders starting with `_` are private) |
@@ -81,6 +81,48 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 - A folder has either a `page.rs` or a `route.rs`, never both.
 - Files in `public/` are served before routes.
 
+## Links (typed routes)
+
+Never write internal links as strings. The build generates a `routes` module from `app/` (a crate-level
+`crate::routes`, so do not name your own module `routes`), and `href!` checks a path against the same
+table at compile time. A moved or deleted page, a typo or a missing parameter fails the build with a
+`RUSTY-E12x` code and the nearest route.
+
+```rust
+use crate::routes;
+
+routes::home()                                   // "/"
+routes::about()                                  // "/about" (groups like `(marketing)` are left out)
+routes::blog()                                   // "/blog"
+routes::blog::slug(&post.slug)                   // "/blog/hello%20world": values are percent-encoded
+routes::docs::rest(&["guide", "intro"])          // "/docs/guide/intro" (`[...rest]` takes a list)
+routes::api::items::id(42)                       // API routes too
+routes::blog::slug("x").query("page", 2).fragment("top")   // "/blog/x?page=2#top"
+
+href!("/about")                                  // checked: RUSTY-E120 if no route matches
+href!("/blog/[slug]", slug = post.slug)          // a value for every `[param]` (RUSTY-E121)
+href!("/blog/[slug]", slug)                      // shorthand for `slug = slug`
+href!("/docs/[...rest]", rest = &parts)
+href!("/search", query = [("q", term)], fragment = "results")
+href!("/blog/hello#comments")                    // a concrete path is checked too
+```
+
+Each item names the route: `routes::<static segments>::<last segment>`, `home` for `/`, `-` becomes `_`.
+Both return `rusty::Href`: use it as an attribute (`<a href={routes::about()}>`), as text, with `Display`, or
+convert it with `.into()` / `&href` for `String`/`&str` APIs (`Next::Redirect(routes::login().into())`,
+`ActionResult::redirect(routes::home())`, `Response::redirect(&routes::home())`).
+
+A dynamic route also gets a params struct (`routes::blog::SlugParams { slug }`, `routes::docs::RestParams { rest: Vec<String> }`,
+values decoded). A page or its `metadata` may take it instead of `req: &Request`:
+
+```rust
+use crate::routes::blog::SlugParams;
+pub async fn page(params: SlugParams) -> Result<View> { .. }          // or page(req: &Request, params: SlugParams)
+```
+
+Taking the struct of another route fails the build (`RUSTY-E123`). `params.href()` links back to the page.
+`rusty doctor` warns (`RUSTY-E124`) about `href="/…"` strings in `view!` that match no route or public file.
+
 ## Function signatures
 
 Each file exports one public function. It may be `async`. The build checks the signatures and fails with a
@@ -91,6 +133,8 @@ Each file exports one public function. It may be `async`. The build checks the s
 pub fn page() -> View
 pub fn page(req: &Request) -> View
 pub async fn page(req: &Request) -> Result<View>     // `?` works; Err renders error.rs
+pub fn page(params: routes::blog::SlugParams) -> View   // this route's params struct (see "Links")
+pub fn page(req: &Request, params: routes::blog::SlugParams) -> View
 
 // layout.rs: one of
 pub fn layout(children: View) -> View
@@ -1074,6 +1118,8 @@ The most common:
 | `RUSTY-E110` | `middleware.rs` outside `app/`'s root; `RUSTY-E112` an invalid `MATCHER` |
 | `RUSTY-E113` | `Next::Rewrite` to something that is not a path on this site |
 | `RUSTY-E114` | `set_response_header` with an invalid name or value, or a framework header |
+| `RUSTY-E120` | `href!` to a path no route matches (names the nearest route); `RUSTY-E121` a missing or unknown parameter |
+| `RUSTY-E124` | `rusty doctor`: an `href="/…"` string that matches no route (a warning) |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -1538,6 +1584,26 @@ Invalid rewrite target. Fix: `Next::Rewrite` takes a path on this site starting 
 #### RUSTY-E114
 
 A response header could not be set. Fix: `set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework.
+
+#### RUSTY-E120
+
+href! links to no route. Fix: fix the path to match a folder in app/ (the error names the nearest route), or add the page; `rusty routes` lists them.
+
+#### RUSTY-E121
+
+href! is missing a parameter or has an unknown one. Fix: give a value for every `[param]` in the path (`href!("/blog/[slug]", slug = post.slug)`) and nothing else besides `query =` and `fragment =`.
+
+#### RUSTY-E122
+
+Invalid href! call. Fix: write `href!("/path")` or `href!("/blog/[slug]", slug = value)` with a string literal starting with `/`, in a crate whose build.rs calls `rusty_build::generate()`. `href!` does not work inside `src/islands.rs` (the browser build has no route table); pass links to islands as props.
+
+#### RUSTY-E123
+
+A page takes the params struct of another route. Fix: take the struct generated for this page's own route (`crate::routes::blog::SlugParams` for app/blog/[slug]/page.rs), or `req: &Request`.
+
+#### RUSTY-E124
+
+A link string matches no route (a `rusty doctor` warning). Fix: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere.
 
 #### RUSTY-E500
 

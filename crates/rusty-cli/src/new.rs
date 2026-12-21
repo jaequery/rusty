@@ -73,11 +73,13 @@ pub const TEMPLATE_LIST: &[Template] = &[
             "app/api/hello/route.rs",
             "app/counter/page.rs",
             "app/chart/page.rs",
+            "app/images/page.rs",
+            "public/images/hero.jpg",
             "js/chart.ts",
             "package.json",
             "package-lock.json",
         ],
-        features: &["workers"],
+        features: &["workers", "og"],
     },
 ];
 

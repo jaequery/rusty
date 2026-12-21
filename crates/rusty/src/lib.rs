@@ -34,6 +34,8 @@
 //!   with feature `sessions` (default) [`Cookie::signed`] / [`Cookie::encrypted`] use
 //!   `RUSTY_SECRET`, and [`Request::session`] gives a [`session::Session`].
 //!   Feature `auth` adds Argon2id password hashing in `auth`.
+//! * Typed links: the generated `routes` module (`routes::blog::slug("hi")`) and
+//!   [`href!`] check every internal link against `app/` at compile time; see [`Href`].
 //! * `app/middleware.rs` runs before route matching for auth gates, redirects, rewrites
 //!   and response headers; see [`Next`].
 //!
@@ -57,6 +59,7 @@ mod error;
 pub mod export;
 mod fiber;
 pub mod form;
+mod href;
 mod http;
 mod island;
 mod js;
@@ -92,6 +95,7 @@ pub use fiber::{
     Ref, SetState,
 };
 pub use form::{ActionData, ActionResult, FieldErrors, FilePart, IntoActionResult, Multipart};
+pub use href::{encode_segment, FromRequest, Href};
 pub use http::{IntoResponse, Json, Method, Request, Response};
 pub use island::{log, Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
@@ -100,7 +104,7 @@ pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
 pub use middleware::{IntoNext, Middleware, MiddlewareFn, Next};
 pub use nav::{NAV_HEADER, NAV_SCRIPT_PATH};
 pub use reactive::{effect, memo, signal, untrack, Memo, Signal};
-pub use rusty_macros::{action, component, island, view};
+pub use rusty_macros::{action, component, href, island, view};
 pub use stream::{suspense, wants_buffered, BodyStream, StreamResponse, JS_COOKIE};
 pub use view::{escape, raw, AttrValue, Component, IntoView, View};
 
@@ -115,11 +119,11 @@ pub use native::run;
 /// Everything a page, layout, component or route handler usually needs.
 pub mod prelude {
     pub use crate::{
-        action, component, effect, island, json, memo, raw, signal, suspense, use_effect, use_memo,
-        use_reducer, use_ref, use_state, view, ActionData, ActionResult, Component, Cookie, Error,
-        Event, FieldErrors, FilePart, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata,
-        Method, Mount, Multipart, Next, OpenGraph, Params, Ref, Request, Response, Result,
-        SameSite, SetState, Signal, Twitter, View,
+        action, component, effect, href, island, json, memo, raw, signal, suspense, use_effect,
+        use_memo, use_reducer, use_ref, use_state, view, ActionData, ActionResult, Component,
+        Cookie, Error, Event, FieldErrors, FilePart, Href, Icon, IntoResponse, IntoView, JsIsland,
+        Json, Memo, Metadata, Method, Mount, Multipart, Next, OpenGraph, Params, Ref, Request,
+        Response, Result, SameSite, SetState, Signal, Twitter, View,
     };
 }
 
@@ -143,6 +147,7 @@ macro_rules! routes {
 
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::href::private as href;
     #[cfg(feature = "hydrate")]
     pub use crate::island::hydrate_island;
     #[cfg(not(feature = "hydrate"))]

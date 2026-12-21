@@ -1,0 +1,11 @@
+error: [RUSTY-E131] unknown parameter `id`: `/about` takes no parameters (route `/about`)
+ --> tests/ui/href/fail_unknown_param.rs:4:29
+  |
+4 |     let _ = href!("/about", id = 1);
+  |                             ^^
+
+error: [RUSTY-E131] unknown parameter `slgu`: `/blog/[slug]` takes `slug`; did you mean `slug`? (route `/blog/[slug]`)
+ --> tests/ui/href/fail_unknown_param.rs:5:35
+  |
+5 |     let _ = href!("/blog/[slug]", slgu = "x");
+  |                                   ^^^^

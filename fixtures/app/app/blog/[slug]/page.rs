@@ -1,14 +1,16 @@
 use crate::components::Card;
+use crate::routes::blog::SlugParams;
 use rusty::prelude::*;
 
 async fn load(slug: &str) -> Option<String> {
     (slug != "missing").then(|| format!("Post {slug}"))
 }
 
-pub async fn metadata(req: &Request) -> Result<Metadata> {
-    let slug = req.param("slug").unwrap_or_default();
+// Typed params: the generated struct instead of `req.param("slug")`.
+pub async fn metadata(params: SlugParams) -> Result<Metadata> {
+    let slug = params.slug;
     Ok(Metadata::new()
-        .title(slug)
+        .title(slug.clone())
         .canonical(format!("/blog/{slug}"))
         .open_graph(OpenGraph {
             title: Some(format!("Post {slug}")),
@@ -17,12 +19,12 @@ pub async fn metadata(req: &Request) -> Result<Metadata> {
         }))
 }
 
-pub async fn page(req: &Request) -> Result<View> {
-    let slug = req.param("slug").unwrap_or_default();
-    let title = load(slug).await.ok_or_else(Error::not_found)?;
+pub async fn page(req: &Request, params: SlugParams) -> Result<View> {
+    let title = load(&params.slug).await.ok_or_else(Error::not_found)?;
+    let _ = req;
     Ok(view! {
         <Card title={title}>
-            <p class="slug">{slug}</p>
+            <p class="slug">{&params.slug}</p>
         </Card>
     })
 }

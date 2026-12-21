@@ -8,7 +8,7 @@ Routes come from files. `rusty_build::generate()` (called from `build.rs`) scans
 |---|---|
 | `app/page.rs` | `/` |
 | `app/about/page.rs` | `/about` |
-| `app/blog/[slug]/page.rs` | `/blog/:slug`. Read it with `req.param("slug")`. |
+| `app/blog/[slug]/page.rs` | `/blog/:slug`. Read it with `req.param("slug")` or take `routes::blog::SlugParams`. |
 | `app/docs/[...rest]/page.rs` | `/docs/*rest`: one or more segments, joined with `/`. |
 | `app/(marketing)/pricing/page.rs` | `/pricing`. `(group)` folders are not part of the URL. |
 | `app/_lib/...` | not routed (folders starting with `_` are private) |
@@ -30,6 +30,8 @@ Routes come from files. `rusty_build::generate()` (called from `build.rs`) scans
 pub fn page() -> View
 pub fn page(req: &Request) -> View
 pub async fn page(req: &Request) -> Result<View>     // `?` works; Err renders error.rs
+pub fn page(params: routes::blog::SlugParams) -> View   // the route's params struct (see "Typed links")
+pub fn page(req: &Request, params: routes::blog::SlugParams) -> View
 ```
 
 Return `Err(Error::not_found())` to render the 404 page, or `Error::new(status, "message")` for another status.
@@ -74,6 +76,52 @@ pub fn page(err: &Error) -> View                     // or page(req: &Request, e
 
 `error.rs` may sit in any folder. The nearest one to the failing page wins and renders inside the layouts at or above its folder. Panics are caught and rendered the same way (natively; on Workers a panic aborts the request, so return `Err` instead).
 
+## Typed links
+
+The same scan generates a `routes` module (at `crate::routes`) with one function per page and API route, and `href!` checks a path against the same table while your code compiles. Move or delete a page and every link to it stops compiling, with the nearest route as a suggestion: no broken internal link ships.
+
+```rust
+use crate::routes;
+
+routes::home()                                   // "/"
+routes::about()                                  // "/about" (route groups are left out)
+routes::blog::slug(&post.slug)                   // "/blog/hello%20world": values are percent-encoded
+routes::docs::rest(&["guide", "intro"])          // "/docs/guide/intro": `[...rest]` takes a list
+routes::api::items::id(42)                       // API routes too
+routes::blog::slug("x").query("page", 2).fragment("top")   // "/blog/x?page=2#top"
+
+href!("/about")
+href!("/blog/[slug]", slug = post.slug)          // a value for each `[param]`
+href!("/docs/[...rest]", rest = &parts)
+href!("/search", query = [("q", term)], fragment = "results")
+href!("/blog/hello#comments")                    // concrete paths are checked too
+```
+
+An item is named after the route: the static segments become modules, the last segment the function (`home` for `/`, `-` becomes `_`). Both return a `rusty::Href`: put it in an attribute (`<a href={routes::about()}>`), print it, or turn it into a `String` for redirects (`Next::Redirect(routes::login().into())`, `ActionResult::redirect(routes::home())`).
+
+```text
+error: [RUSTY-E130] no route matches `/blgo/[slug]`; did you mean `/blog/[slug]`?
+ --> app/page.rs:8:28
+  |
+8 |         <a href={href!("/blgo/[slug]", slug = post.slug)}>"Read"</a>
+  |                        ^^^^^^^^^^^^^^
+```
+
+A missing or unknown parameter is `RUSTY-E131`, anything else `href!` cannot read `RUSTY-E132`.
+
+Every dynamic route also gets a params struct with its decoded values: `routes::blog::SlugParams { slug: String }`, `routes::docs::RestParams { rest: Vec<String> }`. A page or its `metadata` can take it instead of calling `req.param("slug")`:
+
+```rust
+use crate::routes::blog::SlugParams;
+
+pub async fn page(params: SlugParams) -> Result<View> {
+    let post = load(&params.slug).await.ok_or_else(Error::not_found)?;
+    Ok(view! { <h1>{post.title}</h1> <a href={params.href()}>"Permalink"</a> })
+}
+```
+
+Taking the struct of another route fails the build with `RUSTY-E133`. For links still written as strings, `rusty doctor` warns (`RUSTY-E134`) about every `href="/…"` in `view!` that matches no route, public file or framework file.
+
 ## Checking the table
 
 ```sh
@@ -81,4 +129,4 @@ rusty routes            # a table of every page, API route and layout
 rusty routes --json     # the same as /_rusty/routes.json
 ```
 
-Build-time routing errors have codes: `RUSTY-E002` (no `pub fn page`), `RUSTY-E005` (two files map to one URL), `RUSTY-E008` (invalid folder name), `RUSTY-E009` (wrong arguments). See the [error index](/docs/error-index).
+Build-time routing errors have codes: `RUSTY-E002` (no `pub fn page`), `RUSTY-E005` (two files map to one URL), `RUSTY-E008` (invalid folder name), `RUSTY-E009` (wrong arguments), and from typed links `RUSTY-E130` to `RUSTY-E133`. See the [error index](/docs/error-index).

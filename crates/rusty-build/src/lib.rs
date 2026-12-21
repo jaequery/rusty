@@ -33,6 +33,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub mod errors;
+mod typed;
+
+pub use typed::{
+    lint_links, path_is_served, route_names, route_table, routes_module, LinkLint, RouteName,
+};
 
 /// HTTP methods a `route.rs` may export.
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -132,6 +137,9 @@ pub struct Route {
     pub cache: CacheConsts,
     /// For pages: the Server Actions it exports (`action`, `#[action]` fns).
     pub actions: Vec<ActionSig>,
+    /// For pages: generated params structs (`SlugParams`) taken by `page`/`metadata`, with
+    /// their line (checked against the route: `RUSTY-E133`).
+    pub params_types: Vec<(String, usize)>,
     /// For dynamic pages: `generate_static_params()`, if it exports one.
     pub static_params: Option<FnSig>,
 }
@@ -319,8 +327,17 @@ pub fn generate() {
         scan.js = js_entries(&root);
         scan
     });
-    match scanned.map(|scan| codegen(&scan)) {
-        Ok(code) => {
+    match scanned.map(|scan| (codegen(&scan), route_table(&scan))) {
+        Ok((code, table)) => {
+            // The route table `href!` reads while this crate compiles.
+            let table_file = out.join("rusty_routes.txt");
+            if let Err(e) = std::fs::write(&table_file, table) {
+                eprintln!(
+                    "error: [RUSTY-E099] cannot write {}: {e}",
+                    table_file.display()
+                );
+                std::process::exit(1);
+            }
             let target = out.join("rusty_routes.rs");
             if let Err(e) = std::fs::write(&target, code) {
                 eprintln!("error: [RUSTY-E099] cannot write {}: {e}", target.display());
@@ -422,6 +439,7 @@ pub fn scan(root: &Path) -> Result<Scan, BuildError> {
     }
     scan.routes
         .sort_by(|a, b| a.path.cmp(&b.path).then(a.file.cmp(&b.file)));
+    typed::check_params_types(&scan)?;
     Ok(scan)
 }
 
@@ -527,7 +545,7 @@ fn scan_dir(
 
     if page.is_file() {
         let rel = rel_of(root, &page);
-        let sig = find_fn(&page, &rel, "page", &[0, 1])?;
+        let sig = find_fn(&page, &rel, "page", &[0, 1, 2])?;
         let sig = match sig {
             Some(s) => s,
             None if parses(&page) => {
@@ -549,6 +567,7 @@ fn scan_dir(
             dynamic: find_const(&page, &rel, "DYNAMIC")?,
         };
         let actions = find_actions(&page, &rel)?;
+        let params_types = find_params_types(&page)?;
         let static_params = find_static_params(&page, &rel, !params.is_empty())?;
         scan.routes.push(Route {
             path: path.clone(),
@@ -563,6 +582,7 @@ fn scan_dir(
             error: error.clone(),
             cache,
             actions,
+            params_types,
             static_params,
         });
     }
@@ -603,6 +623,7 @@ fn scan_dir(
             error: None,
             cache: CacheConsts::default(),
             actions: Vec::new(),
+            params_types: Vec::new(),
             static_params: None,
         });
     }
@@ -736,7 +757,7 @@ fn find_fn(
                 "page" if rel.ends_with("error.rs") => {
                     "`page(err: &Error)` or `page(req: &Request, err: &Error)`"
                 }
-                "page" => "`page()` or `page(req: &Request)`",
+                "page" => "`page()`, `page(req: &Request)`, `page(params: routes::…::XParams)` or `page(req: &Request, params: routes::…::XParams)`",
                 "layout" => "`layout(children: View)` or `layout(req: &Request, children: View)`",
                 "metadata" => "`metadata()` or `metadata(req: &Request)`",
                 "middleware" => "`middleware(req: &Request)`",
@@ -755,6 +776,44 @@ fn find_fn(
         }));
     }
     Ok(None)
+}
+
+/// The generated params structs (`…Params`, by their last path segment) that `page` and
+/// `metadata` take, with the line of each. A file that does not parse has none.
+fn find_params_types(path: &Path) -> Result<Vec<(String, usize)>, BuildError> {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return Ok(Vec::new());
+    };
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in file.items {
+        let syn::Item::Fn(f) = item else { continue };
+        if f.sig.ident != "page" && f.sig.ident != "metadata" {
+            continue;
+        }
+        for input in &f.sig.inputs {
+            let syn::FnArg::Typed(t) = input else {
+                continue;
+            };
+            let syn::Type::Path(tp) = &*t.ty else {
+                continue;
+            };
+            let Some(last) = tp.path.segments.last() else {
+                continue;
+            };
+            let name = last.ident.to_string();
+            // Only paths through the generated module count: `routes::…::XParams`,
+            // `crate::routes::…`, or a bare `XParams` imported from it.
+            let through_routes =
+                tp.path.segments.iter().any(|s| s.ident == "routes") || tp.path.segments.len() == 1;
+            if name.ends_with("Params") && name.len() > "Params".len() && through_routes {
+                out.push((name, last.ident.span().start().line));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The line of a top-level `fn <name>` in `path`, if it has one (and parses).
@@ -1219,6 +1278,17 @@ fn call(module: &str, func: &str, sig: &FnSig, args: &[&str]) -> String {
     s
 }
 
+/// A call whose arguments are built with `rusty::FromRequest` (`&Request` or a generated
+/// params struct), so `page(req: &Request)` and `page(params: SlugParams)` both work.
+fn call_from_req(module: &str, func: &str, sig: &FnSig) -> String {
+    let args = vec!["::rusty::FromRequest::from_request(req)?"; sig.args];
+    let mut s = format!("{module}::{func}({})", args.join(", "));
+    if sig.is_async {
+        s.push_str(".await");
+    }
+    s
+}
+
 /// Writes one layout call: `view` (the children) goes in with the layout's boundary
 /// markers (see `rusty::nav`), and comes out wrapped in the layout.
 fn wrap_layout(fns: &mut String, indent: &str, file: &str, module: &str, sig: &FnSig) {
@@ -1286,7 +1356,7 @@ pub fn codegen(scan: &Scan) -> String {
                 let _ = writeln!(
                     fns,
                     "            let view = ::rusty::IntoPage::into_page({})?;",
-                    call(&module, "page", &sig, &["req"])
+                    call_from_req(&module, "page", &sig)
                 );
                 for layout in route.layouts.iter().rev() {
                     let (lsig, labs) = &scan.layouts[layout];
@@ -1299,7 +1369,7 @@ pub fn codegen(scan: &Scan) -> String {
                 );
                 let mut page = format!("::rusty::Page::new(page{i})");
                 // The metadata chain: layouts outermost first, then the page.
-                let mut chain: Vec<(String, &FnSig)> = route
+                let chain: Vec<(String, &FnSig)> = route
                     .layouts
                     .iter()
                     .filter_map(|l| {
@@ -1307,10 +1377,8 @@ pub fn codegen(scan: &Scan) -> String {
                         Some((module_for(&scan.layouts[l].1), sig))
                     })
                     .collect();
-                if let Some(sig) = &route.metadata {
-                    chain.push((module.clone(), sig));
-                }
-                if !chain.is_empty() {
+                let page_meta = route.metadata.as_ref().map(|sig| (module.clone(), sig));
+                if !chain.is_empty() || page_meta.is_some() {
                     let _ = writeln!(fns, "    fn meta{i}<'a>(req: &'a ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::Metadata>> {{");
                     let _ = writeln!(fns, "        ::std::boxed::Box::pin(async move {{");
                     let _ = writeln!(fns, "            let meta = ::rusty::Metadata::default();");
@@ -1319,6 +1387,13 @@ pub fn codegen(scan: &Scan) -> String {
                             fns,
                             "            let meta = meta.merge(::rusty::IntoMetadata::into_metadata({})?);",
                             call(m, "metadata", sig, &["req"])
+                        );
+                    }
+                    if let Some((m, sig)) = &page_meta {
+                        let _ = writeln!(
+                            fns,
+                            "            let meta = meta.merge(::rusty::IntoMetadata::into_metadata({})?);",
+                            call_from_req(m, "metadata", sig)
                         );
                     }
                     let _ = writeln!(
@@ -1556,6 +1631,7 @@ pub fn codegen(scan: &Scan) -> String {
     out.push_str(&handlers);
     let _ = writeln!(out, "        ]){extra}\n    }}\n}}");
     out.push_str("#[allow(unused_imports)]\npub use __rusty_app::{app, MANIFEST};\n");
+    out.push_str(&routes_module(scan));
     // On Cloudflare Workers (`rusty build --target workers`), `rusty::workers`
     // calls this to build the app: the Worker needs no hand-written entry point.
     out.push_str(
@@ -1646,7 +1722,38 @@ mod tests {
 
         let code = codegen(&scan);
         assert!(code.contains("m0::page()"), "{code}");
-        assert!(code.contains("::page(req).await"), "{code}");
+        assert!(
+            code.contains("::page(::rusty::FromRequest::from_request(req)?).await"),
+            "{code}"
+        );
+        // The typed links.
+        assert!(code.contains("pub mod routes {"), "{code}");
+        assert!(code.contains("pub fn home() -> ::rusty::Href"), "{code}");
+        assert!(code.contains("pub fn about() -> ::rusty::Href"), "{code}");
+        assert!(
+            code.contains("pub fn slug(slug: impl ::std::fmt::Display)"),
+            "{code}"
+        );
+        assert!(code.contains("pub struct SlugParams"), "{code}");
+        assert!(code.contains("pub fn rest(rest: impl ::std::iter::IntoIterator<Item = impl ::std::fmt::Display>)"), "{code}");
+        assert_eq!(
+            route_table(&scan),
+            "page /\npage /about\nroute /api/hello\npage /blog/:slug\npage /docs/*rest\n"
+        );
+        let names: Vec<String> = route_names(&scan.routes)
+            .iter()
+            .map(RouteName::func_path)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "routes::home",
+                "routes::about",
+                "routes::api::hello",
+                "routes::blog::slug",
+                "routes::docs::rest"
+            ]
+        );
         assert!(code.contains("::layout(req, view).await"), "{code}");
         assert!(code.contains("::GET().await"), "{code}");
         assert!(code.contains("::rusty::Method::Post"), "{code}");
@@ -1698,9 +1805,37 @@ mod tests {
         let t = TempApp::new("arity");
         t.file(
             "app/page.rs",
-            "pub fn page(a: u8, b: u8) -> View { todo!() }",
+            "pub fn page(a: u8, b: u8, c: u8) -> View { todo!() }",
         );
         assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E009");
+    }
+
+    #[test]
+    fn checks_params_structs() {
+        let t = TempApp::new("params");
+        t.file(
+            "app/blog/[slug]/page.rs",
+            "pub fn page(p: crate::routes::blog::SlugParams) -> View { todo!() }",
+        )
+        .file(
+            "app/docs/[...rest]/page.rs",
+            "pub fn page(req: &Request, p: routes::blog::SlugParams) -> View { todo!() }",
+        );
+        let e = scan(&t.0).unwrap_err();
+        assert_eq!((e.code, e.line), ("RUSTY-E133", 1));
+        assert!(e.message.contains("crate::routes::docs::RestParams"), "{e}");
+
+        let t = TempApp::new("params-ok");
+        t.file(
+            "app/blog/[slug]/page.rs",
+            "pub fn page(p: SlugParams) -> View { todo!() }\npub fn metadata(p: crate::routes::blog::SlugParams) -> Metadata { todo!() }",
+        );
+        let scan = scan(&t.0).unwrap();
+        let code = codegen(&scan);
+        assert!(
+            code.contains("into_metadata(m0::metadata(::rusty::FromRequest::from_request(req)?))"),
+            "{code}"
+        );
     }
 
     #[test]

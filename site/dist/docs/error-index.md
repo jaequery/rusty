@@ -146,6 +146,11 @@ Each code below has an anchor: `/docs/error-index#rusty-e005`. In a project, the
 | `RUSTY-E122` | `generate_static_params` returned an unusable param set | every set must name each dynamic segment of the route, and nothing else, with a non-empty value; only a `[...rest]` value may contain `/`. Errors and panics in the function are reported here too |
 | `RUSTY-E123` | a page did not answer 200 while prerendering or exporting | render the URL with `rusty dev` to see why; a `generate_static_params()` entry for a missing item answers 404, middleware may redirect it |
 | `RUSTY-E124` | the static export could not write its output folder | pass an output folder of its own (`--out dist`), not the project root or a source folder, and check that it is writable |
+| `RUSTY-E130` | href! links to no route | fix the path to match a folder in app/ (the error names the nearest route), or add the page; `rusty routes` lists them |
+| `RUSTY-E131` | href! is missing a parameter or has an unknown one | give a value for every `[param]` in the path (`href!("/blog/[slug]", slug = post.slug)`) and nothing else besides `query =` and `fragment =` |
+| `RUSTY-E132` | invalid href! call | write `href!("/path")` or `href!("/blog/[slug]", slug = value)` with a string literal starting with `/`, in a crate whose build.rs calls `rusty_build::generate()` |
+| `RUSTY-E133` | a page takes the params struct of another route | take the struct generated for this page's own route (`crate::routes::blog::SlugParams` for app/blog/[slug]/page.rs), or `req: &Request` |
+| `RUSTY-E134` | a link string matches no route | a warning from `rusty doctor`: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere |
 | `RUSTY-E500` | a page or handler failed at runtime | read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures |
 | `RUSTY-V001` | closing tag without an opening tag | remove the stray `</tag>` or add the opening tag |
 | `RUSTY-V002` | unquoted text in view! | quote text (`<p>"Hello"</p>`) and put expressions in braces (`{value}`) |

@@ -59,7 +59,7 @@ Core
 
 [Routing
 
-File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, 404 and error pages.](/docs/routing)
+File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, typed links checked at compile time (href!), 404 and error pages.](/docs/routing)
 [view! and components
 
 The view! macro: quoted text, expressions, attributes, control flow, escaping and #[component].](/docs/view)

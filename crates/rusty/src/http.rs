@@ -74,6 +74,8 @@ pub struct Request {
     pub(crate) background: Option<crate::cache::Background>,
     /// Cookies to set and the session, shared by every clone of this request.
     pub(crate) state: SharedState,
+    /// What the action that answered this request hands to the re-rendered page.
+    pub(crate) action: Option<std::sync::Arc<crate::form::ActionData>>,
 }
 
 /// What a request collects while it is answered: cookies set from pages and
@@ -127,6 +129,7 @@ impl Request {
             manifest: None,
             background: None,
             state: SharedState::default(),
+            action: None,
         }
     }
 
@@ -368,7 +371,8 @@ impl Request {
         std::str::from_utf8(&self.body).map_err(|e| Error::bad_request(e.to_string()))
     }
 
-    /// The body parsed as JSON (400 if it does not parse).
+    /// The body parsed as JSON (400 if it does not parse). For HTML forms use
+    /// [`Request::form`] and [`Request::multipart`].
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|e| Error::bad_request(e.to_string()))
     }

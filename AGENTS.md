@@ -22,6 +22,11 @@ crates/
     src/nav.rs      client navigation: layout boundary markers, script injection, `/_rusty/nav.js`
     src/nav.js      the client navigation runtime (plain JS, served comment-stripped)
     src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
+    src/form.rs     forms: urlencoded/multipart parsing, body/file limits, `ActionResult`, `ActionData`,
+                    `FieldErrors`, view helpers (`value`, `invalid`, `field_error`)
+    src/csrf.rs     Server Action CSRF: Origin/Sec-Fetch-Site checks, signed `__Host-rusty-csrf` token,
+                    token injection into same-origin POST forms of every HTML response
+    src/config.rs   `config_var` (env natively, Worker vars/secrets) and size values
     src/cookie.rs   `Cookie` builder (secure defaults, validation), `Cookie` header parsing
     src/secret.rs   `RUSTY_SECRET` → `Keys`: HMAC-SHA256 signing, XChaCha20-Poly1305 encryption, rotation
     src/session.rs  `rusty::session`: `Session`, cookie store, `SessionStore` trait, `DbStore` (`rusty_sessions`)
@@ -224,6 +229,28 @@ To match a site's look: run `rusty capture <url>`, then follow `design/refs/<dom
 `theme.css` in `app/globals.css`, rebuild each `layout.md` section as a component with the token
 utilities, and fill it with the person's own content.
 
+15. Forms and Server Actions (`crates/rusty/src/{form,csrf}.rs`):
+   - `rusty-build` finds `pub [async] fn action` and `#[action]` / `#[action(csrf = false)]` fns in
+     `page.rs` (`find_actions`: `RUSTY-E004`, `RUSTY-E009`, `RUSTY-E019`) and generates `actionN_K` fns plus a
+     `static ACTIONSN: [Action; _]` passed to `Page::with_actions`. Such pages list `POST` in `RouteInfo.methods`
+     and routes.json carries `actions` (fn names). `#[action]` (rusty-macros) only checks its arguments
+     (`RUSTY-V021`).
+   - `App::respond` refuses bodies over `RUSTY_MAX_BODY` (`RUSTY-E014`; the native and Workers adapters stop
+     reading at the same limit). A `POST` to a page with actions goes to `run_action`: the action from
+     `?/name`, else the `_action` field, else `""` (`RUSTY-E018` when missing); then `csrf::check` unless the
+     action opted out (`Sec-Fetch-Site`, `Origin` vs `Host`/`X-Forwarded-Host`/`RUSTY_ALLOWED_ORIGINS`, the
+     masked token from `_rusty_csrf` or `x-rusty-csrf` against the signed cookie, `__Host-rusty-csrf`, or
+     `rusty-csrf` without `Secure` when every host header is loopback; `RUSTY-E017`, fails closed
+     without `RUSTY_SECRET`). `Redirect` → `303` (for `x-rusty-nav` requests to another origin: `204` +
+     `x-rusty-location`, only for http(s) URLs; `nav.js` checks the scheme again), `Render` → `render_page` with `Request::action` set and the status replaced,
+     `Response` as is, `Err` → `page_failed`.
+   - After `apply_cookies`, `csrf::apply` writes the hidden field into same-origin `method=post` forms of
+     every non-HEAD, non-Markdown HTML response (buffered: only if there is such a form; streamed: each
+     chunk) and sets the cookie when the visitor has none. It runs after the page cache, so cached HTML never
+     holds a token; responses that got one are `Cache-Control: private`.
+   - `nav.js` sends same-origin POST forms with `fetch` (`post()`): `aria-busy`/`data-pending`, redirects as
+     soft navigations, re-renders swapped in place keeping scroll and focusing `[aria-invalid="true"]`.
+
 ## Rules
 
 - Stable Rust only. Before every commit, run and pass:
@@ -245,17 +272,23 @@ utilities, and fill it with the person's own content.
   `x-rusty-cache` values, `revalidate_path`/`revalidate_tag`/`cached`/`fetch`), the cookie and session API
   (`Cookie`, `Request::cookie/set_cookie/signed_cookie/encrypted_cookie/session`, `Response::set_cookie`,
   `rusty::session`, the `__Host-rusty-session` cookie and `rusty_sessions` table, `RUSTY_SECRET` format)
-  and `rusty::auth`, and middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`, `Request::matches`,
-  the `middleware` key of `/_rusty/routes.json`). Change them deliberately and update both AGENTS.md files.
+  and `rusty::auth`, forms and Server Actions (`Request::form/form_fields/multipart/action_data`,
+  `rusty::form`, `ActionResult`, `#[action]`, the `_rusty_csrf` field, `x-rusty-csrf` header and
+  `__Host-rusty-csrf` cookie, `RUSTY_MAX_BODY`/`RUSTY_MAX_FILE_SIZE`/`RUSTY_ALLOWED_ORIGINS`), and middleware
+  (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`, `Request::matches`, the
+  `middleware` key of `/_rusty/routes.json`). Change them deliberately and update both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx`/`RUSTY-E1xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
   and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).
   Never renumber an existing code; add new ones. Every code must be in `crates/rusty-build/src/errors.rs`
   (title + hint) and have a `#### RUSTY-…` entry in the template AGENTS.md error index (a test checks it).
   The docs anchor of a code is `AGENTS.md#rusty-e005`.
+- Actions refuse cross-site posts by default; never weaken `csrf::check`, never inject the token into a
+  form whose `action` may leave the origin, and never let a cached response carry a token.
 - Client navigation is a public contract: the `<!--rusty-layout:<file>:<hash>-->` /
   `<!--/rusty-layout:…-->` markers the generated layout chain writes, the `x-rusty-nav: 1` header,
   `/_rusty/nav.js`, `App::spa`, the `data-rusty-reload` / `data-rusty-prefetch` attributes, the
-  `rusty:submit` / `rusty:navigate` events and `window.rusty.{navigate,prefetch,render}`.
+  `rusty:submit` / `rusty:navigate` / `rusty:action` events, `aria-busy`/`data-pending` on pending forms, the
+  `x-rusty-location` header and `window.rusty.{navigate,prefetch,render}`.
 - Public surfaces also include `/llms.txt`, the `/_rusty/routes.json` shape (`kind`: page/route/layout),
   the `--json` outputs of `rusty build|dev|routes|doctor` and the diagnostic JSON shape.
 - `rusty capture` must never copy content: no page text (only lengths), no downloaded images, logos or
@@ -306,6 +339,8 @@ utilities, and fill it with the person's own content.
   cookies, redirect, rewrite, respond, matcher, the session-gated `/admin`, the page cache, streaming,
   framework files skipped), and client navigation (`nav_*`: layout boundary markers,
   the script on every page and `/_rusty/nav.js`, buffered `x-rusty-nav` requests with their `<head>`).
+  Forms and Server Actions have their own binary, `tests/actions.rs` (`app/actions/`: parsing, multipart
+  uploads, 413s, 303, 422 re-render, named actions, CSRF rejections and acceptance, cached pages).
 - `crates/rusty/src/nav.rs`: boundary hashing and script injection. The client runtime is checked in a real
   browser: `.claude/skills/verify-app/features/navigation.md`.
 - `crates/rusty/src/markdown.rs`: HTML → Markdown.

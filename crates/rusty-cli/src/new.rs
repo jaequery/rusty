@@ -26,7 +26,7 @@ pub struct Template {
 pub const TEMPLATE_LIST: &[Template] = &[
     Template {
         name: "minimal",
-        about: "the welcome page, one layout, an example API route and an example island",
+        about: "the welcome page, one layout, an example API route, an example island and a JS island (Chart.js from npm)",
         drop: &[],
         features: &["workers"],
     },
@@ -38,6 +38,10 @@ pub const TEMPLATE_LIST: &[Template] = &[
             "src/islands.rs",
             "app/api/hello/route.rs",
             "app/counter/page.rs",
+            "app/chart/page.rs",
+            "js/chart.ts",
+            "package.json",
+            "package-lock.json",
         ],
         features: &["workers"],
     },
@@ -49,6 +53,10 @@ pub const TEMPLATE_LIST: &[Template] = &[
             "src/islands.rs",
             "app/api/hello/route.rs",
             "app/counter/page.rs",
+            "app/chart/page.rs",
+            "js/chart.ts",
+            "package.json",
+            "package-lock.json",
         ],
         features: &["workers", "db"],
     },
@@ -194,6 +202,15 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
                 .replace("{{tailwind_version}}", crate::tailwind::VERSION)
                 .replace("{{tailwind_sha256_linux_x64}}", tw_x64)
                 .replace("{{tailwind_sha256_linux_arm64}}", tw_arm64)
+                .replace("{{esbuild_version}}", crate::esbuild::VERSION)
+                .replace(
+                    "{{esbuild_sha256_linux_x64}}",
+                    crate::esbuild::checksum("linux-x64").unwrap_or_default(),
+                )
+                .replace(
+                    "{{esbuild_sha256_linux_arm64}}",
+                    crate::esbuild::checksum("linux-arm64").unwrap_or_default(),
+                )
                 .into_bytes()
         } else {
             bytes.to_vec()

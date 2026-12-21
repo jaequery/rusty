@@ -10,6 +10,9 @@
 //!   pages (`<Suspense>`) stay streamed.
 //! * While the last build failed, every request gets the error overlay (500).
 //! * `src/islands.rs` is compiled to WASM before every app build (see `islands.rs`).
+//! * `js/` is bundled with esbuild before every app build, and again on every change in
+//!   `js/`, `package.json` or the lockfile: then the page reloads without restarting the
+//!   app (entry names carry no hash in dev). Bundle errors show in the overlay.
 //!
 //! With `--json`, stdout carries one JSON object per line instead of the usual messages:
 //! `{"event":"ready","url":..}`, `{"event":"change","change":..,"file":..}`,
@@ -34,7 +37,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use tokio::sync::broadcast;
 
 use crate::diag::{self, Diagnostic};
-use crate::{islands, project, tailwind, Result};
+use crate::{islands, js, npm, project, tailwind, Result};
 
 /// `--json`: print NDJSON events instead of messages.
 static JSON: AtomicBool = AtomicBool::new(false);
@@ -59,6 +62,10 @@ struct Status {
     error: Option<String>,
     /// Port of the running app.
     app_port: Option<u16>,
+    /// esbuild output of the last failed JS-only bundle (the app keeps running).
+    js_error: Option<String>,
+    /// `RUSTY_JS` of the running app: a JS change that alters it needs a rebuild.
+    js_env: String,
 }
 
 struct Shared {
@@ -142,7 +149,7 @@ async fn dev(root: PathBuf, port: u16) -> Result {
     });
     say(
         || {
-            format!("rusty dev: ready on http://localhost:{port} (watching app/, src/, public/, content/, migrations/ and CSS; Ctrl-C to stop)")
+            format!("rusty dev: ready on http://localhost:{port} (watching app/, src/, js/, public/, content/, migrations/ and CSS; Ctrl-C to stop)")
         },
         serde_json::json!({"event": "ready", "url": format!("http://localhost:{port}")}),
     );
@@ -152,13 +159,23 @@ async fn dev(root: PathBuf, port: u16) -> Result {
     let mut watcher = notify::recommended_watcher(tx).map_err(|e| e.to_string())?;
     // content/ (the blog template's posts, compiled in) and migrations/ (applied when
     // the app starts) rebuild and restart the app like source files.
-    for dir in ["app", "src", "public", "content", "migrations", ".rusty"] {
+    for dir in [
+        "app",
+        "src",
+        "public",
+        "content",
+        "migrations",
+        ".rusty",
+        js::SOURCE_DIR,
+    ] {
         let path = root.join(dir);
         if path.exists() {
             let _ = watcher.watch(&path, RecursiveMode::Recursive);
         }
     }
     let _ = watcher.watch(&root.join("Cargo.toml"), RecursiveMode::NonRecursive);
+    // The root itself: package.json, the lockfile, and js/ when it is created.
+    let _ = watcher.watch(&root, RecursiveMode::NonRecursive);
     let (async_tx, mut async_rx) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
         for event in rx.into_iter().flatten() {
@@ -191,6 +208,17 @@ async fn dev(root: PathBuf, port: u16) -> Result {
             }
             Action::Reload => {
                 let _ = shared.events.send("reload".into());
+            }
+            Action::Js(change) => {
+                let js_dir = root.join(js::SOURCE_DIR);
+                if js_dir.is_dir() {
+                    let _ = watcher.watch(&js_dir, RecursiveMode::Recursive);
+                }
+                say(
+                    || format!("rusty dev: {}, bundling js/", change.description),
+                    serde_json::json!({"event": "change", "change": change.description, "file": change.file}),
+                );
+                rebundle(&root, &shared, &mut app, change).await;
             }
             Action::Rebuild(change) => {
                 say(
@@ -234,7 +262,16 @@ enum Action {
     None,
     Css,
     Reload,
+    /// A change in `js/`, `package.json` or the lockfile: bundle again.
+    Js(Change),
     Rebuild(Change),
+}
+
+/// `package.json` and the lockfiles: a change re-installs and re-bundles.
+fn is_package_file(rel: &str) -> bool {
+    rel == "package.json"
+        || npm::Manager::ALL.iter().any(|m| m.lockfile() == rel)
+        || rel == "bun.lockb"
 }
 
 fn rel(root: &Path, path: &Path) -> String {
@@ -247,6 +284,7 @@ fn rel(root: &Path, path: &Path) -> String {
 fn classify(root: &Path, batch: &[notify::Event]) -> Action {
     let mut action = Action::None;
     let mut best: Option<(u8, String, &'static str)> = None;
+    let mut js_change: Option<(String, &'static str)> = None;
     for ev in batch {
         let verb = match ev.kind {
             EventKind::Create(_) => "Added",
@@ -277,6 +315,12 @@ fn classify(root: &Path, batch: &[notify::Event]) -> Action {
             if r.ends_with(".css") && r.starts_with("app/") {
                 continue;
             }
+            if r == js::SOURCE_DIR || r.starts_with("js/") || is_package_file(&r) {
+                if js_change.is_none() || verb != "Edited" {
+                    js_change = Some((r.clone(), verb));
+                }
+                continue;
+            }
             let rebuild = r.ends_with(".rs")
                 || r == "Cargo.toml"
                 || ((r.starts_with("content/") || r.starts_with("migrations/")) && !path.is_dir())
@@ -298,13 +342,18 @@ fn classify(root: &Path, batch: &[notify::Event]) -> Action {
             }
         }
     }
-    match best {
-        Some((_, file, verb)) => Action::Rebuild(Change {
+    match (best, js_change) {
+        (Some((_, file, verb)), _) => Action::Rebuild(Change {
             description: format!("{verb} {file}"),
             file,
             rebuild_ms: 0,
         }),
-        None => action,
+        (None, Some((file, verb))) => Action::Js(Change {
+            description: format!("{verb} {file}"),
+            file,
+            rebuild_ms: 0,
+        }),
+        (None, None) => action,
     }
 }
 
@@ -322,6 +371,20 @@ async fn rebuild(
     mut change: Change,
 ) {
     let started = Instant::now();
+    let root_owned = root.to_path_buf();
+    let bundled = tokio::task::spawn_blocking(move || js::build(&root_owned, false)).await;
+    let js_env = match bundled {
+        Ok(Ok(bundle)) => bundle.map(|b| b.env()).unwrap_or_default(),
+        Ok(Err(failure)) => {
+            eprintln!("{}", failure.text);
+            fail(shared, failure.text, failure.diagnostics);
+            return;
+        }
+        Err(e) => {
+            fail_coded(shared, e.to_string());
+            return;
+        }
+    };
     let root_owned = root.to_path_buf();
     let built = tokio::task::spawn_blocking(move || islands::build(&root_owned, false)).await;
     let islands_env = match built {
@@ -347,10 +410,12 @@ async fn rebuild(
         }
     };
     let root_owned = root.to_path_buf();
-    let output =
-        tokio::task::spawn_blocking(move || project::cargo_build(&root_owned, false, &islands_env))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+    let js_env_build = js_env.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        project::cargo_build(&root_owned, false, &islands_env, &js_env_build)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
     change.rebuild_ms = started.elapsed().as_millis();
 
     let binary = match output {
@@ -428,6 +493,8 @@ async fn rebuild(
     {
         let mut status = shared.status.lock().unwrap();
         status.error = None;
+        status.js_error = None;
+        status.js_env = js_env;
         status.app_port = Some(port);
     }
     *app = Some(child);
@@ -440,6 +507,56 @@ async fn rebuild(
                 format!("rusty dev: {} → reloaded in {ms} ms", change.description)
             }
         },
+        serde_json::json!({"event": "build", "ok": true, "ms": ms, "change": change.description, "file": change.file}),
+    );
+    let _ = shared.events.send("reload".into());
+}
+
+/// A change in `js/` or the npm packages: bundles again and reloads the page. The app keeps
+/// running unless the set of entries changed (their names are compiled into the route table)
+/// or the last build failed; then it is a full rebuild.
+async fn rebundle(
+    root: &Path,
+    shared: &Arc<Shared>,
+    app: &mut Option<tokio::process::Child>,
+    change: Change,
+) {
+    let started = Instant::now();
+    let root_owned = root.to_path_buf();
+    let bundled = tokio::task::spawn_blocking(move || js::build(&root_owned, false)).await;
+    let bundle = match bundled {
+        Ok(Ok(bundle)) => bundle,
+        Ok(Err(failure)) => {
+            eprintln!("{}", failure.text);
+            eprintln!("rusty dev: js/ did not bundle; the browser shows the error until it does");
+            if JSON.load(Ordering::Relaxed) {
+                println!(
+                    "{}",
+                    serde_json::json!({"event": "build", "ok": false, "diagnostics": diag::to_json(&failure.diagnostics)})
+                );
+            }
+            shared.status.lock().unwrap().js_error = Some(failure.text);
+            let _ = shared.events.send("reload".into());
+            return;
+        }
+        Err(e) => {
+            fail_coded(shared, e.to_string());
+            return;
+        }
+    };
+    let env = bundle.map(|b| b.env()).unwrap_or_default();
+    let needs_rebuild = {
+        let mut status = shared.status.lock().unwrap();
+        status.js_error = None;
+        status.error.is_some() || status.app_port.is_none() || status.js_env != env
+    };
+    if needs_rebuild {
+        rebuild(root, shared, app, change).await;
+        return;
+    }
+    let ms = started.elapsed().as_millis();
+    say(
+        || format!("rusty dev: {} → bundled in {ms} ms", change.description),
         serde_json::json!({"event": "build", "ok": true, "ms": ms, "change": change.description, "file": change.file}),
     );
     let _ = shared.events.send("reload".into());
@@ -485,7 +602,7 @@ async fn handle(
     }
     let (error, port) = {
         let s = shared.status.lock().unwrap();
-        (s.error.clone(), s.app_port)
+        (s.error.clone().or_else(|| s.js_error.clone()), s.app_port)
     };
     if let Some(errors) = error {
         return html(500, &overlay("Build failed", &errors));

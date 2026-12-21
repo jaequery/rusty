@@ -18,6 +18,7 @@ crates/
     src/workers.rs  Cloudflare Workers adapter behind the `workers` feature (wasm32 only)
     src/reactive.rs signals, memos, effects (thread-local arena, owners)
     src/island.rs   island rendering, hydration markers, loader script; browser runtime (`hydrate`)
+    src/js.rs       JS islands: `JsIsland` (`<rusty-js>`), `JsModule`, the JS loader, `Scripts` (which loaders a page gets)
     src/nav.rs      client navigation: layout boundary markers, script injection, `/_rusty/nav.js`
     src/nav.js      the client navigation runtime (plain JS, served comment-stripped)
     src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
@@ -31,13 +32,17 @@ crates/
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
   rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers],
-                    start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker
+                    start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
     src/docker.rs   `rusty docker [--json]`: prints docker build/run for the generated Dockerfile
+    src/esbuild.rs  the pinned esbuild (npm registry tarball, SHA-256 per platform, per-user cache)
+    src/js.rs       bundles js/ entries into .rusty/js/ (+ manifest.json), parses esbuild errors (E105)
+    src/npm.rs      `rusty add` / `rusty remove`, lockfile-frozen installs; npm, pnpm or bun (E100, E101)
     templates/minimal/   the base starter project (every template starts from it), embedded by build.rs:
-                         welcome page, src/components.rs (starter components), Dockerfile, .dockerignore
+                         welcome page, src/components.rs (starter components), Dockerfile, .dockerignore,
+                         the JS island demo (js/chart.ts, /chart, package.json + package-lock.json)
     templates/blog/      overlay: content/posts/*.md, src/posts.rs, src/markdown.rs, /blog/[slug]
     templates/api-sqlite/  overlay: migrations/0001_init.sql, src/items.rs, app/api/items/ CRUD
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
@@ -145,9 +150,10 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    drops and its `rusty` features. `templates/minimal/` is written first, then the template's overlay
    directory on top (same path replaces). Placeholders: `{{name}}`, `{{crate_ident}}`, `{{rusty_dep}}`,
    `{{rusty_build_dep}}`, `{{template}}`, `{{tailwind_version}}` and the Tailwind Linux checksums (the
-   Dockerfile pins the same Tailwind as `tailwind.rs`). A new directory under `templates/` must be added
+   Dockerfile pins the same Tailwind as `tailwind.rs`), `{{esbuild_version}}` and the esbuild Linux
+   checksums (same for `esbuild.rs`). A new directory under `templates/` must be added
    to `TEMPLATE_LIST`, or `rusty new` cannot reach it.
-12. Docker: the template `Dockerfile` is cargo-chef → builder → css (pinned Tailwind) → distroless
+12. Docker: the template `Dockerfile` is cargo-chef → esbuild → js → builder → css (pinned Tailwind) → distroless
    `cc-debian12:nonroot`. `rusty::run` handles `--healthcheck` (GET / on 127.0.0.1:$PORT, exit 0/1) for
    the `HEALTHCHECK`, and with feature `db` applies pending `migrations/*.sql` before listening
    (`rusty::db::migrate`, same `d1_migrations` table; `RUSTY_MIGRATE=0` skips). Path dependencies on a
@@ -189,6 +195,22 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
      through `el.__rustyDispose()` (set by `hydrate_island`); new ones hydrate through
      `window.__rustyIslands.scan()` from the loader, which it inserts if the page had none.
 
+15. JS islands and npm (`crates/rusty-cli/src/{esbuild,js,npm}.rs`, `crates/rusty/src/js.rs`): `rusty add`
+   runs npm, pnpm or bun (the lockfile's, else the first installed) on `package.json` + the lockfile. Every
+   `js/<name>.{js,mjs,jsx,ts,tsx}` (not `_*`) is an entry. Before a bundle, `npm::install` runs the
+   frozen install when `node_modules/.rusty-lock.sha256` does not match the lockfile + `package.json`.
+   The pinned esbuild bundles ESM with splitting into `.rusty/js/`: dev keeps entry names unhashed (a JS
+   edit re-bundles and reloads without restarting the app; a changed entry set rebuilds), release hashes
+   everything. `manifest.json` (`entries` {name: {js, css}}, `files`, `url_prefix`, `profile`, `esbuild`)
+   plus `manifest.<profile>.json`; files in neither profile's manifest are pruned. Entries reach
+   `rusty-build` in `RUSTY_JS` (`name=file.js[,file.css]`, fallback: the manifest) and the generated
+   `app()` calls `App::with_js_modules`. `view!` special-cases `<JsIsland module props class>` (V020).
+   `Scripts` adds the JS loader (`data-rusty-js`) only to pages containing `<rusty-js `; streamed pages
+   get it at the end like the islands loader. Client navigation (`nav.js`) calls
+   `window.rustyJs.unmount` on removed nodes and `mount` (or runs the new page's loader) after a swap. Native serves `/_rusty/js/*` (immutable unless
+   `RUSTY_DEV=1`), Workers copies the manifest's `files` to `_rusty/js/`, the Dockerfile has `esbuild` +
+   `js` stages that mirror the release flags and write the same manifest.
+
 To match a site's look: run `rusty capture <url>`, then follow `design/refs/<domain>/README.md`. Import
 `theme.css` in `app/globals.css`, rebuild each `layout.md` section as a component with the token
 utilities, and fill it with the person's own content.
@@ -208,7 +230,9 @@ utilities, and fill it with the person's own content.
 - Public surfaces other tickets build on: `Manifest`/`RouteInfo` (serializable route table),
   `App::handle`/`App::handle_stream`/`StreamResponse`/`BodyStream`, `Metadata`, `Request`/`Response`, `IntoView`/`IntoResponse`, the `RUSTY-*` error codes, the
   generated `app()`/`MANIFEST`/`__rusty_workers_app`, the `rusty::db` API, the island
-  assets (`IslandAssets`, `.rusty/islands/` + `/_rusty/islands/`), and `rusty::cache` (`REVALIDATE`/`DYNAMIC`,
+  assets (`IslandAssets`, `.rusty/islands/` + `/_rusty/islands/`), the JS bundles (`JsModule`,
+  `JsIsland`/`<rusty-js data-module data-props>`, `.rusty/js/` + its `manifest.json` + `/_rusty/js/`, the
+  `mount(el, props)`/`unmount(el)` module contract and `window.rustyJs.mount/unmount`), `rusty::cache` (`REVALIDATE`/`DYNAMIC`,
   `x-rusty-cache` values, `revalidate_path`/`revalidate_tag`/`cached`/`fetch`), the cookie and session API
   (`Cookie`, `Request::cookie/set_cookie/signed_cookie/encrypted_cookie/session`, `Response::set_cookie`,
   `rusty::session`, the `__Host-rusty-session` cookie and `rusty_sessions` table, `RUSTY_SECRET` format)
@@ -239,6 +263,14 @@ utilities, and fill it with the person's own content.
   every checksum in `crates/rusty-cli/src/islands.rs` (from the release's `*.sha256sum` files).
 - To bump Tailwind, update `VERSION` and every checksum in `tailwind.rs` from the release's
   `sha256sums.txt`.
+- To bump esbuild, update `VERSION` and every checksum in `crates/rusty-cli/src/esbuild.rs`: download each
+  `https://registry.npmjs.org/@esbuild/<platform>/-/<platform>-<version>.tgz`, check its SHA-512 against
+  the registry's `dist.integrity` (`npm view @esbuild/<platform>@<version> dist.integrity`), then record its
+  `sha256sum`. The Dockerfile reads the version and Linux checksums through placeholders. Keep the esbuild
+  flags in `js.rs` and the template `Dockerfile` (`js` stage) identical.
+- JS supply chain: the esbuild tarball is verified before it is unpacked or run; Rusty never adds flags
+  that loosen the package manager's defaults (install scripts run only as it allows) and never talks to
+  the registry for packages itself.
 - The welcome page (template `app/page.rs` + `src/welcome.rs`) must render real data from
   `req.manifest()`, use Tailwind classes, and ship no client JavaScript of its own: no islands on it
   (the template's example island lives on `/counter`); only the framework's `/_rusty/nav.js`.
@@ -247,6 +279,9 @@ utilities, and fill it with the person's own content.
 
 - `crates/rusty/tests/view.rs`: the `view!` macro, components and escaping.
 - `crates/rusty/tests/island.rs`: island prop serialization and hydration markers.
+- `crates/rusty/tests/js_island.rs`: `<JsIsland>` rendering and prop escaping. `fixtures/app/app/js/`:
+  the JS loader on buffered and streamed pages, and none elsewhere.
+- `crates/rusty-cli/src/js.rs`: esbuild error parsing and the metafile → manifest / `RUSTY_JS` mapping.
 - `crates/rusty/src/{metadata,stream}.rs`: metadata merging and `<head>` injection; markers, bot detection.
 - `fixtures/app/tests/app.rs`: generated routing end to end: static, dynamic, catch-all, groups, nested
   layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,

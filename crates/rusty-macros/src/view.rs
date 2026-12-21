@@ -694,9 +694,67 @@ fn render_suspense(c: &Component) -> TokenStream {
     }
 }
 
+/// `<JsIsland module="chart" props={data} class="..">fallback</JsIsland>`: `module` is
+/// required, `props` and `class` are optional, children are the server-rendered fallback.
+fn render_js_island(c: &Component) -> TokenStream {
+    let span = c.path.span();
+    let mut module = None;
+    let mut calls = Vec::new();
+    let mut props = quote_spanned! {span=> &() };
+    for prop in &c.props {
+        let value = match &prop.value {
+            Some(AttrValue::Expr(expr, s)) => quote_spanned! {*s=> #expr },
+            Some(AttrValue::Lit(lit)) => lit.to_token_stream(),
+            None => {
+                let msg = format!(
+                    "[RUSTY-V020] `{}` needs a value: {}={{..}}",
+                    prop.name, prop.name
+                );
+                return quote_spanned! {prop.span=> ::core::compile_error!(#msg); };
+            }
+        };
+        match prop.name.as_str() {
+            "module" => module = Some(value),
+            "props" => props = quote_spanned! {prop.span=> &(#value) },
+            "class" => calls.push(quote_spanned! {prop.span=> .class(#value) }),
+            other => {
+                let msg = format!(
+                    "[RUSTY-V020] <JsIsland> takes `module`, `props` and `class`, found `{other}`"
+                );
+                return quote_spanned! {prop.span=> ::core::compile_error!(#msg); };
+            }
+        }
+    }
+    let Some(module) = module else {
+        return quote_spanned! {span=>
+            ::core::compile_error!("[RUSTY-V020] <JsIsland> needs `module`: the name of a file in js/, e.g. module=\"chart\"");
+        };
+    };
+    if let Some(children) = &c.children {
+        let body = render_nodes(children, false);
+        calls.push(quote_spanned! {span=>
+            .children({
+                #[allow(unused_mut)]
+                let mut __rusty_buf = ::std::string::String::new();
+                #body
+                ::rusty::View::from_trusted_html(__rusty_buf)
+            })
+        });
+    }
+    quote_spanned! {span=>
+        ::rusty::__private::push(
+            &mut __rusty_buf,
+            ::rusty::Component::render(::rusty::JsIsland::new(#module, #props) #(#calls)*),
+        );
+    }
+}
+
 fn render_component(c: &Component) -> TokenStream {
     if path_string(&c.path) == "Suspense" {
         return render_suspense(c);
+    }
+    if path_string(&c.path) == "JsIsland" {
+        return render_js_island(c);
     }
     let path = &c.path;
     let span = path.span();

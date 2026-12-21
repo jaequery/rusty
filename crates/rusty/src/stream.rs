@@ -384,8 +384,9 @@ fn with_fallbacks(html: &str, fallbacks: &HashMap<usize, String>) -> String {
 /// Renders `shell` and its sections, calling `emit` with each chunk.
 ///
 /// `scripts` go right before the held-back `</body></html>`: the islands loader when any
-/// chunk (the shell or a section) rendered a `<rusty-island>`, and the navigation runtime.
-/// Both are module scripts, so they run once the whole document has arrived.
+/// chunk (the shell or a section) rendered a `<rusty-island>`, the JS islands loader when
+/// one rendered a `<rusty-js>`, and the navigation runtime. They are module scripts, so
+/// they run once the whole document has arrived.
 pub(crate) async fn drive(
     mut shell: String,
     reg: SharedRegistry,
@@ -395,11 +396,16 @@ pub(crate) async fn drive(
     scripts: crate::nav::Scripts,
     mut emit: impl FnMut(String),
 ) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     // Atomic only because the future must be `Send`; it never crosses threads concurrently.
-    let seen_island = std::sync::atomic::AtomicBool::new(false);
+    let seen_island = AtomicBool::new(false);
+    let seen_js = AtomicBool::new(false);
     let seen = |chunk: &str| {
         if scripts.islands.is_some() && chunk.contains("<rusty-island") {
-            seen_island.store(true, std::sync::atomic::Ordering::Relaxed);
+            seen_island.store(true, Relaxed);
+        }
+        if chunk.contains(crate::js::MARKER) {
+            seen_js.store(true, Relaxed);
         }
     };
     let mut emit = |chunk: String| {
@@ -472,7 +478,7 @@ pub(crate) async fn drive(
             }
         }
     }
-    let tail = scripts.tail(seen_island.load(std::sync::atomic::Ordering::Relaxed));
+    let tail = scripts.tail(seen_island.load(Relaxed), seen_js.load(Relaxed));
     if !tail.is_empty() {
         emit(tail);
     }

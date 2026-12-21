@@ -25,6 +25,8 @@
 //!   with feature `sessions` (default) [`Cookie::signed`] / [`Cookie::encrypted`] use
 //!   `RUSTY_SECRET`, and [`Request::session`] gives a [`session::Session`].
 //!   Feature `auth` adds Argon2id password hashing in `auth`.
+//! * `app/middleware.rs` runs before route matching for auth gates, redirects, rewrites
+//!   and response headers; see [`Next`].
 //!
 //! The core of this crate is runtime-agnostic. The `native` feature (on by default)
 //! adds the tokio + hyper server in `native`; the `workers` feature adds the
@@ -44,6 +46,7 @@ mod http;
 mod island;
 mod markdown;
 mod metadata;
+mod middleware;
 mod nav;
 mod reactive;
 #[cfg(feature = "sessions")]
@@ -71,6 +74,7 @@ pub use http::{IntoResponse, Json, Method, Request, Response};
 pub use island::{Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use markdown::html_to_markdown;
 pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
+pub use middleware::{IntoNext, Middleware, MiddlewareFn, Next};
 pub use nav::{NAV_HEADER, NAV_SCRIPT_PATH};
 pub use reactive::{effect, memo, signal, untrack, Memo, Signal};
 pub use rusty_macros::{component, island, view};
@@ -89,7 +93,7 @@ pub use native::run;
 pub mod prelude {
     pub use crate::{
         component, effect, island, json, memo, raw, signal, suspense, view, Component, Cookie,
-        Error, Event, Icon, IntoResponse, IntoView, Json, Memo, Metadata, Method, OpenGraph,
+        Error, Event, Icon, IntoResponse, IntoView, Json, Memo, Metadata, Method, Next, OpenGraph,
         Request, Response, Result, SameSite, Signal, Twitter, View,
     };
 }

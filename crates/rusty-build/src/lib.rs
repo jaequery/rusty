@@ -23,6 +23,7 @@
 //! | `app/**/layout.rs`            | wraps every page below it     |
 //! | `app/not_found.rs`            | 404 page                      |
 //! | `app/**/error.rs`             | page for failed renders below |
+//! | `app/middleware.rs`           | runs before every matched URL |
 //!
 //! `page.rs` and `layout.rs` may also export `metadata()` (see `rusty::Metadata`).
 
@@ -151,6 +152,17 @@ pub struct ErrorFile {
     pub layouts: Vec<String>,
 }
 
+/// `app/middleware.rs`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MiddlewareFile {
+    /// Its `middleware` function.
+    pub sig: FnSig,
+    /// Absolute path.
+    pub abs: PathBuf,
+    /// The `MATCHER` patterns, or `None` (every path).
+    pub matcher: Option<Vec<String>>,
+}
+
 /// A `layout.rs` and the part of the URL space it wraps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutEntry {
@@ -183,6 +195,8 @@ pub struct Scan {
     pub error: Option<(FnSig, PathBuf)>,
     /// Every `error.rs`, by relative file.
     pub errors: BTreeMap<String, ErrorFile>,
+    /// `app/middleware.rs`, if the app has one.
+    pub middleware: Option<MiddlewareFile>,
     /// `metadata` functions exported by layouts, by relative file.
     pub layout_metadata: BTreeMap<String, FnSig>,
     /// Every file under `app/`, relative, sorted.
@@ -298,6 +312,10 @@ pub fn scan(root: &Path) -> Result<Scan, BuildError> {
         });
         scan.not_found = Some((sig, abs));
     }
+    let abs = app.join("middleware.rs");
+    if abs.is_file() {
+        scan.middleware = scan_middleware(&abs)?;
+    }
     scan.error = scan
         .errors
         .get("app/error.rs")
@@ -371,6 +389,18 @@ fn scan_dir(
     error: Option<&str>,
     scan: &mut Scan,
 ) -> Result<(), BuildError> {
+    let middleware = dir.join("middleware.rs");
+    if !url.is_empty() || dir != root.join("app") {
+        if middleware.is_file() {
+            return Err(err(
+                "RUSTY-E100",
+                &rel_of(root, &middleware),
+                0,
+                "middleware.rs only works at the root (app/middleware.rs); move it there and \
+                 limit it to this section with `pub const MATCHER: &[&str] = &[\"/section\", \"/section/*rest\"];`",
+            ));
+        }
+    }
     let mut layouts = layouts.to_vec();
     let layout = dir.join("layout.rs");
     if layout.is_file() {
@@ -628,6 +658,7 @@ fn find_fn(
                 "page" => "`page()` or `page(req: &Request)`",
                 "layout" => "`layout(children: View)` or `layout(req: &Request, children: View)`",
                 "metadata" => "`metadata()` or `metadata(req: &Request)`",
+                "middleware" => "`middleware(req: &Request)`",
                 _ => "no arguments or `(req: Request)`",
             };
             return Err(err(
@@ -685,9 +716,124 @@ fn find_const(path: &Path, rel: &str, name: &str) -> Result<bool, BuildError> {
     Ok(false)
 }
 
+/// Reads `app/middleware.rs`: its `middleware` function (`RUSTY-E101` when missing) and
+/// `MATCHER` (`RUSTY-E102` unless a `pub const` list of valid route patterns).
+/// Returns `None` when the file does not parse (rustc reports the syntax error).
+fn scan_middleware(abs: &Path) -> Result<Option<MiddlewareFile>, BuildError> {
+    let rel = "app/middleware.rs";
+    let sig = match find_fn(abs, rel, "middleware", &[1])? {
+        Some(sig) => sig,
+        None if parses(abs) => {
+            return Err(err(
+                "RUSTY-E101",
+                rel,
+                1,
+                "missing `pub fn middleware(req: &Request) -> Next` (or `pub async fn middleware(req: &Request) -> Result<Next>`)",
+            ));
+        }
+        None => return Ok(None),
+    };
+    let src = std::fs::read_to_string(abs)
+        .map_err(|e| err("RUSTY-E099", rel, 0, format!("cannot read: {e}")))?;
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(None);
+    };
+    let mut matcher = None;
+    for item in &file.items {
+        let (ident, line) = match item {
+            syn::Item::Const(c) => (&c.ident, c.ident.span().start().line),
+            syn::Item::Static(st) => (&st.ident, st.ident.span().start().line),
+            _ => continue,
+        };
+        if ident != "MATCHER" {
+            continue;
+        }
+        let bad = |why: String| err("RUSTY-E102", rel, line, why);
+        let syn::Item::Const(c) = item else {
+            return Err(bad("`MATCHER` must be a `pub const`, not a static".into()));
+        };
+        if !matches!(c.vis, syn::Visibility::Public(_)) {
+            return Err(bad(
+                "`MATCHER` must be public: write `pub const MATCHER`".into()
+            ));
+        }
+        let syn::Expr::Reference(r) = &*c.expr else {
+            return Err(bad(
+                "`MATCHER` must be a list of string literals: `pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\"];`".into(),
+            ));
+        };
+        let syn::Expr::Array(array) = &*r.expr else {
+            return Err(bad(
+                "`MATCHER` must be a list of string literals: `&[\"/admin\", \"/admin/*rest\"]`"
+                    .into(),
+            ));
+        };
+        let mut patterns = Vec::new();
+        for elem in &array.elems {
+            let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(lit),
+                ..
+            }) = elem
+            else {
+                return Err(bad(
+                    "every `MATCHER` entry must be a string literal like \"/admin/*rest\"".into(),
+                ));
+            };
+            let pattern = lit.value();
+            check_matcher_pattern(&pattern).map_err(|why| {
+                err(
+                    "RUSTY-E102",
+                    rel,
+                    lit.span().start().line,
+                    format!("`MATCHER` entry {pattern:?}: {why}"),
+                )
+            })?;
+            patterns.push(pattern);
+        }
+        matcher = Some(patterns);
+    }
+    Ok(Some(MiddlewareFile {
+        sig,
+        abs: abs.to_path_buf(),
+        matcher,
+    }))
+}
+
+/// A `MATCHER` entry uses the route syntax: `/`, `/admin`, `/u/:id`, `/admin/*rest`.
+fn check_matcher_pattern(pattern: &str) -> Result<(), String> {
+    if !pattern.starts_with('/') {
+        return Err("patterns start with `/`".into());
+    }
+    let segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    for (i, seg) in segments.iter().enumerate() {
+        let name = seg.strip_prefix(':').or_else(|| seg.strip_prefix('*'));
+        if let Some(name) = name {
+            let ident = name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !ident {
+                return Err(format!(
+                    "`{seg}`: parameter names must be identifiers like `:id` or `*rest`"
+                ));
+            }
+            if seg.starts_with('*') && i + 1 != segments.len() {
+                return Err(format!("`{seg}`: a catch-all must be the last segment"));
+            }
+        } else if seg.contains(['?', '#', '*', '(', ')', '[', ']']) {
+            return Err(format!(
+                "`{seg}`: use the route syntax (`/admin`, `/u/:id`, `/admin/*rest`), not a regex or a folder name"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The route table served at `/_rusty/routes.json` and printed by `rusty routes --json`.
 ///
-/// `{"app": name, "routes": [...], "not_found": file|null, "error": file|null}`. Each entry has
+/// `{"app": name, "routes": [...], "not_found": file|null, "error": file|null,
+/// "middleware": {"file", "matcher": [patterns]|null, "async"}|null}`. Each entry has
 /// `path` (pattern), `kind` (`page`, `route` or `layout`), `methods`, `params`, `file`, `layouts`
 /// (the chain that wraps it, outermost first) and `async`. Sorted by path, layouts first.
 pub fn routes_json(scan: &Scan) -> String {
@@ -749,6 +895,11 @@ pub fn routes_json(scan: &Scan) -> String {
         "routes": entries.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
         "not_found": special(&scan.not_found, "not_found.rs"),
         "error": special(&scan.error, "error.rs"),
+        "middleware": scan.middleware.as_ref().map(|m| json!({
+            "file": "app/middleware.rs",
+            "matcher": m.matcher,
+            "async": m.sig.is_async,
+        })),
     });
     serde_json::to_string_pretty(&table).unwrap_or_default() + "\n"
 }
@@ -848,6 +999,7 @@ pub fn codegen(scan: &Scan) -> String {
     files.extend(scan.layouts.values().map(|(_, abs)| abs));
     files.extend(scan.not_found.iter().map(|(_, abs)| abs));
     files.extend(scan.errors.values().map(|e| &e.abs));
+    files.extend(scan.middleware.iter().map(|m| &m.abs));
     let mut modules: BTreeMap<PathBuf, String> = BTreeMap::new();
     for abs in files {
         let n = modules.len();
@@ -1051,6 +1203,25 @@ pub fn codegen(scan: &Scan) -> String {
         }
     }
 
+    if let Some(mw) = &scan.middleware {
+        let module = module_for(&mw.abs);
+        let _ = writeln!(fns, "    fn middleware<'a>(req: &'a mut ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::Next>> {{");
+        let _ = writeln!(
+            fns,
+            "        ::std::boxed::Box::pin(async move {{ ::rusty::IntoNext::into_next({}) }})\n    }}",
+            call(&module, "middleware", &mw.sig, &["req"])
+        );
+        let _ = write!(
+            extra,
+            ".with_middleware(::rusty::Middleware::new(\"app/middleware.rs\", middleware){})",
+            if mw.matcher.is_some() {
+                format!(".with_matcher({module}::MATCHER)")
+            } else {
+                String::new()
+            }
+        );
+    }
+
     if let Some((js, wasm)) = &scan.islands {
         let _ = write!(
             extra,
@@ -1230,6 +1401,113 @@ mod tests {
         let t = TempApp::new("badname");
         t.file("app/hello world/page.rs", PAGE);
         assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E008");
+    }
+
+    #[test]
+    fn finds_root_middleware_and_its_matcher() {
+        let t = TempApp::new("middleware");
+        t.file("app/page.rs", PAGE).file(
+            "app/middleware.rs",
+            "pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\", \"/u/:id\"];\npub async fn middleware(req: &Request) -> Next { todo!() }",
+        );
+        let found = super::scan(&t.0).unwrap();
+        let mw = found.middleware.as_ref().unwrap();
+        assert_eq!(
+            mw.sig,
+            FnSig {
+                is_async: true,
+                args: 1
+            }
+        );
+        assert_eq!(
+            mw.matcher.as_deref(),
+            Some(&["/admin".to_string(), "/admin/*rest".into(), "/u/:id".into()][..])
+        );
+        let code = codegen(&found);
+        assert!(code.contains("::middleware(req).await"), "{code}");
+        assert!(
+            code.contains(".with_middleware(::rusty::Middleware::new(\"app/middleware.rs\", middleware).with_matcher("),
+            "{code}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&routes_json(&found)).unwrap();
+        assert_eq!(json["middleware"]["file"], "app/middleware.rs");
+        assert_eq!(json["middleware"]["matcher"][1], "/admin/*rest");
+        assert_eq!(json["middleware"]["async"], true);
+
+        let t = TempApp::new("middleware-all");
+        t.file("app/page.rs", PAGE).file(
+            "app/middleware.rs",
+            "pub fn middleware(req: &Request) -> Next { todo!() }",
+        );
+        let found = super::scan(&t.0).unwrap();
+        assert_eq!(found.middleware.as_ref().unwrap().matcher, None);
+        assert!(!codegen(&found).contains("with_matcher"));
+        let json: serde_json::Value = serde_json::from_str(&routes_json(&found)).unwrap();
+        assert_eq!(json["middleware"]["matcher"], serde_json::Value::Null);
+
+        let t = TempApp::new("middleware-none");
+        t.file("app/page.rs", PAGE);
+        let found = super::scan(&t.0).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&routes_json(&found)).unwrap();
+        assert_eq!(json["middleware"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn reports_middleware_errors() {
+        let mw = |name: &str, rel: &str, body: &str| {
+            let t = TempApp::new(name);
+            t.file("app/page.rs", PAGE).file(rel, body);
+            scan(&t.0).unwrap_err()
+        };
+        let ok_fn = "pub fn middleware(req: &Request) -> Next { todo!() }";
+        let e = mw("mw-nested", "app/admin/middleware.rs", ok_fn);
+        assert_eq!(
+            (e.code, e.file.as_str()),
+            ("RUSTY-E100", "app/admin/middleware.rs")
+        );
+        assert_eq!(
+            mw("mw-group", "app/(x)/middleware.rs", ok_fn).code,
+            "RUSTY-E100"
+        );
+        assert_eq!(
+            mw("mw-missing", "app/middleware.rs", "pub fn other() {}").code,
+            "RUSTY-E101"
+        );
+        assert_eq!(
+            mw(
+                "mw-private",
+                "app/middleware.rs",
+                "fn middleware(req: &Request) -> Next { todo!() }"
+            )
+            .code,
+            "RUSTY-E004"
+        );
+        assert_eq!(
+            mw(
+                "mw-arity",
+                "app/middleware.rs",
+                "pub fn middleware() -> Next { todo!() }"
+            )
+            .code,
+            "RUSTY-E009"
+        );
+        for matcher in [
+            "pub const MATCHER: &[&str] = &[\"admin\"];",
+            "pub const MATCHER: &[&str] = &[\"/admin/(.*)\"];",
+            "pub const MATCHER: &[&str] = &[\"/*rest/x\"];",
+            "pub const MATCHER: &[&str] = &[\"/u/:1\"];",
+            "const MATCHER: &[&str] = &[\"/admin\"];",
+            "pub static MATCHER: &[&str] = &[\"/admin\"];",
+            "pub const MATCHER: &[&str] = OTHER;",
+            "pub const MATCHER: &[&str] = &[A];",
+        ] {
+            let e = mw(
+                "mw-matcher",
+                "app/middleware.rs",
+                &format!("{matcher}\n{ok_fn}"),
+            );
+            assert_eq!(e.code, "RUSTY-E102", "{matcher}: {e}");
+        }
     }
 
     #[test]

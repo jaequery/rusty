@@ -82,6 +82,8 @@ pub struct Request {
 pub(crate) struct RequestState {
     /// Cookies set with [`Request::set_cookie`], added to the response head.
     pub(crate) set_cookies: Vec<Cookie>,
+    /// Headers set with [`Request::set_response_header`], added to the response head.
+    pub(crate) headers: Vec<(String, String)>,
     /// The response head was built: later cookies and session changes are dropped.
     pub(crate) sent: bool,
     #[cfg(feature = "sessions")]
@@ -92,6 +94,7 @@ impl fmt::Debug for RequestState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RequestState")
             .field("set_cookies", &self.set_cookies)
+            .field("headers", &self.headers)
             .field("sent", &self.sent)
             .finish_non_exhaustive()
     }
@@ -274,6 +277,37 @@ impl Request {
         }
         state.set_cookies.retain(|c| !c.same_slot(&cookie));
         state.set_cookies.push(cookie);
+    }
+
+    /// Sets a header on this request's response (replacing one of the same name), from
+    /// `app/middleware.rs` (with [`crate::Next::Continue`], or any other outcome), a
+    /// page, a layout or a handler. Makes a page render personal (never cached).
+    ///
+    /// Like [`Request::set_cookie`], a header set inside a streamed `<Suspense>` section
+    /// comes after the response head and is dropped (`RUSTY-E098` is logged).
+    pub fn set_response_header(&self, name: impl Into<String>, value: impl Into<String>) {
+        crate::stream::note(|n| n.uncacheable = true);
+        let (name, value) = (name.into(), value.into());
+        let mut state = lock_state(&self.state);
+        if state.sent {
+            eprintln!(
+                "rusty: [RUSTY-E098] response header `{}` was set after the response head was sent (inside a <Suspense> section?); it was dropped",
+                name.escape_debug()
+            );
+            return;
+        }
+        state
+            .headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case(&name));
+        state.headers.push((name, value));
+    }
+
+    /// Serves `path` (and `query`, if given) instead: `Next::Rewrite` from middleware.
+    pub(crate) fn rewrite(&mut self, path: &str, query: Option<&str>) {
+        self.path = path.to_string();
+        if let Some(query) = query {
+            self.query = query.to_string();
+        }
     }
 
     /// Deletes the cookie `name` (with `Path=/`) on this request's response.

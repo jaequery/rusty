@@ -103,6 +103,11 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E097", "the session store failed", "for RUSTY_SESSION_STORE=db run `rusty db add-sessions` then `rusty db migrate` and enable the `db` feature; keep cookie-store sessions under about 3 KB"),
     e("RUSTY-E098", "a cookie could not be set", "use a cookie name made of letters, digits and `-_.`, no `;` in Path/Domain, `Path=/` and no Domain for `__Host-` names, and set cookies and session values in the page body, not inside <Suspense>"),
     e("RUSTY-E099", "an internal I/O error", "check file permissions in the project; report it if it persists"),
+    // Middleware (rusty-build, runtime).
+    e("RUSTY-E100", "middleware.rs is not at the root of app/", "move it to app/middleware.rs and limit it with `pub const MATCHER: &[&str] = &[\"/section\", \"/section/*rest\"];`"),
+    e("RUSTY-E101", "middleware.rs has no `pub fn middleware`", "add `pub fn middleware(req: &Request) -> Next` or `pub async fn middleware(req: &Request) -> Result<Next>`"),
+    e("RUSTY-E102", "invalid MATCHER in middleware.rs", "write `pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last)"),
+    e("RUSTY-E103", "invalid rewrite target", "`Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),
     // view! and #[component].

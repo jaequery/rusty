@@ -1136,6 +1136,22 @@ A cookie could not be set. Fix: use a cookie name made of letters, digits and `-
 
 An internal I/O error. Fix: check file permissions in the project; report it if it persists.
 
+#### RUSTY-E100
+
+`middleware.rs` is not at the root of `app/`. Fix: move it to `app/middleware.rs` and limit it with `pub const MATCHER: &[&str] = &["/section", "/section/*rest"];`.
+
+#### RUSTY-E101
+
+`middleware.rs` has no `pub fn middleware`. Fix: add `pub fn middleware(req: &Request) -> Next` or `pub async fn middleware(req: &Request) -> Result<Next>`.
+
+#### RUSTY-E102
+
+Invalid `MATCHER` in `middleware.rs`. Fix: write `pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last).
+
+#### RUSTY-E103
+
+Invalid rewrite target. Fix: `Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites.
+
 #### RUSTY-E500
 
 A page or handler failed at runtime. Fix: read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures.

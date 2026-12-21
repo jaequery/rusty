@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::http::{lock_state, percent_decode, Method, Request, Response, SharedState};
 use crate::island::IslandAssets;
 use crate::metadata::{inject_head, Metadata};
+use crate::middleware::{Middleware, Next};
 use crate::nav::Scripts;
 use crate::stream::{
     self, BodyStream, Mode, Registry, RenderNotes, Scoped, SectionErrors, SharedRegistry,
@@ -176,7 +177,7 @@ impl Manifest {
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Segment {
+pub(crate) enum Segment {
     Static(String),
     Param(String),
     CatchAll(String),
@@ -192,7 +193,7 @@ impl Segment {
     }
 }
 
-fn parse_pattern(pattern: &str) -> Vec<Segment> {
+pub(crate) fn parse_pattern(pattern: &str) -> Vec<Segment> {
     pattern
         .split('/')
         .filter(|s| !s.is_empty())
@@ -208,7 +209,7 @@ fn parse_pattern(pattern: &str) -> Vec<Segment> {
         .collect()
 }
 
-fn match_pattern(pattern: &[Segment], path: &[&str]) -> Option<Vec<(String, String)>> {
+pub(crate) fn match_pattern(pattern: &[Segment], path: &[&str]) -> Option<Vec<(String, String)>> {
     let mut params = Vec::new();
     for (i, seg) in pattern.iter().enumerate() {
         match seg {
@@ -250,6 +251,7 @@ pub struct App {
     spa: bool,
     llms_txt: Option<&'static str>,
     routes_json: Option<&'static str>,
+    middleware: Option<Middleware>,
 }
 
 impl App {
@@ -286,6 +288,7 @@ impl App {
             spa: true,
             llms_txt: None,
             routes_json: None,
+            middleware: None,
         }
     }
 
@@ -300,6 +303,13 @@ impl App {
     /// `RUSTY_EXPOSE_ROUTES=1`. Set by the generated `app()`.
     pub fn with_routes_json(mut self, json: &'static str) -> Self {
         self.routes_json = Some(json);
+        self
+    }
+
+    /// Runs `middleware` (from `app/middleware.rs`) before route matching. Set by the
+    /// generated `app()`; see [`crate::Next`].
+    pub fn with_middleware(mut self, middleware: Middleware) -> Self {
+        self.middleware = Some(middleware);
         self
     }
 
@@ -394,6 +404,24 @@ impl App {
                 });
             }
         }
+        let response = match self.run_middleware(&mut req).await {
+            Some(early) => early,
+            None => self.route(req, allow_stream).await,
+        };
+        let response = apply_head(&state, response).await;
+        if !is_head {
+            return response;
+        }
+        let (head, body) = response.into_parts();
+        match body {
+            // Pages answer HEAD buffered (and empty) themselves.
+            Some(body) => StreamResponse::streaming(head, body),
+            None => StreamResponse::full(head.body(Vec::new())),
+        }
+    }
+
+    /// Matches `req` to a route and answers it (after middleware).
+    async fn route(&self, mut req: Request, allow_stream: bool) -> StreamResponse {
         let markdown = wants_markdown(&req);
         let mut is_page = false;
         let segments: Vec<String> = req
@@ -441,20 +469,60 @@ impl App {
                 }
             }
         };
-        let response = if is_page {
+        if is_page {
             negotiate(response, markdown).await
         } else {
             response
-        };
-        let response = apply_cookies(&state, response).await;
-        if !is_head {
-            return response;
         }
-        let (head, body) = response.into_parts();
-        match body {
-            // Pages answer HEAD buffered (and empty) themselves.
-            Some(body) => StreamResponse::streaming(head, body),
-            None => StreamResponse::full(head.body(Vec::new())),
+    }
+
+    /// Runs `app/middleware.rs` when it applies to `req`. `None`: go on to the route
+    /// (`req` may have been rewritten). `Some`: the response to send instead.
+    async fn run_middleware(&self, req: &mut Request) -> Option<StreamResponse> {
+        let mw = self.middleware.filter(|mw| mw.applies(req.path()))?;
+        let outcome = AssertUnwindSafe((mw.run)(req)).catch_unwind().await;
+        let next = match outcome {
+            Ok(Ok(next)) => next,
+            Ok(Err(err)) if err.status() == 404 => {
+                return Some(StreamResponse::full(self.render_not_found(req).await));
+            }
+            Ok(Err(err)) => {
+                log_error(req, mw.file, &err);
+                return Some(StreamResponse::full(
+                    self.render_error(req, err, None).await,
+                ));
+            }
+            Err(panic) => {
+                let err = Error::internal(panic_message(&panic));
+                log_error(req, mw.file, &err);
+                return Some(StreamResponse::full(
+                    self.render_error(req, err, None).await,
+                ));
+            }
+        };
+        match next {
+            Next::Continue => None,
+            Next::Redirect(location) => Some(StreamResponse::full(Response::redirect(&location))),
+            Next::Respond(response) => Some(StreamResponse::full(response)),
+            Next::Rewrite(target) => match crate::middleware::rewrite_target(&target) {
+                Ok((path, query)) => {
+                    req.rewrite(path, query);
+                    None
+                }
+                Err(why) => {
+                    eprintln!(
+                        "rusty: [RUSTY-E103] {} {} ({}): {why}",
+                        req.method(),
+                        req.path(),
+                        mw.file
+                    );
+                    // The target stays in the log: it may carry request data.
+                    let err = Error::internal("[RUSTY-E103] invalid rewrite target");
+                    Some(StreamResponse::full(
+                        self.render_error(req, err, None).await,
+                    ))
+                }
+            },
         }
     }
 
@@ -853,16 +921,18 @@ fn seal_head(req: &Request) {
     lock_state(&req.state).sent = true;
 }
 
-/// Saves the session and adds the cookies set while answering the request to the
-/// response head. Later cookies and session changes (from a streamed `<Suspense>`
-/// section) are dropped with `RUSTY-E098`.
-async fn apply_cookies(state: &SharedState, response: StreamResponse) -> StreamResponse {
+/// Saves the session and adds the cookies and response headers set while answering
+/// the request (by middleware, a page or a handler) to the response head. Later cookies,
+/// headers and session changes (from a streamed `<Suspense>` section) are dropped with
+/// `RUSTY-E098`.
+async fn apply_head(state: &SharedState, response: StreamResponse) -> StreamResponse {
     #[cfg(feature = "sessions")]
     let session_cookies = crate::session::commit(state).await;
-    let cookies = {
+    let (cookies, headers) = {
         let mut state = lock_state(state);
         state.sent = true;
         let cookies = std::mem::take(&mut state.set_cookies);
+        let headers = std::mem::take(&mut state.headers);
         // The session cookie the framework computed wins over one set by hand.
         #[cfg(feature = "sessions")]
         let cookies = {
@@ -871,12 +941,15 @@ async fn apply_cookies(state: &SharedState, response: StreamResponse) -> StreamR
             cookies.extend(session_cookies);
             cookies
         };
-        cookies
+        (cookies, headers)
     };
-    if cookies.is_empty() {
+    if cookies.is_empty() && headers.is_empty() {
         return response;
     }
     let (mut head, body) = response.into_parts();
+    for (name, value) in headers {
+        head = head.header(name, value);
+    }
     for cookie in cookies {
         head = head.set_cookie(cookie);
     }

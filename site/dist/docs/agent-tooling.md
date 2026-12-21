@@ -32,6 +32,7 @@ Build
 
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 

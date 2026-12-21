@@ -32,6 +32,7 @@ Build
 
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 
@@ -106,6 +107,9 @@ Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoi
 [Database
 
 rusty::db: one async API over SQLite natively and Cloudflare D1 on Workers, with plain SQL migrations.](/docs/database)
+[Testing
+
+rusty::test: in-process requests with a cookie jar and CSRF, assertions, CSS selectors, snapshots, a fresh database per test, and rusty test.](/docs/testing)
 [Static generation
 
 generate_static_params, prerendering at build time and rusty build --static: the whole app as plain files for any static host.](/docs/static-export)

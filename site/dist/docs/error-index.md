@@ -32,6 +32,7 @@ Build
 
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 
@@ -152,6 +153,10 @@ Each code below has an anchor: `/docs/error-index#rusty-e005`. In a project, the
 | `RUSTY-E132` | invalid href! call | write `href!("/path")` or `href!("/blog/[slug]", slug = value)` with a string literal starting with `/`, in a crate whose build.rs calls `rusty_build::generate()` |
 | `RUSTY-E133` | a page takes the params struct of another route | take the struct generated for this page's own route (`crate::routes::blog::SlugParams` for app/blog/[slug]/page.rs), or `req: &Request` |
 | `RUSTY-E134` | a link string matches no route | a warning from `rusty doctor`: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere |
+| `RUSTY-E140` | a test failed | read the panic message and the file:line it names; run `rusty test <name>` to rerun only the tests whose name contains it |
+| `RUSTY-E141` | a snapshot does not match | if the new output is right, run `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` and commit tests/snapshots/; otherwise fix the page |
+| `RUSTY-E142` | a response assertion failed | compare the expected and actual values in the message; `res.text()` prints the whole body |
+| `RUSTY-E143` | invalid CSS selector | use tags, `#id`, `.class`, `[attr]`, `[attr=value]`, `:first-child`, `:last-child`, ``, `>`, `+`, `~` and `,`; select a list and index it instead of `:nth-child` |
 | `RUSTY-E150` | invalid [i18n] in rusty.toml | write `[i18n]` with `locales = ["en", "fr"]` (language tags), and optionally `default_locale` (one of them), `prefix_default = true\|false` and `base_url = "https://example.com"` |
 | `RUSTY-E151` | a messages file is missing or invalid | give every locale a messages/.toml of strings and tables; placeholders are `{name}` (write `{{` for a brace) and a plural message is a table with `other` (plus `zero`, `one`, `two`, `few`, `many`) |
 | `RUSTY-E152` | t! names no message | use a key that exists in messages/.toml, dotted through its tables (`home.title` for `[home] title = "…"`); the error names the nearest key |

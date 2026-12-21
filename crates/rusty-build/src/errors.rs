@@ -138,6 +138,11 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E132", "invalid href! call", "write `href!(\"/path\")` or `href!(\"/blog/[slug]\", slug = value)` with a string literal starting with `/`, in a crate whose build.rs calls `rusty_build::generate()`"),
     e("RUSTY-E133", "a page takes the params struct of another route", "take the struct generated for this page's own route (`crate::routes::blog::SlugParams` for app/blog/[slug]/page.rs), or `req: &Request`"),
     e("RUSTY-E134", "a link string matches no route", "a warning from `rusty doctor`: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere"),
+    // Testing (rusty::test, `rusty test`).
+    e("RUSTY-E140", "a test failed", "read the panic message and the file:line it names; run `rusty test <name>` to rerun only the tests whose name contains it"),
+    e("RUSTY-E141", "a snapshot does not match", "if the new output is right, run `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` and commit tests/snapshots/; otherwise fix the page"),
+    e("RUSTY-E142", "a response assertion failed", "compare the expected and actual values in the message; `res.text()` prints the whole body"),
+    e("RUSTY-E143", "invalid CSS selector", "use tags, `#id`, `.class`, `[attr]`, `[attr=value]`, `:first-child`, `:last-child`, ` `, `>`, `+`, `~` and `,`; select a list and index it instead of `:nth-child`"),
     // Internationalization: `rusty.toml` `[i18n]`, `messages/*.toml`, `t!`.
     e("RUSTY-E150", "invalid [i18n] in rusty.toml", "write `[i18n]` with `locales = [\"en\", \"fr\"]` (language tags), and optionally `default_locale` (one of them), `prefix_default = true|false` and `base_url = \"https://example.com\"`"),
     e("RUSTY-E151", "a messages file is missing or invalid", "give every locale a messages/<locale>.toml of strings and tables; placeholders are `{name}` (write `{{` for a brace) and a plural message is a table with `other` (plus `zero`, `one`, `two`, `few`, `many`)"),

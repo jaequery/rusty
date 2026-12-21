@@ -117,6 +117,14 @@ fn output_name(rel: &str) -> String {
     }
 }
 
+/// The `rusty` dependency of the template plus the dev-dependency `rusty test` uses
+/// (`features = ["test"]`, same source), and `rusty-build`.
+fn all_dependencies(features: &[&str]) -> (String, String, String) {
+    let (rusty, build) = dependencies(features);
+    let (test, _) = dependencies(&["test"]);
+    (rusty, build, test)
+}
+
 /// How a generated project depends on Rusty. The `rusty` dependency enables the
 /// template's features (always `workers`; `db` for api-sqlite). `workers` is: inert natively, it adds the Cloudflare Workers adapter when
 /// `rusty build --target workers` compiles the app to wasm32.
@@ -192,7 +200,7 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
         .find(|t| t.name == template)
         .map(|t| t.features)
         .unwrap_or(&["workers"]);
-    let (rusty_dep, build_dep) = dependencies(features);
+    let (rusty_dep, build_dep, test_dep) = all_dependencies(features);
     let (tw_x64, tw_arm64) = (
         crate::tailwind::checksum("tailwindcss-linux-x64").unwrap_or_default(),
         crate::tailwind::checksum("tailwindcss-linux-arm64").unwrap_or_default(),
@@ -212,6 +220,7 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
                 .replace("{{crate_ident}}", &name.replace('-', "_"))
                 .replace("{{rusty_dep}}", &rusty_dep)
                 .replace("{{rusty_build_dep}}", &build_dep)
+                .replace("{{rusty_test_dep}}", &test_dep)
                 .replace("{{rusty_version}}", env!("CARGO_PKG_VERSION"))
                 .replace("{{template}}", template)
                 .replace("{{tailwind_version}}", crate::tailwind::VERSION)
@@ -329,6 +338,9 @@ mod tests {
         write_template(&dir, "minimal", "demo").unwrap();
         let cargo = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("name = \"demo\""), "{cargo}");
+        assert!(cargo.contains("features = [\"test\"]"), "{cargo}");
+        let test = std::fs::read_to_string(dir.join("tests/app.rs")).unwrap();
+        assert!(test.contains("use demo::app;"), "{test}");
         assert!(!cargo.contains("{{"), "{cargo}");
         assert!(dir.join(".gitignore").is_file());
         let _ = std::fs::remove_dir_all(&dir);

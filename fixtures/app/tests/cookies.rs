@@ -117,7 +117,12 @@ async fn sets_cookies_from_a_page_buffered_and_streamed() {
     let streamed = app().handle_stream(Request::get("/cookies")).await;
     assert!(streamed.is_streaming());
     let (head, body) = streamed.into_parts();
-    assert_eq!(set_cookies(&head).len(), 2, "{:?}", head.headers());
+    // Without one, a streamed page also gets the form token cookie (forms may stream in).
+    let set: Vec<&str> = set_cookies(&head)
+        .into_iter()
+        .filter(|c| !c.starts_with("__Host-rusty-csrf="))
+        .collect();
+    assert_eq!(set.len(), 2, "{:?}", head.headers());
     let html: Vec<Vec<u8>> = body.unwrap().collect().await;
     let html = String::from_utf8(html.concat()).unwrap();
     assert!(html.contains("late section"), "{html}");

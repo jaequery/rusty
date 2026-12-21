@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::cache;
 use crate::error::{Error, Result};
+use crate::form::ActionResult;
 use crate::http::{lock_state, percent_decode, Method, Request, Response, SharedState};
 use crate::island::IslandAssets;
 use crate::js::JsModule;
@@ -37,6 +38,20 @@ pub type ApiFn = fn(Request) -> BoxFuture<'static, Response>;
 pub type ErrorPageFn = for<'a> fn(&'a Request, &'a Error) -> BoxFuture<'a, Result<View>>;
 /// A page's merged `metadata()` chain (generated from `layout.rs` and `page.rs`).
 pub type MetadataFn = for<'a> fn(&'a Request) -> BoxFuture<'a, Result<Metadata>>;
+/// A Server Action from `page.rs` (see [`crate::form`]).
+pub type ActionFn = for<'a> fn(&'a Request) -> BoxFuture<'a, Result<ActionResult>>;
+
+/// One Server Action of a page: `action` (name `""`, a plain `POST`) or an `#[action]`
+/// fn (`POST ?/name`, or a `_action=name` field).
+#[derive(Clone, Copy)]
+pub struct Action {
+    /// `""` for the page's `action` fn, else the fn name.
+    pub name: &'static str,
+    /// Runs it.
+    pub run: ActionFn,
+    /// Whether cross-site posts are refused (`#[action(csrf = false)]` turns it off).
+    pub csrf: bool,
+}
 
 /// A page route: its renderer plus the optional metadata chain, nearest `error.rs`
 /// and cache settings.
@@ -52,6 +67,8 @@ pub struct Page {
     pub section_error: Option<ErrorPageFn>,
     /// `REVALIDATE` / `DYNAMIC` from `page.rs` (see [`crate::cache`]).
     pub cache: Option<cache::Policy>,
+    /// The Server Actions in `page.rs`: the page answers `POST` when there are any.
+    pub actions: &'static [Action],
 }
 
 impl Page {
@@ -63,7 +80,14 @@ impl Page {
             error: None,
             section_error: None,
             cache: None,
+            actions: &[],
         }
+    }
+
+    /// Sets the Server Actions.
+    pub const fn with_actions(mut self, actions: &'static [Action]) -> Self {
+        self.actions = actions;
+        self
     }
 
     /// Sets the metadata chain.
@@ -401,8 +425,20 @@ impl App {
         // A fresh cookie jar and session slot for this request (never one carried in
         // by a reused `Request`).
         req.state = SharedState::default();
+        req.action = None;
         let state = req.state.clone();
         let is_head = *req.method() == Method::Head;
+        let max_body = crate::form::max_body();
+        if req.body().len() > max_body {
+            eprintln!(
+                "rusty: [RUSTY-E014] {} {}: request body of {} bytes is over the {max_body}-byte limit (RUSTY_MAX_BODY)",
+                req.method(),
+                req.path(),
+                req.body().len()
+            );
+            return StreamResponse::full(crate::form::body_too_large(max_body));
+        }
+        let csrf = crate::csrf::context(&req);
         if matches!(req.method(), Method::Get | Method::Head) {
             if let Some(response) = self.agent_file(&req) {
                 return StreamResponse::full(if is_head {
@@ -451,6 +487,15 @@ impl App {
                                 None => self.render_page(*page, info, req, allow_stream).await,
                             }
                         }
+                        Method::Post if !page.actions.is_empty() => {
+                            let (response, rendered) =
+                                self.run_action(*page, info, req, allow_stream).await;
+                            is_page = rendered;
+                            response
+                        }
+                        _ if !page.actions.is_empty() => {
+                            StreamResponse::full(method_not_allowed("GET, HEAD, POST"))
+                        }
                         _ => StreamResponse::full(method_not_allowed("GET, HEAD")),
                     },
                     Handler::Api(methods) => {
@@ -465,6 +510,12 @@ impl App {
             response
         };
         let response = apply_cookies(&state, response).await;
+        // The form token goes in after the page cache: a stored page never holds one.
+        let response = if is_head || markdown {
+            response
+        } else {
+            crate::csrf::apply(csrf, response)
+        };
         if !is_head {
             return response;
         }
@@ -628,6 +679,133 @@ impl App {
         }
         log_error(req, info.file, &err);
         StreamResponse::full(self.render_error(req, err, page.error).await)
+    }
+
+    /// Answers a `POST` to a page with Server Actions: picks the action (`?/name`, a
+    /// `_action` field, or the page's `action`), refuses cross-site posts (unless the action
+    /// opted out), runs it and turns its [`ActionResult`] into a response. The flag says
+    /// whether the page itself was rendered (so it gets `Vary: Accept` and Markdown).
+    async fn run_action(
+        &self,
+        page: Page,
+        info: &'static RouteInfo,
+        mut req: Request,
+        allow_stream: bool,
+    ) -> (StreamResponse, bool) {
+        let from_query = action_from_query(req.query());
+        let exempt = from_query
+            .as_deref()
+            .and_then(|name| page.actions.iter().find(|a| a.name == name))
+            .is_some_and(|a| !a.csrf);
+        // The fields carry the token and may name the action; an exempt action (a webhook)
+        // may post any body, so it is not read here.
+        let fields = if exempt {
+            Vec::new()
+        } else {
+            match req.form_fields() {
+                Ok(fields) => fields,
+                // Not a form (JSON, ...): no fields, so no token either.
+                Err(e) if e.status() == 415 => Vec::new(),
+                Err(e) => {
+                    log_error(&req, info.file, &e);
+                    return (
+                        StreamResponse::full(self.render_error(&req, e, page.error).await),
+                        false,
+                    );
+                }
+            }
+        };
+        let name = from_query.unwrap_or_else(|| {
+            fields
+                .iter()
+                .find(|(k, _)| k == crate::form::ACTION_FIELD)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        });
+        let Some(action) = page.actions.iter().find(|a| a.name == name) else {
+            let err = if name.is_empty() {
+                Error::new(
+                    400,
+                    "[RUSTY-E018] this page has no default `action`; post to `?/<name>` of one of its #[action] fns",
+                )
+            } else {
+                Error::new(
+                    404,
+                    format!(
+                        "[RUSTY-E018] this page has no action `{}`",
+                        name.escape_debug()
+                    ),
+                )
+            };
+            log_error(&req, info.file, &err);
+            let response = self.render_error(&req, err, page.error).await;
+            return (StreamResponse::full(response), false);
+        };
+        if action.csrf {
+            if let Err(err) = crate::csrf::check(&req, &fields) {
+                log_error(&req, info.file, &err);
+                return (
+                    StreamResponse::full(self.render_error(&req, err, page.error).await),
+                    false,
+                );
+            }
+        }
+        let result = match AssertUnwindSafe((action.run)(&req)).catch_unwind().await {
+            Ok(result) => result,
+            Err(panic) => Err(Error::internal(panic_message(&panic))),
+        };
+        match result {
+            Ok(ActionResult::Redirect(location)) => {
+                // `fetch` cannot follow a redirect to another origin: the client navigation
+                // runtime gets the location in a header and goes there itself.
+                // Only an http(s) URL is handed over: anything else (`javascript:`, `data:`)
+                // would run in this origin if the client assigned it.
+                let response = if crate::nav::is_nav(&req) && !is_local_path(&location) {
+                    let head = Response::new(204);
+                    if is_http_url(&location) {
+                        head.header("x-rusty-location", location)
+                    } else {
+                        eprintln!(
+                            "rusty: [RUSTY-E500] POST {} ({}): redirect to a non-http(s) location refused",
+                            req.path(),
+                            info.file
+                        );
+                        head
+                    }
+                } else {
+                    Response::new(303).header("location", location)
+                };
+                (StreamResponse::full(response), false)
+            }
+            Ok(ActionResult::Response(response)) => (StreamResponse::full(response), false),
+            Ok(ActionResult::Render { status, mut data }) => {
+                if !data.ok {
+                    let fields = if exempt {
+                        req.form_fields().unwrap_or_default()
+                    } else {
+                        fields
+                    };
+                    data.values = fields
+                        .into_iter()
+                        .filter(|(k, _)| k != crate::csrf::FIELD && k != crate::form::ACTION_FIELD)
+                        .collect();
+                }
+                req.action = Some(std::sync::Arc::new(data));
+                let response = self.render_page(page, info, req, allow_stream).await;
+                let response = if response.status_code() == 200 {
+                    let (head, body) = response.into_parts();
+                    let head = head.status(status);
+                    match body {
+                        Some(body) => StreamResponse::streaming(head, body),
+                        None => StreamResponse::full(head),
+                    }
+                } else {
+                    response
+                };
+                (response, true)
+            }
+            Err(err) => (self.page_failed(&req, info, page, err).await, false),
+        }
     }
 
     async fn call_api(
@@ -974,6 +1152,29 @@ async fn negotiate(response: StreamResponse, markdown: bool) -> StreamResponse {
         full.header("content-type", "text/markdown; charset=utf-8")
             .body(md),
     )
+}
+
+/// Whether `location` is a path on this site (`/x`, `?q`), not `//host` or a URL.
+fn is_local_path(location: &str) -> bool {
+    match location.strip_prefix('/') {
+        Some(rest) => !rest.starts_with('/') && !rest.starts_with('\\'),
+        None => location.starts_with('?'),
+    }
+}
+
+/// Whether `location` is an absolute `http:` / `https:` URL.
+fn is_http_url(location: &str) -> bool {
+    let l = location.trim_start().to_ascii_lowercase();
+    l.starts_with("http://") || l.starts_with("https://")
+}
+
+/// The action named by the query: `?/create` (SvelteKit style) gives `create`.
+fn action_from_query(query: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let key = pair.split('=').next().unwrap_or("");
+        let key = percent_decode(key);
+        key.strip_prefix('/').map(str::to_string)
+    })
 }
 
 fn method_not_allowed(allow: &str) -> Response {

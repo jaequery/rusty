@@ -34,7 +34,8 @@ for t in "${TEMPLATES[@]}"; do
   cargo build -q
   PORT=$((PORT + 1))
   URL="http://127.0.0.1:$PORT"
-  PORT=$PORT RUSTY_ROOT="$PWD" "$CARGO_TARGET_DIR/debug/t-$t" > app.log 2>&1 &
+  # Form actions check their CSRF token against a cookie signed with RUSTY_SECRET.
+  PORT=$PORT RUSTY_ROOT="$PWD" RUSTY_SECRET=check-templates-secret-0123456789abcdefgh "$CARGO_TARGET_DIR/debug/t-$t" > app.log 2>&1 &
   pid=$!
   for _ in $(seq 1 60); do
     [ "$(status "$URL/" || true)" = "200" ] && break
@@ -61,6 +62,20 @@ for t in "${TEMPLATES[@]}"; do
       [ "$(status -X DELETE "$URL/api/items/$id")" = "204" ] || fail "DELETE"
       [ "$(status "$URL/api/items/$id")" = "404" ] || fail "deleted item is not 404"
       echo "POST 201 (id $id) → listed by GET /api/items and / → DELETE 204 → 404"
+      # The Server Action behind the form on /: CSRF token from the page, 422 with the
+      # error inline, 303 on success, 403 without the token.
+      curl -s -D head.txt "$URL/" > page.html
+      token=$(sed -n 's/.*name="_rusty_csrf" value="\([^"]*\)".*/\1/p' page.html | head -n 1)
+      [ -n "$token" ] || fail "no _rusty_csrf token in the form on /"
+      # `rusty-csrf` on a loopback host like this one (`__Host-rusty-csrf` elsewhere).
+      cookie=$(tr -d '\r' < head.txt | sed -n 's/^[Ss]et-[Cc]ookie: \(\(__Host-\)\{0,1\}rusty-csrf=[^;]*\);.*/\1/p')
+      [ -n "$cookie" ] || fail "no rusty-csrf token cookie from /"
+      [ "$(status -H "cookie: $cookie" -X POST "$URL/" --data-urlencode "_rusty_csrf=$token" --data-urlencode 'title=  ')" = "422" ] || fail "empty title is not 422"
+      curl -s -H "cookie: $cookie" -X POST "$URL/" --data-urlencode "_rusty_csrf=$token" --data-urlencode 'title=  ' | grep -q 'Give the item a title' || fail "no inline field error"
+      [ "$(status -H "cookie: $cookie" -X POST "$URL/" --data-urlencode "_rusty_csrf=$token" --data-urlencode 'title=from the form')" = "303" ] || fail "form post is not 303"
+      curl -s "$URL/" | grep -q 'from the form' || fail "/ does not list the item added by the form"
+      [ "$(status -X POST "$URL/" --data-urlencode 'title=forged')" = "403" ] || fail "a post without the token is not 403"
+      echo "form action: 422 with the error inline, 303 on success, 403 without the token"
       ;;
   esac
 

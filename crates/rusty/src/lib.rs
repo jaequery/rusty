@@ -21,6 +21,10 @@
 //! * Same-site links swap pages in place (client navigation, on by default): the shared
 //!   layout and its islands keep their state; see [`App::spa`] and [`NAV_HEADER`].
 //!
+//! * Forms: [`Request::form`] and [`Request::multipart`] read urlencoded and multipart
+//!   bodies (files included); `page.rs` may export Server Actions (`action`, `#[action]`)
+//!   that answer `POST`s to the page, with field errors, `303` redirects and cross-site
+//!   post protection ([`csrf`]); see [`form`].
 //! * [`Request::cookie`], [`Request::set_cookie`] and [`Cookie`] read and set cookies;
 //!   with feature `sessions` (default) [`Cookie::signed`] / [`Cookie::encrypted`] use
 //!   `RUSTY_SECRET`, and [`Request::session`] gives a [`session::Session`].
@@ -37,9 +41,12 @@ mod app;
 #[cfg(feature = "auth")]
 pub mod auth;
 pub mod cache;
+mod config;
 pub mod cookie;
+pub mod csrf;
 mod dev;
 mod error;
+pub mod form;
 mod http;
 mod island;
 mod js;
@@ -62,12 +69,13 @@ pub mod native;
 pub mod workers;
 
 pub use app::{
-    ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest, MetadataFn, Page, PageFn,
-    RouteInfo, RouteKind,
+    Action, ActionFn, ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest, MetadataFn,
+    Page, PageFn, RouteInfo, RouteKind,
 };
 pub use cookie::{Cookie, SameSite};
 pub use dev::{dev_status, DevStatus};
 pub use error::{Error, Result};
+pub use form::{ActionData, ActionResult, FieldErrors, FilePart, IntoActionResult, Multipart};
 pub use http::{IntoResponse, Json, Method, Request, Response};
 pub use island::{Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
@@ -75,7 +83,7 @@ pub use markdown::html_to_markdown;
 pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
 pub use nav::{NAV_HEADER, NAV_SCRIPT_PATH};
 pub use reactive::{effect, memo, signal, untrack, Memo, Signal};
-pub use rusty_macros::{component, island, view};
+pub use rusty_macros::{action, component, island, view};
 pub use stream::{suspense, wants_buffered, BodyStream, StreamResponse, JS_COOKIE};
 pub use view::{escape, raw, AttrValue, Component, IntoView, View};
 
@@ -90,9 +98,10 @@ pub use native::run;
 /// Everything a page, layout, component or route handler usually needs.
 pub mod prelude {
     pub use crate::{
-        component, effect, island, json, memo, raw, signal, suspense, view, Component, Cookie,
-        Error, Event, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata, Method,
-        OpenGraph, Request, Response, Result, SameSite, Signal, Twitter, View,
+        action, component, effect, island, json, memo, raw, signal, suspense, view, ActionData,
+        ActionResult, Component, Cookie, Error, Event, FieldErrors, FilePart, Icon, IntoResponse,
+        IntoView, JsIsland, Json, Memo, Metadata, Method, Multipart, OpenGraph, Request, Response,
+        Result, SameSite, Signal, Twitter, View,
     };
 }
 

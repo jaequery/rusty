@@ -16,8 +16,10 @@
 //!   after the shell; see [`App::handle_stream`].
 //! * `page.rs` may export `REVALIDATE` / `DYNAMIC` to cache its HTML, ISR-style;
 //!   [`cache`] also has on-demand revalidation and a data cache.
-//! * `#[island]` components are server-rendered and hydrate in the browser from WASM, with
-//!   [`signal`], [`memo`], [`effect`] and `on:event` handlers in `view!`.
+//! * `#[island]` components are server-rendered and hydrate in the browser from WASM. Inside
+//!   an island, components work like React components: hooks ([`use_state`], [`use_effect`],
+//!   [`use_memo`], [`use_ref`], [`use_reducer`]), `on:event` handlers, re-renders on state
+//!   changes and keyed lists (`key=`). [`signal`], [`memo`] and [`effect`] still work there.
 //! * Same-site links swap pages in place (client navigation, on by default): the shared
 //!   layout and its islands keep their state; see [`App::spa`] and [`NAV_HEADER`].
 //!
@@ -40,6 +42,7 @@ pub mod cache;
 pub mod cookie;
 mod dev;
 mod error;
+mod fiber;
 mod http;
 mod island;
 mod js;
@@ -47,6 +50,7 @@ mod markdown;
 mod metadata;
 mod nav;
 mod reactive;
+mod reconcile;
 #[cfg(feature = "sessions")]
 mod secret;
 #[cfg(feature = "sessions")]
@@ -68,6 +72,10 @@ pub use app::{
 pub use cookie::{Cookie, SameSite};
 pub use dev::{dev_status, DevStatus};
 pub use error::{Error, Result};
+pub use fiber::{
+    use_effect, use_memo, use_reducer, use_ref, use_state, Deps, Dispatch, EffectCleanup, Mount,
+    Ref, SetState,
+};
 pub use http::{IntoResponse, Json, Method, Request, Response};
 pub use island::{Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
@@ -90,9 +98,10 @@ pub use native::run;
 /// Everything a page, layout, component or route handler usually needs.
 pub mod prelude {
     pub use crate::{
-        component, effect, island, json, memo, raw, signal, suspense, view, Component, Cookie,
-        Error, Event, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata, Method,
-        OpenGraph, Request, Response, Result, SameSite, Signal, Twitter, View,
+        component, effect, island, json, memo, raw, signal, suspense, use_effect, use_memo,
+        use_reducer, use_ref, use_state, view, Component, Cookie, Error, Event, Icon, IntoResponse,
+        IntoView, JsIsland, Json, Memo, Metadata, Method, Mount, OpenGraph, Request, Response,
+        Result, SameSite, Signal, Twitter, View,
     };
 }
 
@@ -118,7 +127,12 @@ macro_rules! routes {
 pub mod __private {
     #[cfg(feature = "hydrate")]
     pub use crate::island::hydrate_island;
-    pub use crate::island::{attr_el, el_marker, on, render_island, Island};
+    #[cfg(not(feature = "hydrate"))]
+    pub use crate::island::TestIsland;
+    pub use crate::island::{
+        attr_el, el_marker, in_island, key_attr, on, render_component, render_island, render_keyed,
+        unkeyed_list, Island, Probe, ProbeClone, ProbeNone,
+    };
     pub use crate::nav::{layout_close, layout_open};
     pub use crate::view::{attr, push};
 

@@ -9,6 +9,12 @@
 //!
 //! On the server, islands render once: signals and memos hold values, and [`effect`]s do
 //! not run (they only run in the browser).
+//!
+//! Inside a component render (an island, or a `#[component]` rendered inside one),
+//! [`signal`], [`memo`] and [`effect`] are hooks: the component re-runs on every update, and
+//! each call returns the same handle it returned on the first render (by call order).
+//! Reading a signal while a component renders subscribes the component: writing the signal
+//! re-renders it (see `fiber.rs`).
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -215,7 +221,47 @@ fn get_mut(nodes: &mut [Node], id: NodeId) -> Option<&mut Node> {
         .filter(|n| n.alive && n.generation == id.generation)
 }
 
-/// Creates an owner with no parent. Used for each island.
+/// A node whose `f` runs when a signal it read (while it was the observer) changes.
+/// Components use one each: `f` schedules a re-render. Owned by `owner`.
+pub(crate) fn create_subscriber(owner: NodeId, f: impl FnMut() + 'static) -> NodeId {
+    let f: EffectFn = Rc::new(RefCell::new(Box::new(f)));
+    with_rt(|rt| {
+        let prev = rt.owner.replace(Some(owner));
+        let id = rt.alloc(None, Some(f));
+        rt.owner.set(prev);
+        id
+    })
+}
+
+/// Runs `f` with `observer` subscribed to what it reads (its previous sources are dropped
+/// first) and `owner` owning what it creates. Restored even if `f` panics.
+pub(crate) fn observe<R>(observer: NodeId, owner: NodeId, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<NodeId>, Option<NodeId>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            with_rt(|rt| {
+                rt.owner.set(self.0);
+                rt.observer.set(self.1);
+            });
+        }
+    }
+    let _restore = with_rt(|rt| {
+        let sources = {
+            let mut nodes = rt.nodes.borrow_mut();
+            get_mut(&mut nodes, observer)
+                .map(|n| std::mem::take(&mut n.sources))
+                .unwrap_or_default()
+        };
+        rt.unsubscribe(observer, &sources);
+        Restore(
+            rt.owner.replace(Some(owner)),
+            rt.observer.replace(Some(observer)),
+        )
+    });
+    f()
+}
+
+/// Creates an owner with no parent. Used for each island and component.
 pub(crate) fn create_root() -> NodeId {
     with_rt(|rt| {
         let prev = rt.owner.replace(None);
@@ -243,20 +289,6 @@ pub(crate) fn with_owner<R>(owner: NodeId, f: impl FnOnce() -> R) -> R {
 /// Frees `owner` and everything created under it, running cleanups.
 pub(crate) fn dispose(owner: NodeId) {
     with_rt(|rt| rt.dispose(owner));
-}
-
-/// Runs `f` when the current owner is disposed or its effect re-runs.
-#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
-pub(crate) fn on_cleanup(f: impl FnOnce() + 'static) {
-    with_rt(|rt| {
-        let Some(owner) = rt.owner.get() else {
-            return;
-        };
-        let mut nodes = rt.nodes.borrow_mut();
-        if let Some(o) = get_mut(&mut nodes, owner) {
-            o.cleanups.push(Box::new(f));
-        }
-    });
 }
 
 /// An effect that runs on every target (the hydration runtime and memos use it).
@@ -303,7 +335,18 @@ impl<T> fmt::Debug for Signal<T> {
 }
 
 /// Creates a [`Signal`] holding `value`.
+///
+/// While a component renders, this is a hook: the first render creates the signal, later
+/// renders return the same one (and ignore `value`), like [`use_state`](crate::use_state).
 pub fn signal<T: 'static>(value: T) -> Signal<T> {
+    if crate::fiber::in_render() {
+        return *crate::fiber::hook("signal", move || (signal_unhooked(value), None));
+    }
+    signal_unhooked(value)
+}
+
+/// A new signal, never a hook.
+pub(crate) fn signal_unhooked<T: 'static>(value: T) -> Signal<T> {
     let value: Value = Rc::new(RefCell::new(Box::new(value)));
     Signal {
         id: with_rt(|rt| rt.alloc(Some(value), None)),
@@ -340,6 +383,45 @@ impl<T: 'static> Signal<T> {
         f(borrowed
             .downcast_ref::<T>()
             .expect("rusty: signal type mismatch"))
+    }
+
+    /// Calls `f` with the value without subscribing; `None` once the signal is disposed.
+    pub(crate) fn try_with_untracked<R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        let value = with_rt(|rt| {
+            let nodes = rt.nodes.borrow();
+            get(&nodes, self.id).and_then(|n| n.value.clone())
+        })?;
+        let borrowed = value.try_borrow().ok()?;
+        borrowed.downcast_ref::<T>().map(f)
+    }
+
+    /// Changes the value in place, re-running its readers when `notify`. Returns `false`
+    /// (and does nothing) once the signal is disposed: a setter kept by a timer after its
+    /// component unmounted must not crash the page.
+    pub(crate) fn try_update(&self, notify: bool, f: impl FnOnce(&mut T)) -> bool {
+        let value = with_rt(|rt| {
+            let nodes = rt.nodes.borrow();
+            get(&nodes, self.id).and_then(|n| n.value.clone())
+        });
+        let Some(value) = value else {
+            return false;
+        };
+        {
+            let mut borrowed = value.try_borrow_mut().unwrap_or_else(|_| {
+                panic!(
+                    "[RUSTY-H006] a signal was written while it is being read or updated \
+                     (inside its own with() or update()); read the value first, then set it"
+                )
+            });
+            match borrowed.downcast_mut::<T>() {
+                Some(v) => f(v),
+                None => return false,
+            }
+        }
+        if notify {
+            with_rt(|rt| rt.notify(self.id));
+        }
+        true
     }
 
     /// Replaces the value and re-runs everything that read it.
@@ -395,7 +477,17 @@ impl<T> fmt::Debug for Memo<T> {
 
 /// Creates a [`Memo`]: `f` runs now and again whenever a signal it read changes.
 /// Readers are only notified when the result differs (`PartialEq`).
+///
+/// While a component renders, this is a hook (the first render's `f` is kept). In new code
+/// prefer [`use_memo`](crate::use_memo) with explicit dependencies.
 pub fn memo<T: Clone + PartialEq + 'static>(f: impl Fn() -> T + 'static) -> Memo<T> {
+    if crate::fiber::in_render() {
+        return *crate::fiber::hook("memo", move || (memo_unhooked(f), None));
+    }
+    memo_unhooked(f)
+}
+
+fn memo_unhooked<T: Clone + PartialEq + 'static>(f: impl Fn() -> T + 'static) -> Memo<T> {
     let slot: Rc<Cell<Option<Signal<T>>>> = Rc::new(Cell::new(None));
     let inner = slot.clone();
     // The memo's value must outlive its effect's re-runs, so it is created under the
@@ -407,7 +499,7 @@ pub fn memo<T: Clone + PartialEq + 'static>(f: impl Fn() -> T + 'static) -> Memo
             None => {
                 let signal = with_rt(|rt| {
                     let prev = rt.owner.replace(owner);
-                    let s = signal(value);
+                    let s = signal_unhooked(value);
                     rt.owner.set(prev);
                     s
                 });
@@ -452,11 +544,17 @@ impl<T: 'static> Memo<T> {
 ///
 /// Effects are for side effects (logging, `localStorage`, timers through `web-sys`).
 /// They never run on the server, where islands render once.
+///
+/// While a component renders, this is a hook: the first render's effect starts once the
+/// component is on the page, then follows its signals; later renders' closures are
+/// dropped. In new code prefer [`use_effect`](crate::use_effect) with explicit dependencies.
 pub fn effect(f: impl FnMut() + 'static) {
-    #[cfg(feature = "hydrate")]
-    if let Some(f) = crate::island::defer_effect(Box::new(f)) {
-        render_effect(f);
+    if crate::fiber::in_render() {
+        crate::fiber::reactive_effect_hook(Box::new(f));
+        return;
     }
+    #[cfg(feature = "hydrate")]
+    render_effect(f);
     #[cfg(not(feature = "hydrate"))]
     drop(f);
 }

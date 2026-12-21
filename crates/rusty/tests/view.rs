@@ -242,3 +242,29 @@ fn views_into_responses() {
     assert_eq!(res.status_code(), 200);
     assert_eq!(res.body_text(), "<p>hi</p>");
 }
+
+#[test]
+fn keys_render_nothing_outside_islands() {
+    // `key=` drives keyed reconciliation inside islands (`data-rk`); a server page has
+    // nothing to reconcile, so it renders no attribute, on elements or components.
+    #[component]
+    fn Tag(name: String) -> View {
+        view! { <b>{name}</b> }
+    }
+    let rows = [(1, "a"), (2, "b")];
+    let v = view! {
+        <ul>
+            for (id, label) in rows.iter() {
+                <li key={id}>{*label}</li>
+            }
+        </ul>
+        for (id, label) in rows.iter() {
+            <Tag key={id} name={label.to_string()} />
+        }
+        <i key="static">"x"</i>
+    };
+    assert_eq!(
+        v.as_str(),
+        "<ul><li>a</li><li>b</li></ul><b>a</b><b>b</b><i>x</i>"
+    );
+}

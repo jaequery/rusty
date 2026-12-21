@@ -8,7 +8,11 @@ use syn::{FnArg, ItemFn, Pat};
 /// ```ignore
 /// pub struct Card { pub title: String }
 /// impl rusty::Component for Card {
-///     fn render(self) -> rusty::View { let Card { title } = self; .. }
+///     fn render(self) -> rusty::View {
+///         let body: fn(Self) -> View = |props| { let Card { title } = props; .. };
+///         // Outside an island: just the body. Inside one: its own fiber (state, re-renders),
+///         // with a re-render thunk when the props are `Clone` (autoref specialization).
+///     }
 /// }
 /// ```
 pub fn expand(func: ItemFn) -> TokenStream {
@@ -58,6 +62,37 @@ pub fn expand(func: ItemFn) -> TokenStream {
         syn::ReturnType::Type(_, ty) => quote! { #ty },
     };
     let body = &func.block;
+    let name_str = syn::LitStr::new(&name.to_string(), name.span());
+    // Inside an island, a component whose props all clone keeps a thunk to re-render on its
+    // own. Generic components cannot box a closure over their type parameters: their
+    // updates re-render the nearest ancestor that can.
+    let thunk = if func.sig.generics.params.is_empty() {
+        let fresh: Vec<_> = names
+            .iter()
+            // Through the probe again: a direct `Clone::clone` would not compile for props
+            // that do not clone, even in this arm (which then never runs).
+            .map(|n| quote! { ::core::option::Option::unwrap((&::rusty::__private::Probe(&#n)).__rusty_clone()) })
+            .collect();
+        quote! {
+            #[allow(unused_imports)]
+            use ::rusty::__private::{ProbeClone as _, ProbeNone as _};
+            let #name { #(#names),* } = &self;
+            #[allow(unreachable_patterns, unused_variables)]
+            let __rusty_thunk: ::core::option::Option<::std::rc::Rc<dyn ::core::ops::Fn() -> ::rusty::View>> =
+                match ( #( (&::rusty::__private::Probe(#names)).__rusty_clone(), )* ) {
+                    ( #( ::core::option::Option::Some(#names), )* ) => ::core::option::Option::Some(
+                        ::std::rc::Rc::new(move || __rusty_body(#name { #(#names: #fresh),* })),
+                    ),
+                    _ => ::core::option::Option::None,
+                };
+            let __rusty_props = self;
+        }
+    } else {
+        quote! {
+            let __rusty_thunk = ::core::option::Option::None;
+            let __rusty_props = self;
+        }
+    };
 
     quote! {
         #(#attrs)*
@@ -68,10 +103,17 @@ pub fn expand(func: ItemFn) -> TokenStream {
 
         impl #impl_generics ::rusty::Component for #name #ty_generics #where_clause {
             fn render(self) -> ::rusty::View {
-                #[allow(unused_variables)]
-                let #name { #(#names),* } = self;
-                let __rusty_out: #output = #body;
-                ::rusty::IntoView::into_view(__rusty_out)
+                let __rusty_body: fn(Self) -> ::rusty::View = |__rusty_props| {
+                    #[allow(unused_variables)]
+                    let #name { #(#names),* } = __rusty_props;
+                    let __rusty_out: #output = #body;
+                    ::rusty::IntoView::into_view(__rusty_out)
+                };
+                if !::rusty::__private::in_island() {
+                    return __rusty_body(self);
+                }
+                #thunk
+                ::rusty::__private::render_component(#name_str, __rusty_props, __rusty_body, __rusty_thunk)
             }
         }
     }

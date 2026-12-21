@@ -78,7 +78,7 @@ The codecs are Rust crates: `image` for decoding and resizing, rav1e for AVIF, a
 `rusty build`, `rusty build --static` and `rusty build --target workers` write every JPEG, PNG and WebP in `public/` to `.rusty/images/` before compiling. Each image gets every allowed width below its own width, plus its own width, in AVIF, WebP and JPEG (PNG when it has transparency). The files are named `<name>.<hash>.<width>.<ext>`. Unchanged images are skipped on the next build, and copies of removed images are deleted. The build prints what it did:
 
 ```
-rusty: resized 1 image in public/ → .rusty/images/ (36 files, 7.9s; originals 371 KiB, AVIF at full size 38 KiB)
+rusty: resized 1 image in public/ → .rusty/images/ (42 files, 16.2s; originals 371 KiB, AVIF at full size 214 KiB)
 ```
 
 The app is compiled with that table. For those images, `<Image>` renders a `<picture>` whose AVIF and WebP `<source>`s and `<img>` point at the static files under `/_rusty/images/`:

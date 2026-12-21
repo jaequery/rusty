@@ -6,6 +6,20 @@ How much faster and lighter is Rusty than Next.js? These are measurements, not e
 
 <!-- bench-results -->
 
+## Images
+
+Images are usually the largest bytes on a page, and plain `<img>` tags send the same file to every screen. These numbers are for the minimal template's `/images` page: one `<Image>` of `public/images/hero.jpg`, a 1600×1000 JPEG of 379,927 bytes (371 KiB), with `sizes="(max-width: 720px) 100vw, 672px"`. `rusty build` wrote the copies (rav1e AVIF at speed 8 and quality 75), and headless Chromium loaded the page from `rusty start`.
+
+| Visitor | `<Image>` sends | Bytes | vs. the original file |
+|---|---|---|---|
+| phone, 390 px wide, 1x | 640 px AVIF | 6,237 | 98% smaller |
+| desktop, 672 px column, 1x | 750 px AVIF | 9,464 | 97% smaller |
+| desktop, no AVIF or WebP support, 1x | 750 px JPEG | 37,992 | 90% smaller |
+| phone, 390 px wide, 3x | 1200 px AVIF | 65,156 | 83% smaller |
+| desktop, 672 px column, 2x | 1600 px AVIF | 219,885 | 42% smaller |
+
+The first two rows are what the browser actually picked. The others follow from the same `srcset` and `sizes`. Every copy is a static file named by its content hash and cached for a year, and the page reserves the image's space from its `width` and `height`, so it causes no layout shift. The Next.js side of `bench/` has no image page, so this table compares against serving the original file rather than against `next/image`. Reproduce it with `rusty new demo && cd demo && rusty build && ls -l .rusty/images`.
+
 ## Reading the numbers
 
 - **Throughput and CPU.** Rusty serves 4× to 22× the requests per second and spends 2.4× to 16× less CPU per request. The gap is widest on pages Rusty renders from Rust alone (`/`, `/counter`), and narrowest on the JSON route. That route is mostly SQLite and JSON encoding, which Node does in native code too.

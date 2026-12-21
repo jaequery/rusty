@@ -58,7 +58,7 @@ fn decode(bytes: &[u8], max_pixels: u64) -> Result<(DynamicImage, Option<Format>
     if u64::from(w) * u64::from(h) > max_pixels {
         return Err(Error::new(
             413,
-            format!("[RUSTY-E152] the image is {w}x{h} pixels, over the limit of {max_pixels} (RUSTY_IMAGE_MAX_PIXELS)"),
+            format!("[RUSTY-E162] the image is {w}x{h} pixels, over the limit of {max_pixels} (RUSTY_IMAGE_MAX_PIXELS)"),
         ));
     }
     let source = match reader.format() {
@@ -86,7 +86,7 @@ fn decode(bytes: &[u8], max_pixels: u64) -> Result<(DynamicImage, Option<Format>
 fn unreadable(detail: String) -> Error {
     Error::new(
         422,
-        format!("[RUSTY-E151] the image could not be decoded: {detail}"),
+        format!("[RUSTY-E161] the image could not be decoded: {detail}"),
     )
 }
 
@@ -99,7 +99,7 @@ fn has_alpha(img: &DynamicImage) -> bool {
 /// `accepts.webp`, else PNG for images with transparency and JPEG for the rest.
 ///
 /// # Errors
-/// `413` (`RUSTY-E152`) over `max_pixels`, `422` (`RUSTY-E151`) when it cannot be decoded,
+/// `413` (`RUSTY-E162`) over `max_pixels`, `422` (`RUSTY-E161`) when it cannot be decoded,
 /// `500` when encoding fails.
 pub fn optimize(
     bytes: &[u8],
@@ -185,7 +185,7 @@ fn encode(
     let quality = quality.clamp(1, 100);
     let failed = |e: String| {
         Error::internal(format!(
-            "[RUSTY-E151] encoding {} failed: {e}",
+            "[RUSTY-E161] encoding {} failed: {e}",
             format.ext()
         ))
     };
@@ -267,7 +267,7 @@ pub fn probe(bytes: &[u8], max_pixels: u64) -> Result<Probe, Error> {
                 tiny.height(),
                 image::ExtendedColorType::Rgb8,
             )
-            .map_err(|e| Error::internal(format!("[RUSTY-E151] {e}")))?;
+            .map_err(|e| Error::internal(format!("[RUSTY-E161] {e}")))?;
         format!("data:image/png;base64,{}", base64(&png))
     };
     Ok(Probe {

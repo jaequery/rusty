@@ -14,9 +14,19 @@
 //!   `js/`, `package.json` or the lockfile: then the page reloads without restarting the
 //!   app (entry names carry no hash in dev). Bundle errors show in the overlay.
 //!
+//! * An edit that changes only the literal markup of `view!` calls (text, attribute values,
+//!   classes, static elements) is hot-patched: no `cargo build`, the new templates are
+//!   posted to the running app (see `hot.rs`), then `reload`. Anything else rebuilds.
+//!
+//! Every reload prints how long each step took: classify (from the first file event,
+//! debounce included), build (bundle + islands + cargo) or patch, restart, and the first
+//! byte of the page the browser last loaded, requested from the app.
+//!
 //! With `--json`, stdout carries one JSON object per line instead of the usual messages:
 //! `{"event":"ready","url":..}`, `{"event":"change","change":..,"file":..}`,
-//! `{"event":"build","ok":true,"ms":..}`, `{"event":"build","ok":false,"diagnostics":[..]}`,
+//! `{"event":"build","ok":true,"kind":"rebuild"|"hot"|"bundle","ms":..,"timing":{..}}`
+//! (`timing`: `classify_ms`, `build_ms`, `restart_ms`, `patch_ms`, `first_byte_ms` as they
+//! apply; `templates` for a hot patch), `{"event":"build","ok":false,"diagnostics":[..]}`,
 //! `{"event":"css"}`, `{"event":"warning","diagnostics":[..]}` and `{"event":"stopping"}`.
 
 use std::convert::Infallible;
@@ -37,7 +47,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use tokio::sync::broadcast;
 
 use crate::diag::{self, Diagnostic};
-use crate::{islands, js, npm, project, tailwind, Result};
+use crate::{hot, islands, js, npm, project, tailwind, Result};
 
 /// `--json`: print NDJSON events instead of messages.
 static JSON: AtomicBool = AtomicBool::new(false);
@@ -66,12 +76,16 @@ struct Status {
     js_error: Option<String>,
     /// `RUSTY_JS` of the running app: a JS change that alters it needs a rebuild.
     js_env: String,
+    /// The page the browser loaded last (path and query): timed after each reload.
+    last_page: Option<String>,
 }
 
 struct Shared {
     status: Mutex<Status>,
     events: broadcast::Sender<String>,
     session: String,
+    /// `RUSTY_DEV_TOKEN` of the app: authorizes template patches.
+    token: String,
 }
 
 /// What the last file change was, passed to the app as environment variables.
@@ -80,6 +94,11 @@ struct Change {
     description: String,
     file: String,
     rebuild_ms: u128,
+    /// The changed files when every one may be hot-patched (edited Rust under `app/` or
+    /// `src/`, no islands, nothing else changed).
+    hot: Option<Vec<PathBuf>>,
+    /// The first file event of the batch.
+    started: Option<Instant>,
 }
 
 pub fn run(port: u16, json: bool) -> Result {
@@ -119,6 +138,7 @@ async fn dev(root: PathBuf, port: u16) -> Result {
         status: Mutex::new(Status::default()),
         events,
         session: format!("{}-{}", std::process::id(), now_ms()),
+        token: random_secret(),
     });
 
     say(
@@ -126,7 +146,8 @@ async fn dev(root: PathBuf, port: u16) -> Result {
         serde_json::json!({"event": "building", "root": root}),
     );
     let mut app: Option<tokio::process::Child> = None;
-    rebuild(&root, &shared, &mut app, Change::default()).await;
+    let mut snapshots = hot::Snapshots::default();
+    rebuild(&root, &shared, &mut app, &mut snapshots, Change::default()).await;
 
     // Serve the proxy.
     let server_shared = shared.clone();
@@ -192,9 +213,11 @@ async fn dev(root: PathBuf, port: u16) -> Result {
             _ = &mut stop => break,
             ev = async_rx.recv() => match ev { Some(ev) => ev, None => break },
         };
-        // Debounce: gather everything that arrives in the next 150 ms.
+        let started = Instant::now();
+        // Debounce: gather everything that arrives in the next 50 ms (an editor's save is
+        // one or two events a few ms apart).
         let mut batch = vec![first];
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
         while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, async_rx.recv()).await {
             batch.push(ev);
         }
@@ -218,14 +241,31 @@ async fn dev(root: PathBuf, port: u16) -> Result {
                     || format!("rusty dev: {}, bundling js/", change.description),
                     serde_json::json!({"event": "change", "change": change.description, "file": change.file}),
                 );
-                rebundle(&root, &shared, &mut app, change).await;
+                rebundle(&root, &shared, &mut app, &mut snapshots, change).await;
             }
-            Action::Rebuild(change) => {
+            Action::Rebuild(mut change) => {
+                change.started = Some(started);
                 say(
-                    || format!("rusty dev: {}, rebuilding", change.description),
+                    || {
+                        let then = if change.hot.is_some() {
+                            ""
+                        } else {
+                            ", rebuilding"
+                        };
+                        format!("rusty dev: {}{then}", change.description)
+                    },
                     serde_json::json!({"event": "change", "change": change.description, "file": change.file}),
                 );
-                rebuild(&root, &shared, &mut app, change).await;
+                if change.hot.is_some() {
+                    match hot_patch(&root, &shared, &snapshots, &change).await {
+                        Ok(()) => continue,
+                        Err(why) => say(
+                            || format!("rusty dev: {why}; rebuilding"),
+                            serde_json::json!({"event": "hot_skipped", "reason": why}),
+                        ),
+                    }
+                }
+                rebuild(&root, &shared, &mut app, &mut snapshots, change).await;
             }
         }
     }
@@ -285,6 +325,17 @@ fn classify(root: &Path, batch: &[notify::Event]) -> Action {
     let mut action = Action::None;
     let mut best: Option<(u8, String, &'static str)> = None;
     let mut js_change: Option<(String, &'static str)> = None;
+    // Hot-patchable so far: every rebuild-triggering path is an edited Rust file that
+    // `hot::candidate` accepts.
+    let mut hot_ok = true;
+    let mut hot_files: Vec<PathBuf> = Vec::new();
+    // Editors and `sed -i` write a temporary file next to the real one, then rename or
+    // delete it: such a file, gone again by now, is not a change to the app.
+    let created: std::collections::HashSet<&PathBuf> = batch
+        .iter()
+        .filter(|ev| matches!(ev.kind, EventKind::Create(_)))
+        .flat_map(|ev| ev.paths.iter())
+        .collect();
     for ev in batch {
         let verb = match ev.kind {
             EventKind::Create(_) => "Added",
@@ -311,6 +362,15 @@ fn classify(root: &Path, batch: &[notify::Event]) -> Action {
             if r.starts_with(".rusty/") || r.starts_with("target/") {
                 continue;
             }
+            let temporary = !r.ends_with(".rs")
+                && if verb == "Removed" {
+                    created.contains(path)
+                } else {
+                    !path.exists()
+                };
+            if temporary && r.starts_with("app/") {
+                continue;
+            }
             // CSS sources are Tailwind's job (it is watching); its output triggers `css`.
             if r.ends_with(".css") && r.starts_with("app/") {
                 continue;
@@ -327,6 +387,13 @@ fn classify(root: &Path, batch: &[notify::Event]) -> Action {
                 || (r.starts_with("public/") && verb != "Edited")
                 || (r.starts_with("app/") && !path.is_dir());
             if rebuild {
+                if verb != "Removed" && hot::candidate(&r) {
+                    if !hot_files.contains(path) {
+                        hot_files.push(path.clone());
+                    }
+                } else {
+                    hot_ok = false;
+                }
                 // Prefer an added page/route file over anything else for the description.
                 let rank = match (verb, r.ends_with("page.rs") || r.ends_with("route.rs")) {
                     ("Added", true) => 3,
@@ -342,16 +409,18 @@ fn classify(root: &Path, batch: &[notify::Event]) -> Action {
             }
         }
     }
+    let hot = (hot_ok && js_change.is_none() && !hot_files.is_empty()).then_some(hot_files);
     match (best, js_change) {
         (Some((_, file, verb)), _) => Action::Rebuild(Change {
             description: format!("{verb} {file}"),
             file,
-            rebuild_ms: 0,
+            hot,
+            ..Change::default()
         }),
         (None, Some((file, verb))) => Action::Js(Change {
             description: format!("{verb} {file}"),
             file,
-            rebuild_ms: 0,
+            ..Change::default()
         }),
         (None, None) => action,
     }
@@ -368,9 +437,13 @@ async fn rebuild(
     root: &Path,
     shared: &Arc<Shared>,
     app: &mut Option<tokio::process::Child>,
+    snapshots: &mut hot::Snapshots,
     mut change: Change,
 ) {
     let started = Instant::now();
+    let classify_ms = change
+        .started
+        .map_or(0, |s| started.duration_since(s).as_millis());
     let root_owned = root.to_path_buf();
     let bundled = tokio::task::spawn_blocking(move || js::build(&root_owned, false)).await;
     let js_env = match bundled {
@@ -411,12 +484,16 @@ async fn rebuild(
     };
     let root_owned = root.to_path_buf();
     let js_env_build = js_env.clone();
+    // What this build compiles: the baseline of the next hot patch.
+    *snapshots = hot::Snapshots::take(root);
     let output = tokio::task::spawn_blocking(move || {
         project::cargo_build(&root_owned, false, &islands_env, &js_env_build)
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
+    snapshots.verify();
     change.rebuild_ms = started.elapsed().as_millis();
+    let build_ms = change.rebuild_ms;
 
     let binary = match output {
         Ok(out) => match out.binary {
@@ -432,6 +509,7 @@ async fn rebuild(
         }
     };
 
+    let restart = Instant::now();
     if let Some(mut old) = app.take() {
         let _ = old.kill().await;
     }
@@ -446,6 +524,7 @@ async fn rebuild(
         .env("RUSTY_ROOT", root)
         .env("RUSTY_DEV", "1")
         .env("RUSTY_SECRET", dev_secret())
+        .env("RUSTY_DEV_TOKEN", &shared.token)
         .env("RUSTY_DEV_CHANGE", &change.description)
         .env("RUSTY_DEV_FILE", &change.file)
         .env(
@@ -490,26 +569,189 @@ async fn rebuild(
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    {
+    let last_page = {
         let mut status = shared.status.lock().unwrap();
         status.error = None;
         status.js_error = None;
         status.js_env = js_env;
         status.app_port = Some(port);
-    }
+        status.last_page.clone()
+    };
     *app = Some(child);
-    let ms = started.elapsed().as_millis();
+    let restart_ms = restart.elapsed().as_millis();
+    let ms = classify_ms + started.elapsed().as_millis();
+    let _ = shared.events.send("reload".into());
+    let first_byte_ms = first_byte(port, last_page.as_deref().unwrap_or("/")).await;
+    let timing = Timing {
+        classify_ms: change.started.map(|_| classify_ms),
+        build_ms: Some(build_ms),
+        restart_ms: Some(restart_ms),
+        first_byte_ms,
+        ..Timing::default()
+    };
     say(
         || {
             if change.description.is_empty() {
-                format!("rusty dev: built in {ms} ms")
+                format!("rusty dev: built in {ms} ms ({})", timing.human())
             } else {
-                format!("rusty dev: {} → reloaded in {ms} ms", change.description)
+                format!(
+                    "rusty dev: {} → reloaded in {ms} ms ({})",
+                    change.description,
+                    timing.human()
+                )
             }
         },
-        serde_json::json!({"event": "build", "ok": true, "ms": ms, "change": change.description, "file": change.file}),
+        serde_json::json!({"event": "build", "ok": true, "kind": "rebuild", "ms": ms, "change": change.description, "file": change.file, "timing": timing.json()}),
     );
+}
+
+/// How long each step of a reload took, in ms (`None`: not part of this kind of reload).
+#[derive(Default)]
+struct Timing {
+    classify_ms: Option<u128>,
+    build_ms: Option<u128>,
+    restart_ms: Option<u128>,
+    patch_ms: Option<u128>,
+    first_byte_ms: Option<u128>,
+}
+
+impl Timing {
+    fn steps(&self) -> [(&'static str, &'static str, Option<u128>); 5] {
+        [
+            ("classify", "classify_ms", self.classify_ms),
+            ("build", "build_ms", self.build_ms),
+            ("patch", "patch_ms", self.patch_ms),
+            ("restart", "restart_ms", self.restart_ms),
+            ("first byte", "first_byte_ms", self.first_byte_ms),
+        ]
+    }
+
+    /// `classify 52 · build 1830 · restart 40 · first byte 3 ms`
+    fn human(&self) -> String {
+        let parts: Vec<String> = self
+            .steps()
+            .iter()
+            .filter_map(|(name, _, v)| v.map(|v| format!("{name} {v}")))
+            .collect();
+        format!("{} ms", parts.join(" · "))
+    }
+
+    fn json(&self) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        for (_, key, v) in self.steps() {
+            if let Some(v) = v {
+                map.insert(key.into(), (v as u64).into());
+            }
+        }
+        map.into()
+    }
+}
+
+/// Applies a literal-only `view!` edit to the running app (see `hot.rs`), or says why it
+/// takes a rebuild.
+async fn hot_patch(
+    root: &Path,
+    shared: &Arc<Shared>,
+    snapshots: &hot::Snapshots,
+    change: &Change,
+) -> std::result::Result<(), String> {
+    let (port, last_page) = {
+        let s = shared.status.lock().unwrap();
+        match (s.error.is_none() && s.js_error.is_none(), s.app_port) {
+            (true, Some(port)) => (port, s.last_page.clone()),
+            _ => return Err("the app is not running".into()),
+        }
+    };
+    let started = change.started.unwrap_or_else(Instant::now);
+    let files = change.hot.as_deref().unwrap_or_default();
+    let patches = hot::plan(root, snapshots, files)?;
+    let classify_ms = started.elapsed().as_millis();
+    let patching = Instant::now();
+    if !patches.is_empty() {
+        let body = hot::request_body(&patches, &change.description, &change.file, classify_ms);
+        let (status, reply) = app_post(port, &shared.token, body.to_string()).await?;
+        let applied = serde_json::from_slice::<serde_json::Value>(&reply)
+            .ok()
+            .and_then(|v| v["applied"].as_u64());
+        if status != 200 || applied != Some(patches.len() as u64) {
+            return Err(format!(
+                "the app did not take the hot patch ({status}: {})",
+                String::from_utf8_lossy(&reply).trim()
+            ));
+        }
+    }
+    let patch_ms = patching.elapsed().as_millis();
+    let ms = started.elapsed().as_millis();
     let _ = shared.events.send("reload".into());
+    let first_byte_ms = first_byte(port, last_page.as_deref().unwrap_or("/")).await;
+    let timing = Timing {
+        classify_ms: Some(classify_ms),
+        patch_ms: Some(patch_ms),
+        first_byte_ms,
+        ..Timing::default()
+    };
+    let n = patches.len();
+    let what = match n {
+        0 => "no markup changed".to_string(),
+        1 => "hot-patched 1 template".to_string(),
+        n => format!("hot-patched {n} templates"),
+    };
+    say(
+        || {
+            format!(
+                "rusty dev: {} → {what} in {ms} ms ({})",
+                change.description,
+                timing.human()
+            )
+        },
+        serde_json::json!({"event": "build", "ok": true, "kind": "hot", "templates": n, "ms": ms, "change": change.description, "file": change.file, "timing": timing.json()}),
+    );
+    Ok(())
+}
+
+/// `POST /_rusty/dev/templates` on the app itself (not through the proxy).
+async fn app_post(
+    port: u16,
+    token: &str,
+    body: String,
+) -> std::result::Result<(u16, Bytes), String> {
+    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
+    let req = hyper::Request::post(format!("http://127.0.0.1:{port}/_rusty/dev/templates"))
+        .header("content-type", "application/json")
+        .header("x-rusty-dev-token", token)
+        .body(Full::new(Bytes::from(body)))
+        .map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(Duration::from_secs(5), client.request(req))
+        .await
+        .map_err(|_| "the app did not answer the hot patch within 5 s".to_string())?
+        .map_err(|e| format!("the app did not take the hot patch: {e}"))?;
+    let status = resp.status().as_u16();
+    let body = resp
+        .into_body()
+        .collect()
+        .await
+        .map(|b| b.to_bytes())
+        .unwrap_or_default();
+    Ok((status, body))
+}
+
+/// Time to the first byte of `GET path` from the app (what the reloading browser waits
+/// for), or `None` if it does not answer within 5 s.
+async fn first_byte(port: u16, path: &str) -> Option<u128> {
+    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
+    let req = hyper::Request::get(format!("http://127.0.0.1:{port}{path}"))
+        .header("accept", "text/html")
+        .body(Full::new(Bytes::new()))
+        .ok()?;
+    let started = Instant::now();
+    let resp = tokio::time::timeout(Duration::from_secs(5), client.request(req))
+        .await
+        .ok()?
+        .ok()?;
+    let mut body = resp.into_body();
+    // The head may come before the body; wait for the first body bytes (or the end).
+    let _ = tokio::time::timeout(Duration::from_secs(5), body.frame()).await;
+    Some(started.elapsed().as_millis())
 }
 
 /// A change in `js/` or the npm packages: bundles again and reloads the page. The app keeps
@@ -519,6 +761,7 @@ async fn rebundle(
     root: &Path,
     shared: &Arc<Shared>,
     app: &mut Option<tokio::process::Child>,
+    snapshots: &mut hot::Snapshots,
     change: Change,
 ) {
     let started = Instant::now();
@@ -551,13 +794,13 @@ async fn rebundle(
         status.error.is_some() || status.app_port.is_none() || status.js_env != env
     };
     if needs_rebuild {
-        rebuild(root, shared, app, change).await;
+        rebuild(root, shared, app, snapshots, change).await;
         return;
     }
     let ms = started.elapsed().as_millis();
     say(
         || format!("rusty dev: {} → bundled in {ms} ms", change.description),
-        serde_json::json!({"event": "build", "ok": true, "ms": ms, "change": change.description, "file": change.file}),
+        serde_json::json!({"event": "build", "ok": true, "kind": "bundle", "ms": ms, "change": change.description, "file": change.file, "timing": {"build_ms": ms as u64}}),
     );
     let _ = shared.events.send("reload".into());
 }
@@ -677,7 +920,19 @@ async fn proxy(
             break;
         };
         match client.request(out).await {
-            Ok(resp) => return inject(resp).await,
+            Ok(resp) => {
+                let is_page = parts.method == hyper::Method::GET
+                    && !parts.headers.contains_key("x-rusty-nav")
+                    && resp
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.starts_with("text/html"));
+                if is_page && resp.status().is_success() {
+                    shared.status.lock().unwrap().last_page = Some(path.clone());
+                }
+                return inject(resp).await;
+            }
             Err(e) => {
                 last_err = e.to_string();
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -807,7 +1062,7 @@ pub(crate) fn random_secret() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::event::{CreateKind, DataChange, ModifyKind};
+    use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
 
     fn ev(kind: EventKind, path: &str) -> notify::Event {
         notify::Event::new(kind).add_path(PathBuf::from("/p").join(path))
@@ -841,6 +1096,60 @@ mod tests {
             "public/logo.svg",
         )];
         assert!(matches!(classify(root, &public), Action::Reload));
+        // `sed -i` on app/page.rs: a temporary file renamed over it.
+        let dir = std::env::temp_dir().join(format!("rusty-classify-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::write(dir.join("app/page.rs"), "").unwrap();
+        let sed = [
+            notify::Event::new(EventKind::Create(CreateKind::File))
+                .add_path(dir.join("app/sedX1y2Z3")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                .add_path(dir.join("app/sedX1y2Z3"))
+                .add_path(dir.join("app/page.rs")),
+        ];
+        match classify(&dir, &sed) {
+            Action::Rebuild(c) => {
+                assert_eq!(c.description, "Edited app/page.rs");
+                assert_eq!(c.hot, Some(vec![dir.join("app/page.rs")]));
+            }
+            _ => panic!("expected a rebuild"),
+        }
+        // vim's write test: created and removed again.
+        let vim = [
+            notify::Event::new(EventKind::Create(CreateKind::File)).add_path(dir.join("app/4913")),
+            notify::Event::new(EventKind::Remove(RemoveKind::File)).add_path(dir.join("app/4913")),
+            ev(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                "app/page.rs",
+            ),
+        ];
+        assert!(matches!(classify(Path::new("/p"), &vim), Action::Rebuild(c) if c.hot.is_some()));
+        // Not hot: a removed file, an island, Cargo.toml, a mix with js/. (An added file
+        // is a candidate; `hot::plan` rebuilds it as not part of the last build.)
+        for others in [
+            [ev(EventKind::Remove(RemoveKind::File), "src/old.rs")],
+            [ev(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                "src/islands.rs",
+            )],
+            [ev(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                "Cargo.toml",
+            )],
+        ] {
+            assert!(matches!(classify(root, &others), Action::Rebuild(c) if c.hot.is_none()));
+        }
+        let with_js = [
+            ev(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                "app/page.rs",
+            ),
+            ev(
+                EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+                "js/chart.ts",
+            ),
+        ];
+        assert!(matches!(classify(root, &with_js), Action::Rebuild(c) if c.hot.is_none()));
         let source_css = [ev(
             EventKind::Modify(ModifyKind::Data(DataChange::Any)),
             "app/globals.css",

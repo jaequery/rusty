@@ -58,6 +58,8 @@ pub(crate) struct Registry {
     pending: Vec<Section>,
     /// What the render touched, for the page cache (`crate::cache`).
     pub(crate) cache: RenderNotes,
+    /// The request's locale: current while the shell and its sections render.
+    locale: Option<crate::i18n::Active>,
 }
 
 /// What a render did that matters to the page cache.
@@ -88,6 +90,12 @@ fn lock(reg: &SharedRegistry) -> std::sync::MutexGuard<'_, Registry> {
 
 pub(crate) fn has_pending(reg: &SharedRegistry) -> bool {
     !lock(reg).pending.is_empty()
+}
+
+/// Renders with `reg` (the shell and its `<Suspense>` sections) see `locale` as the
+/// current locale.
+pub(crate) fn set_locale(reg: &SharedRegistry, locale: Option<crate::i18n::Active>) {
+    lock(reg).locale = locale;
 }
 
 /// The cache notes collected while rendering with `reg`.
@@ -137,7 +145,11 @@ impl<F: Future> Future for Scoped<F> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let prev = CURRENT.with(|c| c.borrow_mut().replace(self.reg.clone()));
         let _restore = Restore(prev);
-        self.inner.as_mut().poll(cx)
+        let locale = lock(&self.reg).locale;
+        match locale {
+            Some(locale) => crate::i18n::with_locale(Some(locale), || self.inner.as_mut().poll(cx)),
+            None => self.inner.as_mut().poll(cx),
+        }
     }
 }
 

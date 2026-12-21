@@ -8,7 +8,7 @@ pub fn metadata(req: &Request) -> Metadata {
     crate::seo::page_metadata(
         req,
         "Templates",
-        "Rusty starter templates: minimal (the default), blog with Markdown posts, and api-sqlite with route handlers backed by SQLite and D1.",
+        "Rusty starter templates: minimal (the default), blog with Markdown posts, api-sqlite with route handlers backed by SQLite and D1, and i18n in English and French.",
         "templates.jpg",
     )
 }

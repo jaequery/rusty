@@ -21,6 +21,8 @@ The first version of Rusty, built in the open.
 - **Pages, layouts and file routing.** `app/**/page.rs`, nested `layout.rs`, `[slug]` and `[...rest]` segments, `(group)` folders, `not_found.rs` and `error.rs` in any folder. The build checks every signature and reports stable `RUSTY-E0xx` codes.
 - **`view!` and `#[component]`.** JSX-like markup compiled to Rust, escaped by default, with `raw()` as the one escape hatch. Macro errors point at your tokens with `RUSTY-V0xx` codes.
 - **Forms and Server Actions.** `page.rs` exports `action` and `#[action]` fns that answer `POST`s to the page: `req.form::<T>()` and `req.multipart()` (uploads, size limits), field errors re-rendered with `422`, `303` redirects, cross-site posts refused by a signed per-visitor token plus `Origin`/`Sec-Fetch-Site` checks, and no-reload submits with JavaScript on.
+- **Typed links.** A generated `routes` module (`routes::blog::slug(&post.slug)`) and `href!("/blog/[slug]", slug = s)` check every internal link against `app/` at compile time (`RUSTY-E130`/`E131` with the nearest route), percent-encode values, and give pages a typed params struct (`page(params: SlugParams)`); `rusty doctor` warns about string links that match no route. See [Routing](/docs/routing#typed-links).
+- **Internationalization.** `[i18n]` in `rusty.toml` serves every page under `/{locale}/…`, detects the locale (path, `rusty-locale` cookie, `Accept-Language`), checks `t!("home.title", name = user)` against every `messages/{locale}.toml` at compile time (unknown keys, missing locales, placeholders, plural forms), keeps the locale in typed links and adds `<html lang>`, `hreflang` and `og:locale`; the page cache keeps one copy per locale. See [Internationalization](/docs/i18n).
 - **API routes.** `app/api/**/route.rs` exports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and `OPTIONS`; anything `IntoResponse` can be returned.
 - **Metadata.** `metadata()` in pages and layouts, merged through the layout chain: titles and templates, descriptions, canonical URLs, Open Graph and Twitter cards, icons.
 - **Streaming SSR.** `<Suspense>` sends the shell first and each section when it is ready, in order without JavaScript and out of order with it. Bots and Markdown requests get the whole page.
@@ -38,6 +40,7 @@ The first version of Rusty, built in the open.
 ### Tooling
 
 - **`rusty new`, `rusty dev`, `rusty build`, `rusty start`.** Live reload, an in-browser error overlay and a C2 welcome page drawn from the real route table.
+- **A faster dev loop.** Markup-only `view!` edits (text, classes, static elements) are hot-patched into the running app with no `cargo build`. Every reload prints its timing (classify, build or patch, restart, first byte; `timing` in `--json`). New projects get a lean dev profile, `rusty dev` links through `mold -run` when mold is installed, and `rusty doctor` reports all three. See [Benchmarks](/docs/benchmarks#dev-loop).
 - **Tailwind v4.** The official standalone CLI, pinned and checksum-verified, run by `rusty dev` and `rusty build`.
 - **Agent tooling.** `AGENTS.md` in every project, `/llms.txt`, `/_rusty/routes.json`, Markdown responses for `Accept: text/markdown`, `rusty routes --json`, `rusty doctor --json` and NDJSON diagnostics from `rusty dev --json`.
 - **`rusty capture <url>`.** Saves a site's look (screenshots, layout outline, design tokens, a Tailwind `@theme`) as a reference to rebuild its style, without copying its content.
@@ -68,8 +71,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

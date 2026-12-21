@@ -32,6 +32,7 @@ Every doc is also served as Markdown: request its URL with `Accept: text/markdow
 - [Images](/docs/images): <Image> (srcset/sizes, lazy, blurred preview), the /_rusty/image optimizer (AVIF/WebP/JPEG from Accept, allowed widths, remote allowlist), build-time copies, opengraph_image.rs
 - [Styling with Tailwind](/docs/styling): Tailwind v4 through the pinned standalone CLI, tokens, fonts, rusty capture
 - [Database](/docs/database): rusty::db over SQLite natively and Cloudflare D1 on Workers, with SQL migrations
+- [Testing](/docs/testing): rusty::test in-process requests (cookie jar, CSRF, redirects), assertions, CSS selectors, assert_snapshot!, test::db(), rusty test --json
 - [Static generation](/docs/static-export): generate_static_params, build-time prerendering and rusty build --static (pages, Markdown twins, 404.html, assets)
 - [Deploying](/docs/deploying): Fredrin hosting on Cloudflare Workers, the native server and Docker
 - [Agent tooling](/docs/agent-tooling): AGENTS.md, /llms.txt, /_rusty/routes.json, Markdown responses, rusty doctor --json

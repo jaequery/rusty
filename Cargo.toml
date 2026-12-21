@@ -25,6 +25,7 @@ http-body-util = "0.1"
 bytes = "1"
 worker = "0.9"
 rusqlite = { version = "0.44", features = ["bundled"] }
+toml = "1"
 
 # Image codecs are far too slow unoptimized: the debug `rusty` CLI (which writes the
 # `.rusty/images/` copies) and the test binaries build them optimized.

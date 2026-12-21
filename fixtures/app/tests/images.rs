@@ -58,7 +58,7 @@ async fn only_allowed_widths_sources_and_values() {
     let res = get("/_rusty/image?url=/images/photo.jpg&w=65", "*/*").await;
     assert!(res
         .body_text()
-        .starts_with("[RUSTY-E150] width 65 is not allowed"));
+        .starts_with("[RUSTY-E160] width 65 is not allowed"));
 }
 
 #[tokio::test]

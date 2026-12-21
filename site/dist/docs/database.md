@@ -22,6 +22,7 @@ Core
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
 - [Navigation](/docs/navigation)
 - [Islands](/docs/islands)
@@ -32,6 +33,7 @@ Build
 - [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 
@@ -114,7 +116,7 @@ pub async fn POST(req: Request) -> Result<(u16, Json<rusty::serde_json::Value>)>
 Styling with Tailwind](/docs/styling)
 [Next →
 
-Static generation](/docs/static-export)
+Testing](/docs/testing)
 
 On this page
 
@@ -144,8 +146,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

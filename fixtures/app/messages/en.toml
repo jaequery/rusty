@@ -1,0 +1,4 @@
+[intl]
+title = "Hello"
+greeting = "Welcome, {name}!"
+items = { one = "{count} item", other = "{count} items" }

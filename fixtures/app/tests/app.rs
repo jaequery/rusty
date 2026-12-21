@@ -30,137 +30,241 @@ fn plain(html: &str) -> String {
     out
 }
 
+// The tests below use `rusty::test` (the in-process client, selectors and assertions);
+// the rest of the file drives `App::handle` directly.
+
+fn client() -> rusty::test::TestApp {
+    rusty::test::app(app())
+}
+
 #[tokio::test]
 async fn static_route_renders_inside_root_layout() {
-    let res = get("/").await;
-    assert_eq!(res.status_code(), 200);
-    assert_eq!(
-        res.header_value("content-type"),
-        Some("text/html; charset=utf-8")
-    );
-    let html = plain(&res.body_text());
+    let res = client().get("/").await;
+    res.assert_status(200)
+        .assert_header("content-type", "text/html; charset=utf-8");
+    let html = plain(&res.text());
     assert!(
         html.starts_with("<!DOCTYPE html><html lang=\"en\">"),
         "{html}"
     );
-    assert!(
-        html.contains("<body data-layout=\"root\"><h1>Home</h1>"),
-        "{html}"
+    assert_eq!(
+        res.select("body").attr("data-layout").as_deref(),
+        Some("root")
     );
+    res.select("body > h1:first-child").assert_text("Home");
     // The page renders the real route table.
-    assert!(html.contains("<li>/blog/:slug</li>"), "{html}");
-    assert!(html.contains("<li>/api/hello</li>"), "{html}");
+    let routes = res.select("li").texts();
+    assert!(routes.contains(&"/blog/:slug".to_string()), "{routes:?}");
+    assert!(routes.contains(&"/api/hello".to_string()), "{routes:?}");
 }
 
 #[tokio::test]
 async fn dynamic_route_gets_params_and_nested_layouts() {
-    let html = plain(&get("/blog/hello%20world").await.body_text());
-    assert!(
-        html.contains(
-            "<body data-layout=\"root\"><div data-layout=\"blog\"><section class=\"card\"><h2>Post hello world</h2><p class=\"slug\">hello world</p></section></div></body>"
-        ),
-        "{html}"
+    let res = client().get("/blog/hello%20world").await;
+    let card = res.select("body[data-layout=root] > div[data-layout=blog] > section.card");
+    card.assert_count(1);
+    assert_eq!(
+        card.html(),
+        "<section class=\"card\"><h2>Post hello world</h2><p class=\"slug\">hello world</p></section>"
     );
 }
 
 #[tokio::test]
 async fn params_are_escaped() {
-    let html = get("/blog/%3Cscript%3E").await.body_text();
-    assert!(
-        html.contains("<p class=\"slug\">&lt;script&gt;</p>"),
-        "{html}"
-    );
-    assert!(!html.contains("<script>"), "{html}");
+    let res = client().get("/blog/%3Cscript%3E").await;
+    res.assert_contains("<p class=\"slug\">&lt;script&gt;</p>")
+        .assert_not_contains("<script>");
+    assert_eq!(res.select("p.slug").text(), "<script>");
 }
 
 #[tokio::test]
 async fn static_segment_beats_dynamic_and_trailing_slash_matches() {
-    let html = plain(&get("/blog/").await.body_text());
-    assert!(
-        html.contains("<div data-layout=\"blog\"><h1>Blog index</h1></div>"),
-        "{html}"
-    );
+    let res = client().get("/blog/").await;
+    res.select("div[data-layout=blog] > h1")
+        .assert_text("Blog index");
+    // The blog layout's nav follows the heading.
+    res.select("div[data-layout=blog] > h1 + nav")
+        .assert_count(1);
 }
 
 #[tokio::test]
 async fn catch_all_and_route_groups() {
-    let html = get("/docs/a/b").await.body_text();
-    assert!(html.contains("<p>docs: a/b</p>"), "{html}");
-    let about = get("/about").await;
-    assert_eq!(about.status_code(), 200);
-    assert!(about.body_text().contains("<h1>About</h1>"));
+    let app = client();
+    app.get("/docs/a/b")
+        .await
+        .assert_contains("<p>docs: a/b</p>");
+    app.get("/about")
+        .await
+        .assert_status(200)
+        .select("h1")
+        .assert_text("About");
+}
+
+#[test]
+fn generated_routes_build_encoded_links() {
+    use rusty_fixture_app::routes;
+    // Static, route group (`app/(info)/about`), dynamic, catch-all and API routes.
+    assert_eq!(routes::home(), "/");
+    assert_eq!(routes::about(), "/about");
+    assert_eq!(routes::blog(), "/blog");
+    assert_eq!(routes::blog::slug("hello world"), "/blog/hello%20world");
+    assert_eq!(routes::blog::slug("a/b?c#d"), "/blog/a%2Fb%3Fc%23d");
+    assert_eq!(routes::docs::rest(["a", "b c"]), "/docs/a/b%20c");
+    let parts = vec!["x".to_string()];
+    assert_eq!(routes::docs::rest(&parts), "/docs/x");
+    assert_eq!(parts.len(), 1);
+    assert_eq!(routes::api::posts::id(7), "/api/posts/7");
+    assert_eq!(routes::mw::variant::bucket("b"), "/mw/variant/b");
+    assert_eq!(
+        routes::blog::slug("x").query("page", 2).fragment("top"),
+        "/blog/x?page=2#top"
+    );
+    let params = routes::blog::SlugParams { slug: "x y".into() };
+    assert_eq!(params.href(), "/blog/x%20y");
+    // A link converts into the String a redirect takes.
+    let target: String = routes::about().into();
+    assert_eq!(target, "/about");
+}
+
+#[test]
+fn href_macro_checks_and_encodes() {
+    use rusty::href;
+    let slug = "hello world";
+    assert_eq!(href!("/"), "/");
+    assert_eq!(href!("/about"), "/about");
+    assert_eq!(href!("/about#team"), "/about#team");
+    assert_eq!(href!("/blog/[slug]", slug = slug), "/blog/hello%20world");
+    assert_eq!(href!("/blog/[slug]", slug), "/blog/hello%20world");
+    assert_eq!(href!("/blog/first-post"), "/blog/first-post");
+    assert_eq!(
+        href!("/docs/[...rest]", rest = &["guide", "a/b"]),
+        "/docs/guide/a%2Fb"
+    );
+    assert_eq!(href!("/api/posts/[id]", id = 42), "/api/posts/42");
+    assert_eq!(
+        href!(
+            "/blog/[slug]",
+            slug = 1,
+            query = [("q", "a b"), ("n", "1")],
+            fragment = "c"
+        ),
+        "/blog/1?q=a%20b&n=1#c"
+    );
+    assert_eq!(
+        href!("/blog?sort=new#top", query = [("page", 2)]),
+        "/blog?sort=new&page=2#top"
+    );
+}
+
+#[tokio::test]
+async fn typed_links_resolve_and_typed_params_reach_pages() {
+    // Every link the blog index renders (static, group, dynamic, catch-all, query) is served.
+    let html = get("/blog").await.body_text();
+    let mut links = Vec::new();
+    let mut rest = html.as_str();
+    while let Some(i) = rest.find("<a href=\"") {
+        rest = &rest[i + 9..];
+        let end = rest.find('"').unwrap();
+        links.push(rest[..end].replace("&amp;", "&"));
+    }
+    assert_eq!(
+        links,
+        [
+            "/blog/hello%20world",
+            "/blog/a&b%2Fc",
+            "/blog/first-post#comments",
+            "/about",
+            "/docs/guide/two%20words",
+            "/?q=x%20y&page=2#top",
+            "/api/posts/7",
+        ]
+    );
+    for link in &links {
+        let path = link.split('#').next().unwrap();
+        let res = get(path).await;
+        assert_eq!(res.status_code(), 200, "{link}: {}", res.body_text());
+    }
+    // The page and its metadata took `SlugParams` (decoded), the catch-all `RestParams`.
+    let html = get("/blog/a&b%2Fc").await.body_text();
+    assert!(html.contains("<p class=\"slug\">a&amp;b/c</p>"), "{html}");
+    assert!(
+        html.contains("<title>a&amp;b/c · Fixture</title>"),
+        "{html}"
+    );
+    let html = get("/docs/guide/two%20words").await.body_text();
+    assert!(html.contains("<p>docs: guide/two words</p>"), "{html}");
+    assert!(
+        html.contains("<a class=\"self\" href=\"/docs/guide/two%20words\">"),
+        "{html}"
+    );
 }
 
 #[tokio::test]
 async fn not_found_page_uses_root_layout() {
-    let res = get("/nope").await;
-    assert_eq!(res.status_code(), 404);
-    let html = plain(&res.body_text());
-    assert!(
-        html.contains("<body data-layout=\"root\"><h1 class=\"nf\">Nothing at /nope</h1>"),
-        "{html}"
-    );
+    let app = client();
+    let res = app.get("/nope").await;
+    res.assert_status(404);
+    res.select("body[data-layout=root] > h1.nf")
+        .assert_text("Nothing at /nope");
 
     // A page returning Error::not_found() renders the same page.
-    let res = get("/blog/missing").await;
-    assert_eq!(res.status_code(), 404);
-    assert!(res.body_text().contains("class=\"nf\""));
+    app.get("/blog/missing")
+        .await
+        .assert_status(404)
+        .assert_contains("class=\"nf\"");
 }
 
 #[tokio::test]
 async fn error_page_renders_failed_pages() {
-    let res = get("/broken").await;
-    assert_eq!(res.status_code(), 500);
-    assert!(res
-        .body_text()
-        .contains("<h1 class=\"err\">Failed: database is down</h1>"));
+    client()
+        .get("/broken")
+        .await
+        .assert_status(500)
+        .select("h1.err")
+        .assert_text("Failed: database is down");
 }
 
 #[tokio::test]
 async fn api_get_returns_json() {
-    let res = get("/api/hello?name=agent").await;
-    assert_eq!(res.status_code(), 200);
-    assert_eq!(res.header_value("content-type"), Some("application/json"));
-    assert_eq!(res.body_text(), r#"{"hello":"agent"}"#);
+    let res = client().get("/api/hello?name=agent").await;
+    res.assert_status(200)
+        .assert_header("content-type", "application/json");
+    assert_eq!(
+        res.json::<rusty::serde_json::Value>(),
+        rusty::json!({ "hello": "agent" })
+    );
 }
 
 #[tokio::test]
 async fn api_post_parses_json_and_reports_bad_input() {
-    let ok = send(Request::new(Method::Post, "/api/hello").with_body(r#"{"name":"rusty"}"#)).await;
-    assert_eq!(ok.status_code(), 200);
-    assert_eq!(ok.body_text(), r#"{"created":"rusty"}"#);
+    let app = client();
+    let ok = app
+        .post("/api/hello")
+        .json(&rusty::json!({ "name": "rusty" }))
+        .await;
+    ok.assert_status(200);
+    assert_eq!(ok.text(), r#"{"created":"rusty"}"#);
 
-    let bad = send(Request::new(Method::Post, "/api/hello").with_body("not json")).await;
-    assert_eq!(bad.status_code(), 400);
-    assert!(
-        bad.body_text().contains("\"status\":400"),
-        "{}",
-        bad.body_text()
-    );
+    let bad = app.post("/api/hello").body("not json").await;
+    bad.assert_status(400).assert_contains("\"status\":400");
 }
 
 #[tokio::test]
 async fn api_methods_params_and_405() {
-    let res = get("/api/posts/42").await;
-    assert_eq!(res.body_text(), "post 42");
-    assert_eq!(
-        res.header_value("content-type"),
-        Some("text/plain; charset=utf-8")
-    );
-
-    let del = send(Request::new(Method::Delete, "/api/posts/42")).await;
-    assert_eq!(del.status_code(), 202);
-
-    let put = send(Request::new(Method::Put, "/api/posts/42")).await;
-    assert_eq!(put.status_code(), 405);
-    assert_eq!(put.header_value("allow"), Some("GET, DELETE"));
-
-    let head = send(Request::new(Method::Head, "/api/posts/42")).await;
-    assert_eq!(head.status_code(), 200);
+    let app = client();
+    app.get("/api/posts/42")
+        .await
+        .assert_header("content-type", "text/plain; charset=utf-8")
+        .assert_contains("post 42");
+    app.delete("/api/posts/42").await.assert_status(202);
+    app.put("/api/posts/42")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, DELETE");
+    let head = app.head("/api/posts/42").await;
+    head.assert_status(200);
     assert!(head.body_bytes().is_empty());
-
-    let post_page = send(Request::new(Method::Post, "/")).await;
-    assert_eq!(post_page.status_code(), 405);
+    app.post("/").await.assert_status(405);
 }
 
 #[test]
@@ -277,7 +381,11 @@ async fn pages_answer_markdown_when_asked() {
         res.header_value("content-type"),
         Some("text/markdown; charset=utf-8")
     );
-    assert_eq!(res.header_value("vary"), Some("Accept"));
+    // The fixture has locales: an unprefixed page also varies on its locale's sources.
+    assert_eq!(
+        res.header_value("vary"),
+        Some("Accept, Cookie, Accept-Language")
+    );
     let md = res.body_text();
     assert!(md.starts_with("# Home\n\n- /\n"), "{md}");
     assert!(md.contains("\n- /blog/:slug\n"), "{md}");
@@ -289,7 +397,10 @@ async fn pages_answer_markdown_when_asked() {
         html.header_value("content-type"),
         Some("text/html; charset=utf-8")
     );
-    assert_eq!(html.header_value("vary"), Some("Accept"));
+    assert_eq!(
+        html.header_value("vary"),
+        Some("Accept, Cookie, Accept-Language")
+    );
     let browser = send(Request::get("/").with_header(
         "accept",
         "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -558,7 +669,10 @@ async fn cache_miss_then_hit_serves_the_stored_copy() {
         second.header_value("content-type"),
         Some("text/html; charset=utf-8")
     );
-    assert_eq!(second.header_value("vary"), Some("Accept"));
+    assert_eq!(
+        second.header_value("vary"),
+        Some("Accept, Cookie, Accept-Language")
+    );
 
     // The query string is part of the key.
     let other = get("/cache/static?page=2").await;

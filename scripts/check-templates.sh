@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# For every starter template: `rusty new`, `cargo build`, start the app binary and
+# For every starter template: `rusty new`, `cargo build`, `rusty test` (its example tests),
+# start the app binary and
 # require GET / = 200, plus a per-template check (blog post and 404, api-sqlite
-# create + list round-trip, `--healthcheck`, `/opengraph-image`, the minimal `/_rusty/image`; the blog
-# exported with `rusty build --static` (with its OG image) and
+# create + list round-trip, i18n English at / and French at /fr with the switcher links, `--healthcheck`,
+# `/opengraph-image`, the minimal `/_rusty/image`; the blog exported with `rusty build --static` (with its
+# OG image) and
 # served by `python3 -m http.server`). For minimal, also `rusty build` (npm ci from
 # the lockfile, the pinned esbuild, hashed JS bundles) and the release binary must serve
 # the JS island page, its bundle, and no JavaScript on `/`. Needs npm and the wasm32
@@ -17,7 +19,7 @@ REPO="$(pwd)"
 cargo build -q -p rusty-cli
 RUSTY="$REPO/target/debug/rusty"
 TEMPLATES=("$@")
-[ ${#TEMPLATES[@]} -eq 0 ] && TEMPLATES=(minimal blog api-sqlite)
+[ ${#TEMPLATES[@]} -eq 0 ] && TEMPLATES=(minimal blog api-sqlite i18n)
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rusty-templates.XXXXXX")"
 # One target dir for all templates, so dependencies compile once.
 export CARGO_TARGET_DIR="${TEMPLATES_TARGET_DIR:-$WORK/target}"
@@ -34,6 +36,10 @@ for t in "${TEMPLATES[@]}"; do
   "$RUSTY" new "t-$t" --template "$t" > /dev/null
   cd "t-$t"
   cargo build -q
+  # The template's example tests (tests/app.rs, rusty::test), as `rusty test --json` reports them.
+  "$RUSTY" test --json > test.json 2> test.log || { cat test.json; tail -n 30 test.log >&2; fail "rusty test"; }
+  grep -q '"event":"done".*"ok":true' test.json || fail "rusty test reported no passing run"
+  echo "rusty test: $(grep -c '"event":"test"' test.json) tests passed"
   PORT=$((PORT + 1))
   URL="http://127.0.0.1:$PORT"
   # Form actions check their CSRF token against a cookie signed with RUSTY_SECRET.
@@ -88,6 +94,22 @@ for t in "${TEMPLATES[@]}"; do
       [ "$(head -c 4 dist/opengraph-image | od -An -tx1 | tr -d ' \n')" = "89504e47" ] || { kill "$spid"; fail "dist/opengraph-image is not a PNG"; }
       kill "$spid"; wait "$spid" 2>/dev/null || true
       echo "rusty build --static: / and /blog/hello-world/ served by python3 -m http.server, plus 404.html and assets"
+      ;;
+    i18n)
+      home=$(curl -s "$URL/")
+      echo "$home" | grep -q '<html lang="en"' || fail "/ is not lang=en"
+      echo "$home" | grep -q 'Hello from t-i18n' || fail "/ is not English"
+      echo "$home" | grep -q 'href="/fr"' || fail "/ has no switcher link to /fr"
+      fr=$(curl -s "$URL/fr")
+      echo "$fr" | grep -q '<html lang="fr"' || fail "/fr is not lang=fr"
+      echo "$fr" | grep -q 'Bonjour de la part de t-i18n' || fail "/fr is not French"
+      echo "$fr" | grep -q 'hreflang="en" href="/"' || fail "/fr has no hreflang alternate"
+      echo "$fr" | grep -q 'href="/fr/about"' || fail "/fr does not keep the locale in its links"
+      curl -s "$URL/fr/about" | grep -q 'href="/about"' || fail "/fr/about has no switcher link to /about"
+      curl -s -H 'accept-language: fr-FR,fr;q=0.9' "$URL/about" | grep -q '<html lang="fr"' || fail "Accept-Language: fr is not French"
+      curl -s -H 'cookie: rusty-locale=fr' "$URL/" | grep -q 'Bonjour' || fail "the rusty-locale cookie is not French"
+      curl -s "$URL/fr/llms.txt" | grep -q '(/fr/about)' || fail "/fr/llms.txt"
+      echo "GET / English, /fr French with hreflang; the switcher links each page in the other language; cookie and Accept-Language detected"
       ;;
     api-sqlite)
       created=$(curl -s -w '\n%{http_code}' -X POST "$URL/api/items" -H 'content-type: application/json' -d '{"title":"from CI"}')

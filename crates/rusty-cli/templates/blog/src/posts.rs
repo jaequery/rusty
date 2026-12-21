@@ -29,9 +29,10 @@ pub struct Post {
 }
 
 impl Post {
-    /// The post's URL.
+    /// The post's URL: `/blog/<slug>`, built by the generated `routes` module (checked
+    /// against app/blog/[slug]/ at compile time, the slug percent-encoded).
     pub fn href(&self) -> String {
-        format!("/blog/{}", self.slug)
+        crate::routes::blog::slug(&self.slug).into()
     }
 
     /// The body as HTML (see `crate::markdown`).

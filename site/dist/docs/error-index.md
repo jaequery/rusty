@@ -22,6 +22,7 @@ Core
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
 - [Navigation](/docs/navigation)
 - [Islands](/docs/islands)
@@ -32,6 +33,7 @@ Build
 - [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 
@@ -142,11 +144,29 @@ Each code below has an anchor: `/docs/error-index#rusty-e005`. In a project, the
 | `RUSTY-E112` | invalid MATCHER in middleware.rs | write `pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last) |
 | `RUSTY-E113` | invalid rewrite target | `Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites |
 | `RUSTY-E114` | a response header could not be set | `set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework |
+| `RUSTY-E115` | a hot patch does not match the running app | the app keeps the markup it was compiled with; save the file again (rusty dev rebuilds when a patch cannot apply) or restart `rusty dev` |
 | `RUSTY-E120` | bad `generate_static_params` | write `pub fn generate_static_params() -> Vec<rusty::Params>` (or `pub async fn`) with no arguments, in the page.rs of a dynamic route (`[slug]`, `[...rest]`) |
 | `RUSTY-E121` | a route cannot be static | `rusty build --static` writes files a plain file server can answer: give dynamic pages `generate_static_params()`, drop Server Actions, non-GET API routes, dynamic API routes and `DYNAMIC = ForceDynamic`, and keep pages and middleware from reading cookies, headers or the session (or deploy with `rusty build` instead) |
 | `RUSTY-E122` | `generate_static_params` returned an unusable param set | every set must name each dynamic segment of the route, and nothing else, with a non-empty value; only a `[...rest]` value may contain `/`. Errors and panics in the function are reported here too |
 | `RUSTY-E123` | a page did not answer 200 while prerendering or exporting | render the URL with `rusty dev` to see why; a `generate_static_params()` entry for a missing item answers 404, middleware may redirect it |
 | `RUSTY-E124` | the static export could not write its output folder | pass an output folder of its own (`--out dist`), not the project root or a source folder, and check that it is writable |
+| `RUSTY-E130` | href! links to no route | fix the path to match a folder in app/ (the error names the nearest route), or add the page; `rusty routes` lists them |
+| `RUSTY-E131` | href! is missing a parameter or has an unknown one | give a value for every `[param]` in the path (`href!("/blog/[slug]", slug = post.slug)`) and nothing else besides `query =` and `fragment =` |
+| `RUSTY-E132` | invalid href! call | write `href!("/path")` or `href!("/blog/[slug]", slug = value)` with a string literal starting with `/`, in a crate whose build.rs calls `rusty_build::generate()` |
+| `RUSTY-E133` | a page takes the params struct of another route | take the struct generated for this page's own route (`crate::routes::blog::SlugParams` for app/blog/[slug]/page.rs), or `req: &Request` |
+| `RUSTY-E134` | a link string matches no route | a warning from `rusty doctor`: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere |
+| `RUSTY-E140` | a test failed | read the panic message and the file:line it names; run `rusty test <name>` to rerun only the tests whose name contains it |
+| `RUSTY-E141` | a snapshot does not match | if the new output is right, run `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` and commit tests/snapshots/; otherwise fix the page |
+| `RUSTY-E142` | a response assertion failed | compare the expected and actual values in the message; `res.text()` prints the whole body |
+| `RUSTY-E143` | invalid CSS selector | use tags, `#id`, `.class`, `[attr]`, `[attr=value]`, `:first-child`, `:last-child`, ``, `>`, `+`, `~` and `,`; select a list and index it instead of `:nth-child` |
+| `RUSTY-E150` | invalid [i18n] in rusty.toml | write `[i18n]` with `locales = ["en", "fr"]` (language tags), and optionally `default_locale` (one of them), `prefix_default = true\|false` and `base_url = "https://example.com"` |
+| `RUSTY-E151` | a messages file is missing or invalid | give every locale a messages/.toml of strings and tables; placeholders are `{name}` (write `{{` for a brace) and a plural message is a table with `other` (plus `zero`, `one`, `two`, `few`, `many`) |
+| `RUSTY-E152` | t! names no message | use a key that exists in messages/.toml, dotted through its tables (`home.title` for `[home] title = "…"`); the error names the nearest key |
+| `RUSTY-E153` | a message is missing from a locale | add the key to every messages/.toml file the error lists |
+| `RUSTY-E154` | t! arguments do not match the message's placeholders | pass one `name = value` for every `{name}` the message uses in any locale, and nothing else (`count` is also allowed for plural messages) |
+| `RUSTY-E155` | a plural message without `count` | write `t!("cart.items", count = n)`: the number picks the `one`/`other`/... form by the locale's plural rules |
+| `RUSTY-E156` | an app/ folder is named like a locale | rename the folder: `/fr/…` URLs serve every page in French, so app/fr/ would never be reached |
+| `RUSTY-E157` | invalid t! call or locale | write `t!("key")` with a string literal key in a crate with `[i18n]` in rusty.toml, and give `href!(.., locale = "fr")` a locale listed there (page links only) |
 | `RUSTY-E500` | a page or handler failed at runtime | read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures |
 | `RUSTY-V001` | closing tag without an opening tag | remove the stray `</tag>` or add the opening tag |
 | `RUSTY-V002` | unquoted text in view! | quote text (`<p>"Hello"</p>`) and put expressions in braces (`{value}`) |
@@ -237,8 +257,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

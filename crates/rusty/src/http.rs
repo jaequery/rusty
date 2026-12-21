@@ -76,6 +76,12 @@ pub struct Request {
     pub(crate) state: SharedState,
     /// What the action that answered this request hands to the re-rendered page.
     pub(crate) action: Option<std::sync::Arc<crate::form::ActionData>>,
+    /// The active locale (see [`Request::locale`]), set by `App` when the app has locales.
+    pub(crate) locale: Option<&'static str>,
+    /// Whether the locale came from the path (`/fr/about`), not from detection.
+    pub(crate) locale_in_path: bool,
+    /// The app's locales, when it has any.
+    pub(crate) i18n: Option<&'static crate::i18n::I18n>,
 }
 
 /// What a request collects while it is answered: cookies set from pages and
@@ -136,6 +142,9 @@ impl Request {
             background: None,
             state: SharedState::default(),
             action: None,
+            locale: None,
+            locale_in_path: false,
+            i18n: None,
         }
     }
 
@@ -399,6 +408,24 @@ impl Request {
     /// [`Request::form`] and [`Request::multipart`].
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|e| Error::bad_request(e.to_string()))
+    }
+
+    /// The active locale, for an app with `[i18n]` in `rusty.toml`: the one in the path
+    /// (`/fr/about`), else the `rusty-locale` cookie, else the best `Accept-Language` match,
+    /// else the default locale. [`Request::path`] is the path without the locale prefix.
+    ///
+    /// Reading it never makes a page personal: the page cache keeps one copy per locale.
+    /// Without locales it is `"en"`.
+    pub fn locale(&self) -> &'static str {
+        self.locale
+            .or_else(crate::i18n::current_locale)
+            .or_else(|| crate::i18n::config().map(|c| c.default_locale()))
+            .unwrap_or("en")
+    }
+
+    /// The app's locales and this request's locale, when the app has locales.
+    pub(crate) fn active_locale(&self) -> Option<crate::i18n::Active> {
+        Some((self.i18n?, self.locale?))
     }
 
     /// The app's route table and files, as generated at build time.

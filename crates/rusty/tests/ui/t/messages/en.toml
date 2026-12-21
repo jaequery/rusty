@@ -1,0 +1,5 @@
+[home]
+title = "Hello"
+greeting = "Welcome, {name}!"
+only_en = "English only"
+items = { one = "{count} item", other = "{count} items" }

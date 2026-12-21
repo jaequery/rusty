@@ -1,4 +1,4 @@
-//! `rusty new <name> [--template minimal|blog|api-sqlite]`.
+//! `rusty new <name> [--template minimal|blog|api-sqlite|i18n]`.
 //!
 //! `templates/minimal/` is the base every project starts from. Other templates are
 //! overlays: their files are written over the base (replacing files with the same
@@ -63,6 +63,21 @@ pub const TEMPLATE_LIST: &[Template] = &[
             "package-lock.json",
         ],
         features: &["workers", "db", "og"],
+    },
+    Template {
+        name: "i18n",
+        about: "English and French: rusty.toml locales, messages/*.toml read with t!, /fr/ URLs and a language switcher",
+        drop: &[
+            "src/welcome.rs",
+            "src/islands.rs",
+            "app/api/hello/route.rs",
+            "app/counter/page.rs",
+            "app/chart/page.rs",
+            "js/chart.ts",
+            "package.json",
+            "package-lock.json",
+        ],
+        features: &["workers"],
     },
 ];
 
@@ -133,6 +148,14 @@ fn dev_profile(features: &[&str]) -> String {
         out.push_str(&format!("[profile.dev.package.{p}]\nopt-level = 3\n"));
     }
     out
+}
+
+/// The `rusty` dependency of the template plus the dev-dependency `rusty test` uses
+/// (`features = ["test"]`, same source), and `rusty-build`.
+fn all_dependencies(features: &[&str]) -> (String, String, String) {
+    let (rusty, build) = dependencies(features);
+    let (test, _) = dependencies(&["test"]);
+    (rusty, build, test)
 }
 
 /// How a generated project depends on Rusty. The `rusty` dependency enables the
@@ -210,7 +233,7 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
         .find(|t| t.name == template)
         .map(|t| t.features)
         .unwrap_or(&["workers"]);
-    let (rusty_dep, build_dep) = dependencies(features);
+    let (rusty_dep, build_dep, test_dep) = all_dependencies(features);
     let dev_profile = dev_profile(features);
     let (tw_x64, tw_arm64) = (
         crate::tailwind::checksum("tailwindcss-linux-x64").unwrap_or_default(),
@@ -232,6 +255,7 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
                 .replace("{{rusty_dep}}", &rusty_dep)
                 .replace("{{rusty_build_dep}}", &build_dep)
                 .replace("{{dev_profile}}", &dev_profile)
+                .replace("{{rusty_test_dep}}", &test_dep)
                 .replace("{{rusty_version}}", env!("CARGO_PKG_VERSION"))
                 .replace("{{template}}", template)
                 .replace("{{tailwind_version}}", crate::tailwind::VERSION)
@@ -349,6 +373,9 @@ mod tests {
         write_template(&dir, "minimal", "demo").unwrap();
         let cargo = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("name = \"demo\""), "{cargo}");
+        assert!(cargo.contains("features = [\"test\"]"), "{cargo}");
+        let test = std::fs::read_to_string(dir.join("tests/app.rs")).unwrap();
+        assert!(test.contains("use demo::app;"), "{test}");
         assert!(!cargo.contains("{{"), "{cargo}");
         assert!(dir.join(".gitignore").is_file());
         let _ = std::fs::remove_dir_all(&dir);

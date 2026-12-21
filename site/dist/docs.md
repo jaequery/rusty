@@ -22,6 +22,7 @@ Core
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
 - [Navigation](/docs/navigation)
 - [Islands](/docs/islands)
@@ -32,6 +33,7 @@ Build
 - [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 
@@ -60,7 +62,7 @@ Core
 
 [Routing
 
-File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, 404 and error pages.](/docs/routing)
+File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, typed links checked at compile time (href!), 404 and error pages.](/docs/routing)
 [view! and components
 
 The view! macro: quoted text, expressions, attributes, control flow, escaping and #[component].](/docs/view)
@@ -82,6 +84,9 @@ Cookies with secure defaults, signed and encrypted cookies, sessions in a cookie
 [Middleware
 
 app/middleware.rs runs before routes: auth gates, redirects, rewrites and response headers, with a MATCHER.](/docs/middleware)
+[Internationalization
+
+Locales in rusty.toml: every page under /{locale}/, locale detection, compile-time checked t! messages with plurals, and hreflang.](/docs/i18n)
 [Forms and Server Actions
 
 Server Actions in page.rs: form and multipart parsing, uploads, field errors, 303 redirects, cross-site protection and no-reload submits.](/docs/forms)
@@ -106,6 +111,9 @@ Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoi
 [Database
 
 rusty::db: one async API over SQLite natively and Cloudflare D1 on Workers, with plain SQL migrations.](/docs/database)
+[Testing
+
+rusty::test: in-process requests with a cookie jar and CSRF, assertions, CSS selectors, snapshots, a fresh database per test, and rusty test.](/docs/testing)
 [Static generation
 
 generate_static_params, prerendering at build time and rusty build --static: the whole app as plain files for any static host.](/docs/static-export)
@@ -146,8 +154,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

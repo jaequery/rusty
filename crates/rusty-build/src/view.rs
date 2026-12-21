@@ -1,9 +1,15 @@
-//! Parser and code generator for `view!`.
+//! Parser and code generator for `view!`, shared by the `rusty-macros` proc macro and
+//! `rusty dev` (which re-lowers edited files to hot-patch markup). Not a public API.
 //!
 //! The macro output is a block expression that writes HTML into a `String`
 //! and wraps it in a `rusty::View`. Static markup is escaped and merged at
 //! compile time; dynamic parts call `rusty::__private` helpers with the span
 //! of the user's expression, so type errors point at the right place.
+//!
+//! In debug builds (`cfg(debug_assertions)`) the static strings are read from an array
+//! through `rusty::__private::template(key, hash, &[..])` instead, so `rusty dev` can
+//! replace them in the running app when an edit changes only literal markup. Release
+//! builds get exactly the plain code ([`lower`] with `hot: false`).
 
 use proc_macro2::{Group, Span, TokenStream};
 use quote::{quote, quote_spanned, ToTokens};
@@ -482,36 +488,119 @@ impl Out {
         self.parts.push(Part::Code(ts));
     }
 
-    fn into_tokens(self) -> TokenStream {
+    fn into_tokens(self, cx: &mut Cx) -> TokenStream {
         let stmts = self.parts.into_iter().map(|p| match p {
+            Part::Static(s) if cx.hot => {
+                let i = cx.statics.len();
+                cx.statics.push(s);
+                quote! { __rusty_buf.push_str(__rusty_t[#i]); }
+            }
             Part::Static(s) => quote! { __rusty_buf.push_str(#s); },
             Part::Code(ts) => ts,
         });
+        let stmts: Vec<_> = stmts.collect();
         quote! { #(#stmts)* }
     }
 }
 
-pub fn expand(nodes: &Nodes) -> TokenStream {
-    let body = render_nodes(&nodes.0, false);
+/// Lowering state: with `hot`, static strings are collected into `statics` and read back
+/// as `__rusty_t[i]` instead of being written as literals.
+struct Cx {
+    hot: bool,
+    statics: Vec<String>,
+}
+
+/// A lowered `view!` body: the statements that fill `__rusty_buf`, and (hot only) the
+/// static strings they index, in order.
+pub struct Lowered {
+    pub body: TokenStream,
+    pub statics: Vec<String>,
+}
+
+/// Lowers `nodes`. With `hot`, every static string becomes `__rusty_t[i]`; two bodies with
+/// the same `body.to_string()` differ only in their literal markup (`statics`).
+pub fn lower(nodes: &Nodes, hot: bool) -> Lowered {
+    let mut cx = Cx {
+        hot,
+        statics: Vec::new(),
+    };
+    let body = render_nodes(&nodes.0, false, &mut cx);
+    Lowered {
+        body,
+        statics: cx.statics,
+    }
+}
+
+/// FNV-1a (64-bit) of a template's static strings, each prefixed with its length. The
+/// macro bakes it into debug builds; a hot patch names the hash it replaces.
+pub fn statics_hash<S: AsRef<str>>(statics: &[S]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for s in statics {
+        let s = s.as_ref().as_bytes();
+        eat(&(s.len() as u64).to_le_bytes());
+        eat(s);
+    }
+    h
+}
+
+/// The hot-patch key of a `view!` call: its file and where the invocation ends
+/// (line, 0-based column), as `rusty dev` finds it in the source.
+pub fn template_key(file: &std::path::Path, line: usize, column: usize) -> String {
+    format!("{}:{line}:{column}", file.display())
+}
+
+/// The macro's output. `key` (from [`template_key`]) enables the debug-build template
+/// table; without one, or without static markup, the output is the plain code.
+pub fn expand(nodes: &Nodes, key: Option<&str>) -> TokenStream {
+    let plain = lower(nodes, false).body;
+    let hot = lower(nodes, true);
+    let (Some(key), false) = (key, hot.statics.is_empty()) else {
+        return quote! {
+            {
+                #[allow(unused_mut)]
+                let mut __rusty_buf = ::std::string::String::new();
+                #plain
+                ::rusty::View::from_trusted_html(__rusty_buf)
+            }
+        };
+    };
+    let hash = statics_hash(&hot.statics);
+    let statics = &hot.statics;
+    let body = hot.body;
     quote! {
         {
             #[allow(unused_mut)]
             let mut __rusty_buf = ::std::string::String::new();
-            #body
+            #[cfg(not(debug_assertions))]
+            {
+                #plain
+            }
+            #[cfg(debug_assertions)]
+            {
+                let __rusty_t: &'static [&'static str] =
+                    ::rusty::__private::template(#key, #hash, &[#(#statics),*]);
+                #body
+            }
             ::rusty::View::from_trusted_html(__rusty_buf)
         }
     }
 }
 
-fn render_nodes(nodes: &[Node], raw_text: bool) -> TokenStream {
+fn render_nodes(nodes: &[Node], raw_text: bool, cx: &mut Cx) -> TokenStream {
     let mut out = Out::default();
     for node in nodes {
-        render_node(node, raw_text, &mut out);
+        render_node(node, raw_text, &mut out, cx);
     }
-    out.into_tokens()
+    out.into_tokens(cx)
 }
 
-fn render_node(node: &Node, raw_text: bool, out: &mut Out) {
+fn render_node(node: &Node, raw_text: bool, out: &mut Out, cx: &mut Cx) {
     match node {
         Node::Doctype => out.text("<!DOCTYPE html>"),
         Node::Text(lit) => {
@@ -531,16 +620,16 @@ fn render_node(node: &Node, raw_text: bool, out: &mut Out) {
         }
         Node::Fragment(children) => {
             for child in children {
-                render_node(child, raw_text, out);
+                render_node(child, raw_text, out, cx);
             }
         }
-        Node::Element(el) => render_element(el, out),
-        Node::Component(c) => out.code(render_component(c)),
-        Node::If(node) => out.code(render_if(node, raw_text)),
+        Node::Element(el) => render_element(el, out, cx),
+        Node::Component(c) => out.code(render_component(c, cx)),
+        Node::If(node) => out.code(render_if(node, raw_text, cx)),
         Node::For(node) => {
             let pat = &node.pat;
             let expr = &node.expr;
-            let body = render_nodes(&node.body, raw_text);
+            let body = render_nodes(&node.body, raw_text, cx);
             if lacks_key(&node.body) {
                 // Inside an island in the browser: a one-time RUSTY-V022 console warning.
                 out.code(quote_spanned! {node.span=>
@@ -570,24 +659,24 @@ fn lacks_key(body: &[Node]) -> bool {
     false
 }
 
-fn render_if(node: &IfNode, raw_text: bool) -> TokenStream {
+fn render_if(node: &IfNode, raw_text: bool, cx: &mut Cx) -> TokenStream {
     let cond = &node.cond;
-    let then = render_nodes(&node.then, raw_text);
+    let then = render_nodes(&node.then, raw_text, cx);
     let otherwise = match node.otherwise.as_deref() {
         None => quote! {},
         Some(ElseNode::If(inner)) => {
-            let inner = render_if(inner, raw_text);
+            let inner = render_if(inner, raw_text, cx);
             quote! { else #inner }
         }
         Some(ElseNode::Block(nodes)) => {
-            let body = render_nodes(nodes, raw_text);
+            let body = render_nodes(nodes, raw_text, cx);
             quote! { else { #body } }
         }
     };
     quote! { if #cond { #then } #otherwise }
 }
 
-fn render_element(el: &Element, out: &mut Out) {
+fn render_element(el: &Element, out: &mut Out, cx: &mut Cx) {
     // Elements with handlers or dynamic attributes may need a hydration marker (in islands).
     let dynamic = el
         .attrs
@@ -618,7 +707,7 @@ fn render_element(el: &Element, out: &mut Out) {
     }
     let raw_text = el.name == "script" || el.name == "style";
     for child in &el.children {
-        render_node(child, raw_text, out);
+        render_node(child, raw_text, out, cx);
     }
     out.text("</");
     out.text(&el.name);
@@ -706,7 +795,7 @@ fn render_handler(attr: &Attr, event: &str, out: &mut Out) {
 
 /// `<Suspense fallback={..}>children</Suspense>`: the children render inside an
 /// `async move` block (so `{load().await?}` works) registered with `rusty::suspense`.
-fn render_suspense(c: &Component) -> TokenStream {
+fn render_suspense(c: &Component, cx: &mut Cx) -> TokenStream {
     let span = c.path.span();
     let mut fallback = quote_spanned! {span=> ::rusty::View::empty() };
     for prop in &c.props {
@@ -732,7 +821,7 @@ fn render_suspense(c: &Component) -> TokenStream {
             ::core::compile_error!("[RUSTY-V014] <Suspense> needs children: <Suspense fallback={..}>..</Suspense>");
         };
     };
-    let body = render_nodes(children, false);
+    let body = render_nodes(children, false, cx);
     quote_spanned! {span=>
         ::rusty::__private::push(
             &mut __rusty_buf,
@@ -748,7 +837,7 @@ fn render_suspense(c: &Component) -> TokenStream {
 
 /// `<JsIsland module="chart" props={data} class="..">fallback</JsIsland>`: `module` is
 /// required, `props` and `class` are optional, children are the server-rendered fallback.
-fn render_js_island(c: &Component) -> TokenStream {
+fn render_js_island(c: &Component, cx: &mut Cx) -> TokenStream {
     let span = c.path.span();
     let mut module = None;
     let mut calls = Vec::new();
@@ -783,7 +872,7 @@ fn render_js_island(c: &Component) -> TokenStream {
         };
     };
     if let Some(children) = &c.children {
-        let body = render_nodes(children, false);
+        let body = render_nodes(children, false, cx);
         calls.push(quote_spanned! {span=>
             .children({
                 #[allow(unused_mut)]
@@ -862,12 +951,12 @@ fn render_image(c: &Component) -> TokenStream {
     }
 }
 
-fn render_component(c: &Component) -> TokenStream {
+fn render_component(c: &Component, cx: &mut Cx) -> TokenStream {
     if path_string(&c.path) == "Suspense" {
-        return render_suspense(c);
+        return render_suspense(c, cx);
     }
     if path_string(&c.path) == "JsIsland" {
-        return render_js_island(c);
+        return render_js_island(c, cx);
     }
     if path_string(&c.path) == "Image" {
         return render_image(c);
@@ -903,7 +992,7 @@ fn render_component(c: &Component) -> TokenStream {
         fields.push(quote_spanned! {vspan=> #ident: ::core::convert::Into::into(#value) });
     }
     if let Some(children) = &c.children {
-        let body = render_nodes(children, false);
+        let body = render_nodes(children, false, cx);
         fields.push(quote_spanned! {span=>
             children: {
                 #[allow(unused_mut)]
@@ -956,4 +1045,108 @@ fn escape_text(s: &str) -> String {
 
 fn escape_attr(s: &str) -> String {
     escape_text(s)
+}
+
+// ---------------------------------------------------------------- hot patches
+
+/// A `view!` call in a source file: where the invocation ends (the template key's
+/// position) and its body, with nested `view!` bodies emptied (they are calls of their own).
+pub struct Call {
+    pub line: usize,
+    pub column: usize,
+    pub body: TokenStream,
+}
+
+/// New static strings for the template `key`, replacing the ones that hash to `hash`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Patch {
+    pub key: String,
+    pub hash: u64,
+    pub statics: Vec<String>,
+}
+
+/// Parses `src` and finds its `view!` calls in order (outer before nested). Also returns
+/// the file's tokens with every `view!` body emptied: two versions of a file with the
+/// same skeleton differ only inside `view!`.
+pub fn find_calls(src: &str) -> Result<(String, Vec<Call>), String> {
+    let tokens: TokenStream = src.parse().map_err(|e| format!("does not parse: {e:?}"))?;
+    let mut calls = Vec::new();
+    let skeleton = extract(tokens, &mut calls);
+    Ok((skeleton.to_string(), calls))
+}
+
+fn extract(tokens: TokenStream, calls: &mut Vec<Call>) -> TokenStream {
+    use proc_macro2::TokenTree;
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut out = Vec::with_capacity(trees.len());
+    let mut i = 0;
+    while i < trees.len() {
+        if let (TokenTree::Ident(name), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(g))) =
+            (&trees[i], trees.get(i + 1), trees.get(i + 2))
+        {
+            if name == "view" && bang.as_char() == '!' {
+                let end = g.span().end();
+                let index = calls.len();
+                calls.push(Call {
+                    line: end.line,
+                    column: end.column,
+                    body: TokenStream::new(),
+                });
+                calls[index].body = extract(g.stream(), calls);
+                out.push(trees[i].clone());
+                out.push(trees[i + 1].clone());
+                out.push(TokenTree::Group(Group::new(
+                    g.delimiter(),
+                    TokenStream::new(),
+                )));
+                i += 3;
+                continue;
+            }
+        }
+        match &trees[i] {
+            TokenTree::Group(g) => {
+                out.push(TokenTree::Group(Group::new(
+                    g.delimiter(),
+                    extract(g.stream(), calls),
+                )));
+            }
+            other => out.push(other.clone()),
+        }
+        i += 1;
+    }
+    out.into_iter().collect()
+}
+
+/// The template patches that turn the app compiled from `old` into one compiled from
+/// `new` (`file` is the canonical path the macro saw), or why that takes a rebuild:
+/// any change outside `view!`, or inside one beyond its literal markup.
+pub fn diff(file: &std::path::Path, old: &str, new: &str) -> Result<Vec<Patch>, String> {
+    let (old_skeleton, old_calls) = find_calls(old)?;
+    let (new_skeleton, new_calls) = find_calls(new)?;
+    if old_skeleton != new_skeleton || old_calls.len() != new_calls.len() {
+        return Err("code outside view! changed".into());
+    }
+    let mut patches = Vec::new();
+    for (o, n) in old_calls.iter().zip(&new_calls) {
+        if o.body.to_string() == n.body.to_string() {
+            continue;
+        }
+        let at = || format!("the view! ending at line {}", n.line);
+        let parse = |body: &TokenStream| syn::parse2::<Nodes>(body.clone());
+        let (Ok(o_nodes), Ok(n_nodes)) = (parse(&o.body), parse(&n.body)) else {
+            return Err(format!("{} does not parse", at()));
+        };
+        let (o_low, n_low) = (lower(&o_nodes, true), lower(&n_nodes, true));
+        if o_low.body.to_string() != n_low.body.to_string() {
+            return Err(format!("{} changed more than its text", at()));
+        }
+        if o_low.statics != n_low.statics {
+            patches.push(Patch {
+                key: template_key(file, o.line, o.column),
+                hash: statics_hash(&o_low.statics),
+                statics: n_low.statics,
+            });
+        }
+    }
+    Ok(patches)
 }

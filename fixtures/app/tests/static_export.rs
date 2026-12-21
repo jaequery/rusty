@@ -55,6 +55,7 @@ async fn prerender_stores_pages_so_first_requests_hit() {
         "/static/async/guides/intro",
         "/static/async/faq",
         "/cache/static",
+        "/fr/static/one",
     ] {
         assert!(
             done.stored.iter().any(|s| s == url),
@@ -104,6 +105,13 @@ async fn export_renders_the_file_tree() {
     assert!(body(&file("static/async/guides/intro.html").content).contains("Async guides/intro"));
     assert!(body(&file("static/async/faq.md").content).contains("Async faq"));
     assert!(site.pages.iter().any(|p| p == "/static/two%20words"));
+    // Every page in every locale (`fr` under `fr/`; API routes once).
+    assert!(body(&file("intl.html").content).contains("<h1>Hello</h1>"));
+    assert!(body(&file("fr/intl.html").content).contains("<h1>Bonjour</h1>"));
+    assert!(body(&file("fr/static/one.html").content).contains("lang=\"fr\""));
+    assert!(body(&file("fr.html").content).contains("<html lang=\"fr\">"));
+    assert!(body(&file("fr/llms.txt").content).contains("(/fr/intl)"));
+    assert!(site.file("fr/api/feed.json").is_none());
     // A GET-only API route, as its body.
     assert!(body(&file("api/feed.json").content).contains("two words"));
     // 404, framework files, public/.
@@ -168,6 +176,8 @@ async fn export_renders_the_file_tree() {
     assert!(site.file("static/one/index.html").is_some());
     assert!(site.file("static/one/index.md").is_some());
     assert!(site.file("index.html").is_some());
+    assert!(site.file("fr/index.html").is_some());
+    assert!(site.file("fr/static/one/index.html").is_some());
 }
 
 #[tokio::test]

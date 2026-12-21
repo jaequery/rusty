@@ -54,7 +54,7 @@ impl Feature {
 pub fn Nav(brand: String, links: Vec<Link>) -> View {
     view! {
         <header class="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-6 px-6 py-8 font-mono text-[11px] tracking-[0.14em] uppercase desk:px-9">
-            <a href="/" class="flex items-center gap-2.5 font-sans text-xl tracking-normal normal-case text-paper">
+            <a href={href!("/")} class="flex items-center gap-2.5 font-sans text-xl tracking-normal normal-case text-paper">
                 <span class="block size-3.5 rotate-45 border-[1.5px] border-accent"></span>
                 {brand}
             </a>

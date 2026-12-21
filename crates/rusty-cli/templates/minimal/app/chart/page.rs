@@ -24,7 +24,7 @@ pub fn page() -> View {
     };
     view! {
         <main class="mx-auto flex min-h-screen max-w-2xl flex-col justify-center gap-8 px-6 py-24">
-            <a href="/" class="font-mono text-sm text-muted hover:text-accent">"← back"</a>
+            <a href={href!("/")} class="font-mono text-sm text-muted hover:text-accent">"← back"</a>
             <h1 class="text-4xl font-semibold tracking-tight">"JS islands"</h1>
             <p class="text-muted">
                 "This page is HTML rendered on the server. The chart below is a "

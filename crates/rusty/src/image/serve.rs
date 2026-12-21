@@ -1,6 +1,6 @@
 //! `/_rusty/image?url=&w=&q=&f=`: the optimizer endpoint, and the Open Graph image route.
 //!
-//! The query is checked the same way everywhere (`RUSTY-E150` for a bad or not allowed
+//! The query is checked the same way everywhere (`RUSTY-E160` for a bad or not allowed
 //! request). Then:
 //!
 //! * natively with feature `images`: the source (a `public/` file, or an allowed remote URL)
@@ -59,7 +59,7 @@ fn refuse(status: u16, message: impl std::fmt::Display) -> Response {
 
 /// Checks the query of an optimizer request.
 pub(crate) fn parse_query(req: &Request, remote_patterns: &[String]) -> Result<Query, Response> {
-    let bad = |m: String| refuse(400, format!("[RUSTY-E150] {m}"));
+    let bad = |m: String| refuse(400, format!("[RUSTY-E160] {m}"));
     let url = req
         .query_param("url")
         .filter(|u| !u.is_empty())
@@ -231,7 +231,7 @@ async fn optimize(req: &Request, query: Query) -> Response {
     match cloudflare::resize(req, &query, accepts).await {
         Ok(response) => response,
         Err(e) => {
-            worker::console_error!("rusty: [RUSTY-E151] Cloudflare Image Resizing failed for {}: {e}; serving the original", query.source.url());
+            worker::console_error!("rusty: [RUSTY-E161] Cloudflare Image Resizing failed for {}: {e}; serving the original", query.source.url());
             original(&query)
         }
     }
@@ -297,7 +297,7 @@ mod native {
         let not_found = || {
             refuse(
                 404,
-                format!("[RUSTY-E150] `{path}` is not a file in public/"),
+                format!("[RUSTY-E160] `{path}` is not a file in public/"),
             )
         };
         // Symlinks out of public/ are refused too.
@@ -317,12 +317,12 @@ mod native {
     fn too_large(len: u64, max: usize) -> Response {
         refuse(
             413,
-            format!("[RUSTY-E152] the image is {len} bytes, over the limit of {max} (RUSTY_IMAGE_MAX_BYTES)"),
+            format!("[RUSTY-E162] the image is {len} bytes, over the limit of {max} (RUSTY_IMAGE_MAX_BYTES)"),
         )
     }
 
     fn fetch_remote(url: &str, max_bytes: usize) -> Result<Vec<u8>, Response> {
-        let failed = |e: String| refuse(502, format!("[RUSTY-E151] GET {url} failed: {e}"));
+        let failed = |e: String| refuse(502, format!("[RUSTY-E161] GET {url} failed: {e}"));
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(15)))
             // A redirect could leave the allowed hosts.
@@ -394,7 +394,7 @@ mod native {
         let bytes = match loaded {
             Some(Ok(bytes)) => bytes,
             Some(Err(response)) => return response,
-            None => return refuse(500, "[RUSTY-E151] reading the image failed"),
+            None => return refuse(500, "[RUSTY-E161] reading the image failed"),
         };
         let hash = super::super::content_hash(&bytes);
         let cache_control = if dev() {
@@ -430,7 +430,7 @@ mod native {
             RUNNING.fetch_sub(1, Ordering::SeqCst);
             return refuse(
                 503,
-                "[RUSTY-E153] too many images are being resized; try again",
+                "[RUSTY-E163] too many images are being resized; try again",
             )
             .header("retry-after", "1");
         }
@@ -449,7 +449,7 @@ mod native {
                 }
                 return refuse(e.status(), e.message());
             }
-            None => return refuse(500, "[RUSTY-E151] resizing the image panicked"),
+            None => return refuse(500, "[RUSTY-E161] resizing the image panicked"),
         };
         let response = served(200, optimized.bytes, optimized.format, &cache_control);
         if caching {
@@ -549,8 +549,8 @@ pub async fn og_image_response(
     let view = match view {
         Ok(view) => view,
         Err(e) => {
-            eprintln!("rusty: [RUSTY-E154] {} failed: {}", req.path(), e.message());
-            return refuse(e.status().max(400), format!("[RUSTY-E154] {}", e.message()));
+            eprintln!("rusty: [RUSTY-E164] {} failed: {}", req.path(), e.message());
+            return refuse(e.status().max(400), format!("[RUSTY-E164] {}", e.message()));
         }
     };
     #[cfg(feature = "og")]
@@ -573,8 +573,8 @@ pub async fn og_image_response(
         let png = match super::og::render_png(view.as_str(), size) {
             Ok(png) => png,
             Err(e) => {
-                eprintln!("rusty: [RUSTY-E154] {}: {e}", req.path());
-                return refuse(500, format!("[RUSTY-E154] {e}"));
+                eprintln!("rusty: [RUSTY-E164] {}: {e}", req.path());
+                return refuse(500, format!("[RUSTY-E164] {e}"));
             }
         };
         let response = Response::new(200)
@@ -600,12 +600,12 @@ pub async fn og_image_response(
     {
         let _ = (view, size);
         eprintln!(
-            "rusty: [RUSTY-E155] {} needs the `og` feature of rusty: features = [\"og\"] in Cargo.toml",
+            "rusty: [RUSTY-E165] {} needs the `og` feature of rusty: features = [\"og\"] in Cargo.toml",
             req.path()
         );
         refuse(
             501,
-            "[RUSTY-E155] opengraph_image.rs needs the `og` feature of rusty: add \"og\" to its features in Cargo.toml",
+            "[RUSTY-E165] opengraph_image.rs needs the `og` feature of rusty: add \"og\" to its features in Cargo.toml",
         )
     }
 }

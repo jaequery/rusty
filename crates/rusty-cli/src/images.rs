@@ -36,7 +36,7 @@ pub struct Prepared {
     pub original_bytes: u64,
     /// Bytes of the AVIF copies at each image's intrinsic width.
     pub avif_bytes: u64,
-    /// Problems (`RUSTY-E158`), one line each: the app still builds.
+    /// Problems (`RUSTY-E168`), one line each: the app still builds.
     pub warnings: Vec<String>,
 }
 
@@ -128,7 +128,7 @@ pub fn prepare(root: &Path, variants: bool) -> std::io::Result<Prepared> {
         let src = format!("/{rel}");
         let warn = |out: &mut Prepared, e: String| {
             out.warnings.push(format!(
-                "[RUSTY-E158] public/{rel}: {e}; it is served through /_rusty/image"
+                "[RUSTY-E168] public/{rel}: {e}; it is served through /_rusty/image"
             ));
         };
         if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > MAX_BYTES {

@@ -61,7 +61,16 @@ pub fn package_name(root: &Path) -> Option<String> {
 /// `RUSTY_IMAGES`.
 pub fn cargo_build(root: &Path, release: bool, islands: &str, js: &str) -> Result<BuildOutput> {
     let images = prepare_images(root, release);
-    let mut cmd = cargo_command();
+    // With mold installed, link the app through `mold -run` (see `speed.rs`).
+    let mut cmd = match crate::speed::mold() {
+        Some(mold) => {
+            let mut cmd = Command::new(mold);
+            cmd.arg("-run")
+                .arg(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+            cmd
+        }
+        None => cargo_command(),
+    };
     cmd.current_dir(root)
         .env("RUSTY_ISLANDS", islands)
         .env("RUSTY_JS", js)
@@ -94,7 +103,7 @@ pub fn prepare_images(root: &Path, variants: bool) -> String {
         }
         Err(e) => {
             eprintln!(
-                "rusty: [RUSTY-E158] cannot write {}: {e}",
+                "rusty: [RUSTY-E168] cannot write {}: {e}",
                 crate::images::DIR
             );
             String::new()
@@ -112,6 +121,12 @@ pub fn cargo_build_with(
     extra: &[&str],
 ) -> Result<BuildOutput> {
     cargo(cmd, root, "build", release, true, kind, extra)
+}
+
+/// `cargo test --no-run` with `extra` arguments, echoing compiler output: builds the tests
+/// for `rusty test`. Success has no diagnostics.
+pub fn cargo_test_build(cmd: Command, root: &Path, extra: &[&str]) -> Result<BuildOutput> {
+    cargo(cmd, root, "test", false, true, "test", extra)
 }
 
 /// `cargo` (or `$CARGO`).
@@ -240,7 +255,8 @@ fn cargo(
     let status = child.wait().map_err(|e| e.to_string())?;
     let captured = stderr_thread.join().unwrap_or_default();
     if status.success() {
-        if subcommand == "check" {
+        // `check` and `test --no-run` produce no app binary to hand back.
+        if subcommand == "check" || subcommand == "test" {
             return Ok(BuildOutput {
                 binary: None,
                 errors: String::new(),

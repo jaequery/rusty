@@ -485,6 +485,27 @@ fn find_ci(b: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .find(|&i| b[i..i + needle.len()].eq_ignore_ascii_case(needle))
 }
 
+/// For `rusty::test`: the token cookie for a request to `host` and a masked token for it.
+/// Reuses the visitor's cookie when it verifies (`existing`), else mints one: returns the
+/// cookie name, the new cookie value (when minted) and the masked token to send. `None`
+/// when `RUSTY_SECRET` is not usable.
+#[cfg(all(feature = "test", feature = "sessions", not(target_arch = "wasm32")))]
+pub(crate) fn test_token(
+    host: &str,
+    existing: impl Fn(&str) -> Option<String>,
+) -> Option<(&'static str, Option<String>, String)> {
+    let keys = crate::secret::Keys::from_env().ok()?;
+    let name = cookie_name(&[normalize_host(host)]);
+    let (token, minted) = match token::cookie_token(&keys, name, existing(name).as_deref()) {
+        Some(token) => (token, None),
+        None => {
+            let (token, value) = token::new_token(&keys, name);
+            (token, Some(value))
+        }
+    };
+    Some((name, minted, token::mask(&token)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -22,6 +22,7 @@ Core
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
 - [Navigation](/docs/navigation)
 - [Islands](/docs/islands)
@@ -32,6 +33,7 @@ Build
 - [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 
@@ -57,6 +59,8 @@ Rusty apps navigate like a single-page app by default. Clicking a same-site link
 3. The server renders it as usual, buffered: `<Suspense>` sections are resolved in place, so the swapped-in HTML is complete.
 4. The client keeps every layout both pages share and replaces what is below the deepest one. It updates `<title>`, the `metadata()` tags (description, canonical, Open Graph…) and `<html lang>`, then pushes the URL.
 5. It scrolls to the top (or to the `#fragment`), moves focus to `<main>`, and announces the new title to screen readers. Browsers with View Transitions animate the swap, unless the visitor prefers reduced motion.
+
+Build internal links with `href!` or the generated `routes` module (see [Routing](/docs/routing#typed-links)): they are checked at compile time, so a soft navigation never lands on a 404 because a page moved.
 
 ## Layouts that stay
 
@@ -137,8 +141,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

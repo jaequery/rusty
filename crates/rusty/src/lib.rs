@@ -34,6 +34,9 @@
 //!   with feature `sessions` (default) [`Cookie::signed`] / [`Cookie::encrypted`] use
 //!   `RUSTY_SECRET`, and [`Request::session`] gives a [`session::Session`].
 //!   Feature `auth` adds Argon2id password hashing in `auth`.
+//! * [`Image`] (`<Image src alt width height sizes priority>`) renders responsive, lazy
+//!   images with a blurred preview, resized by `/_rusty/image` or at build time; an
+//!   `opengraph_image.rs` draws a route's Open Graph image from `view!` SVG; see [`image`].
 //! * `app/middleware.rs` runs before route matching for auth gates, redirects, rewrites
 //!   and response headers; see [`Next`].
 //!
@@ -58,6 +61,7 @@ pub mod export;
 mod fiber;
 pub mod form;
 mod http;
+pub mod image;
 mod island;
 mod js;
 mod markdown;
@@ -93,6 +97,7 @@ pub use fiber::{
 };
 pub use form::{ActionData, ActionResult, FieldErrors, FilePart, IntoActionResult, Multipart};
 pub use http::{IntoResponse, Json, Method, Request, Response};
+pub use image::Image;
 pub use island::{log, Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
 pub use markdown::html_to_markdown;
@@ -117,9 +122,9 @@ pub mod prelude {
     pub use crate::{
         action, component, effect, island, json, memo, raw, signal, suspense, use_effect, use_memo,
         use_reducer, use_ref, use_state, view, ActionData, ActionResult, Component, Cookie, Error,
-        Event, FieldErrors, FilePart, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata,
-        Method, Mount, Multipart, Next, OpenGraph, Params, Ref, Request, Response, Result,
-        SameSite, SetState, Signal, Twitter, View,
+        Event, FieldErrors, FilePart, Icon, Image, IntoResponse, IntoView, JsIsland, Json, Memo,
+        Metadata, Method, Mount, Multipart, Next, OpenGraph, Params, Ref, Request, Response,
+        Result, SameSite, SetState, Signal, Twitter, View,
     };
 }
 

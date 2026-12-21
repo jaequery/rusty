@@ -22,6 +22,7 @@ Core
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
 - [Navigation](/docs/navigation)
 - [Islands](/docs/islands)
@@ -32,6 +33,7 @@ Build
 - [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 
@@ -104,12 +106,12 @@ It refuses anything else:
 
 | Request | Answer |
 | --- | --- |
-| a width not in `RUSTY_IMAGE_SIZES` (default: 16, 32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840) | `400` `RUSTY-E150` |
-| a path outside `public/` (`..`, `//host`, `/_rusty/*`), a remote URL no pattern allows, a quality outside 1–100 | `400` `RUSTY-E150` |
+| a width not in `RUSTY_IMAGE_SIZES` (default: 16, 32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840) | `400` `RUSTY-E160` |
+| a path outside `public/` (`..`, `//host`, `/_rusty/*`), a remote URL no pattern allows, a quality outside 1–100 | `400` `RUSTY-E160` |
 | a file that is missing | `404` |
-| a file that is not a JPEG, PNG, WebP or GIF | `422` `RUSTY-E151` |
-| more than `RUSTY_IMAGE_MAX_BYTES` (default 20 MiB) or `RUSTY_IMAGE_MAX_PIXELS` (default 40 megapixels) | `413` `RUSTY-E152` |
-| more resizes at once than `RUSTY_IMAGE_CONCURRENCY` (default: the number of CPUs) | `503` `RUSTY-E153` with `Retry-After: 1` |
+| a file that is not a JPEG, PNG, WebP or GIF | `422` `RUSTY-E161` |
+| more than `RUSTY_IMAGE_MAX_BYTES` (default 20 MiB) or `RUSTY_IMAGE_MAX_PIXELS` (default 40 megapixels) | `413` `RUSTY-E162` |
+| more resizes at once than `RUSTY_IMAGE_CONCURRENCY` (default: the number of CPUs) | `503` `RUSTY-E163` with `Retry-After: 1` |
 
 A fixed list of widths means a visitor cannot make the server resize to thousands of sizes. Remote images need an explicit allowlist:
 
@@ -177,22 +179,22 @@ pub async fn image(req: &Request) -> Result<View> {
 - **Caching.** Rendered once and cached like a page (`x-rusty-cache: HIT`), until [`revalidate_path`](/docs/caching) of the page it belongs to. It answers `Cache-Control: public, max-age=3600`.
 - **Static export.** A static folder's image is written as `opengraph-image`. A dynamic folder's (`[slug]`) is written once per param set of the `page.rs` beside it, from its `generate_static_params()`. The file has no extension, so configure your host to serve it as `image/png` if it guesses types from names.
 
-It needs the rusty feature `og` (every template enables it). Without it the route answers `501` `RUSTY-E155`. A missing `image` fn is `RUSTY-E156`, and an `opengraph_image.rs` in a catch-all folder is `RUSTY-E157`.
+It needs the rusty feature `og` (every template enables it). Without it the route answers `501` `RUSTY-E165`. A missing `image` fn is `RUSTY-E166`, and an `opengraph_image.rs` in a catch-all folder is `RUSTY-E167`.
 
 ## Errors
 
 | Code | Meaning |
 | --- | --- |
 | `RUSTY-V030` | `<Image>` without `src` or `alt`, or with an unknown prop |
-| `RUSTY-E150` | a bad or refused optimizer request |
-| `RUSTY-E151` | the image could not be fetched, decoded or encoded |
-| `RUSTY-E152` | the image is over the byte or pixel limit |
-| `RUSTY-E153` | too many resizes at once |
-| `RUSTY-E154` | `opengraph_image.rs` failed or returned invalid SVG |
-| `RUSTY-E155` | `opengraph_image.rs` without the `og` feature |
-| `RUSTY-E156` | `opengraph_image.rs` has no `pub fn image` |
-| `RUSTY-E157` | `opengraph_image.rs` in a catch-all folder |
-| `RUSTY-E158` | `rusty build` could not make the copies of an image (it is served through the optimizer instead) |
+| `RUSTY-E160` | a bad or refused optimizer request |
+| `RUSTY-E161` | the image could not be fetched, decoded or encoded |
+| `RUSTY-E162` | the image is over the byte or pixel limit |
+| `RUSTY-E163` | too many resizes at once |
+| `RUSTY-E164` | `opengraph_image.rs` failed or returned invalid SVG |
+| `RUSTY-E165` | `opengraph_image.rs` without the `og` feature |
+| `RUSTY-E166` | `opengraph_image.rs` has no `pub fn image` |
+| `RUSTY-E167` | `opengraph_image.rs` in a catch-all folder |
+| `RUSTY-E168` | `rusty build` could not make the copies of an image (it is served through the optimizer instead) |
 
 [← Previous
 
@@ -230,8 +232,8 @@ Build and ship
 - [Caching](/docs/caching)
 - [Cookies and sessions](/docs/cookies-and-sessions)
 - [Middleware](/docs/middleware)
+- [Internationalization](/docs/i18n)
 - [Forms and Server Actions](/docs/forms)
-- [Navigation](/docs/navigation)
 
 For agents
 

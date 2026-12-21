@@ -14,6 +14,7 @@ change framework behaviour, update that file too.
 crates/
   rusty/            runtime: View, escaping, Request/Response, App router, Manifest, error pages
     src/markdown.rs HTML → Markdown for `Accept: text/markdown`
+    src/hot.rs      dev-only template table for hot-patched `view!` markup, `POST /_rusty/dev/templates`
     src/native.rs   tokio + hyper server behind the `native` feature (default on; non-wasm32 only)
     src/workers.rs  Cloudflare Workers adapter behind the `workers` feature (wasm32 only)
     src/reactive.rs signals, memos, effects (thread-local arena, owners)
@@ -36,11 +37,16 @@ crates/
     src/middleware.rs `Next`, `IntoNext`, `Middleware` (MATCHER), rewrite target checks
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
-  rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs)
+  rusty-macros/     proc macros: view! (lowering in rusty-build/src/view.rs), #[component] (src/component.rs),
+                    #[island] (src/island.rs)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
+    src/view.rs     the view! parser and lowering (shared by the macro and `rusty dev`), template keys,
+                    `diff` (which edits are literal-only)
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
   rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers],
                     start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove
+    src/hot.rs      `rusty dev` hot patches: source snapshots per build, `plan` (patches or why it rebuilds)
+    src/speed.rs    build speed: dev profile check, `mold -run`, Cranelift detection (`rusty doctor`)
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
@@ -134,6 +140,19 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    `RUSTY_DEV*` environment variables so pages can show what changed (`rusty::dev_status()`).
    Compiler errors become coded diagnostics (`RUSTY-E070` + file:line, `RUSTY-V0xx` from `view!`,
    routing codes from the build script); `--json` prints them as NDJSON events.
+   Hot patches (`crates/rusty-cli/src/hot.rs`, `crates/rusty/src/hot.rs`):
+   - In debug builds `view!` emits its static strings as an array read through
+     `__private::template(key, hash, &[..])`. The key is the canonical file plus the line and 0-based
+     column where the invocation ends (`Span::call_site().end()`, the same position `proc_macro2` gives
+     the CLI). Release builds get the plain code under `cfg(not(debug_assertions))`.
+   - Before each cargo build `rusty dev` snapshots `app/**.rs` and `src/**.rs` (not islands). An edit
+     batch made only of such files goes through `rusty_build::view::diff`. Tokens outside `view!` must
+     be identical, and each changed call must lower to the same code (statics as indices). The result
+     is posted with `RUSTY_DEV_TOKEN` and the CLI version.
+   - The app applies a patch only to defaults with the named hash (else `RUSTY-E115`, logged once).
+     It then bumps an epoch that drops older page-cache entries and updates `dev_status()`.
+   - Every other change rebuilds, and the reason is printed (`hot_skipped`). Each reload reports
+     `timing` (classify/build/patch/restart/first byte).
 6. `rusty doctor [--json]` (read-only: toolchain, Tailwind checksum, layout, `rusty_build::scan` for
    conflicts, `cargo check`) and `rusty routes [--json]` reuse the same scan and diagnostics.
 7. Islands: `#[island]` components live in the app's `src/islands.rs`. The same source is compiled
@@ -317,6 +336,9 @@ utilities, and fill it with the person's own content.
 - Never log cookie values, session data or secrets (`Cookie`, `Keys` and `Session` redact `Debug`). Secrets
   and signatures are compared in constant time.
 - `view!` output must stay escaped by default. `raw()` is the only escape hatch.
+- `view!` lowering lives in `rusty-build/src/view.rs` only: the macro and `rusty dev` must lower the
+  same way (hot patches carry statics the CLI lowered). Release codegen must not change because of hot
+  patching: keep the template table under `cfg(debug_assertions)`.
 - Spans matter: macro errors must point at the user's tokens (`quote_spanned!` with the input span).
 - Browser-only code goes behind `feature = "hydrate"`, never `target_arch = "wasm32"`: the Workers
   server is wasm32 too. Check it with
@@ -370,6 +392,9 @@ utilities, and fill it with the person's own content.
 - `crates/rusty-build/src/{lib,errors}.rs`: scanning, coded errors and the error index.
 - `crates/rusty-cli/src/{new,dev,diag,doctor,routes}.rs`: the template contents (every code documented),
   change classification, diagnostics parsing, doctor checks and the routes table.
+- Hot patches: `crates/rusty-cli/src/hot.rs` (literal-only vs code, mixed, islands, new files, nested
+  `view!`), `crates/rusty-cli/src/speed.rs` (dev profile), and `fixtures/app/tests/hot.rs` (its own
+  binary: the macro's keys match `diff`'s, the endpoint's token/version/hash checks, patched output).
 - `scripts/check-templates.sh` (CI job `templates`): every template builds and serves `/`, the blog post
   and 404, the api-sqlite create/list round-trip, and `--healthcheck`.
 

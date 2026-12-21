@@ -100,8 +100,8 @@ pub mod prelude {
     pub use crate::{
         component, effect, island, json, memo, raw, signal, suspense, use_effect, use_memo,
         use_reducer, use_ref, use_state, view, Component, Cookie, Error, Event, Icon, IntoResponse,
-        IntoView, JsIsland, Json, Memo, Metadata, Method, Mount, OpenGraph, Request, Response,
-        Result, SameSite, Signal, Twitter, View,
+        IntoView, JsIsland, Json, Memo, Metadata, Method, Mount, OpenGraph, Ref, Request, Response,
+        Result, SameSite, SetState, Signal, Twitter, View,
     };
 }
 

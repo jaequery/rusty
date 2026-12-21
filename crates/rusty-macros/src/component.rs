@@ -66,7 +66,14 @@ pub fn expand(func: ItemFn) -> TokenStream {
     // Inside an island, a component whose props all clone keeps a thunk to re-render on its
     // own. Generic components cannot box a closure over their type parameters: their
     // updates re-render the nearest ancestor that can.
-    let thunk = if func.sig.generics.params.is_empty() {
+    // A `View` prop (`children`) is markup the parent rendered, components inside it
+    // included: re-rendering alone would show a stale copy, so such components re-render
+    // through their parent.
+    let takes_view = func.sig.inputs.iter().any(|arg| match arg {
+        FnArg::Typed(pt) => names_view(&pt.ty),
+        FnArg::Receiver(_) => false,
+    });
+    let thunk = if func.sig.generics.params.is_empty() && !takes_view {
         let fresh: Vec<_> = names
             .iter()
             // Through the probe again: a direct `Clone::clone` would not compile for props
@@ -117,4 +124,16 @@ pub fn expand(func: ItemFn) -> TokenStream {
             }
         }
     }
+}
+
+/// Whether `ty` mentions `View` (`View`, `rusty::View`, `Option<View>`, `(View, i32)`, ...).
+fn names_view(ty: &syn::Type) -> bool {
+    fn walk(ts: proc_macro2::TokenStream) -> bool {
+        ts.into_iter().any(|t| match t {
+            proc_macro2::TokenTree::Ident(i) => i == "View",
+            proc_macro2::TokenTree::Group(g) => walk(g.stream()),
+            _ => false,
+        })
+    }
+    walk(quote::ToTokens::to_token_stream(ty))
 }

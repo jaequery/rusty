@@ -542,6 +542,19 @@ mod client {
         "canplay",
         "timeupdate",
         "volumechange",
+        "close",
+        "cancel",
+        "playing",
+        "seeking",
+        "seeked",
+        "progress",
+        "loadstart",
+        "durationchange",
+        "ratechange",
+        "waiting",
+        "canplaythrough",
+        "scrollend",
+        "beforetoggle",
     ];
 
     fn console_error(msg: &str) {
@@ -753,7 +766,7 @@ mod client {
     }
 
     /// An event type, whether it listens in the capture phase, and the listener.
-    type Listener = (&'static str, bool, Closure<dyn FnMut(web_sys::Event)>);
+    type Listener = (&'static str, bool, Closure<dyn Fn(web_sys::Event)>);
 
     /// An island on the page: patches its DOM and delegates its events.
     struct DomHost {
@@ -796,7 +809,9 @@ mod client {
                 }
                 let capture = NON_BUBBLING.contains(&event);
                 let el = self.el.clone();
-                let closure: Closure<dyn FnMut(web_sys::Event)> =
+                // `Fn`, not `FnMut`: a handler may trigger the same event type synchronously
+                // (`input.click()`), which re-enters this listener.
+                let closure: Closure<dyn Fn(web_sys::Event)> =
                     Closure::new(move |e: web_sys::Event| deliver(root, &el, e));
                 if self
                     .el

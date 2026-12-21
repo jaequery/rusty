@@ -524,3 +524,57 @@ fn a_child_without_clone_props_rerenders_through_its_parent() {
     assert!(html.contains(">6</s>"), "{html}");
     assert!(html.contains("<u>2</u>"), "{html}");
 }
+
+// ---------------------------------------------------------------- children stay live
+
+#[component]
+fn Card(children: View) -> View {
+    let (open, set_open) = use_state(true);
+    view! { <section on:click={move |_| set_open.set(!open)}>{if open { children } else { View::empty() }}</section> }
+}
+
+#[component]
+fn Count() -> View {
+    let (n, set_n) = use_state(0);
+    view! { <b on:click={move |_| set_n.update(|n| n + 1)}>{n}</b> }
+}
+
+#[island]
+fn WithChildren(n: i32) -> View {
+    let _ = n;
+    view! { <Card><Count /></Card> }
+}
+
+#[test]
+fn a_component_with_children_rerenders_through_its_parent() {
+    let island = TestIsland::new(WithChildren { n: 0 });
+    let html = island.html();
+    // Count is rendered by the island (it is part of Card's children).
+    let count = html
+        .split("<b data-rh=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    let card = html
+        .split("<section data-rh=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    for _ in 0..3 {
+        island.fire(&count, "click");
+    }
+    island.flush();
+    assert!(island.html().contains(">3</b>"), "{}", island.html());
+    // Toggling Card twice must not bring back a stale copy of its children.
+    island.fire(&card, "click");
+    island.flush();
+    island.fire(&card, "click");
+    island.flush();
+    assert!(island.html().contains(">3</b>"), "{}", island.html());
+}

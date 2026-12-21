@@ -738,7 +738,8 @@ What differs:
   the browser, so every prop type implements serde's `Serialize` and `Deserialize`. For your own types:
   `#[derive(rusty::serde::Serialize, rusty::serde::Deserialize)] #[serde(crate = "rusty::serde")]`.
   `#[component]`s inside an island take ordinary props; when all of them are `Clone`, the component
-  re-renders on its own, otherwise its parent re-renders it.
+  re-renders on its own; otherwise (or when it takes a `View` such as `children`) its parent
+  re-renders it.
 - **Dependencies** are a tuple `(a, b)` (or an array `[a, b]`) of `PartialEq` values, `()` for every
   render, `Mount` for the first render only.
 - **Updates are batched.** Setters schedule one re-render (in a microtask); several calls in one handler

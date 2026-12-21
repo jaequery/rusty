@@ -295,11 +295,25 @@ pub(crate) fn dispose_root(root: RootId) {
 }
 
 /// Pops the render stack and restores state even when the component panics.
-struct RenderGuard;
+struct RenderGuard(FiberId);
 impl Drop for RenderGuard {
     fn drop(&mut self) {
+        let panicking = std::thread::panicking();
         with(|rt| {
             rt.stack.pop();
+            if panicking {
+                // `finish_render` will not run: keep the children this render created
+                // reachable, so disposing the root still frees them, and drop a key that
+                // was meant for a component that never rendered.
+                rt.pending_key = None;
+                if let Some(f) = rt.fiber_mut(self.0) {
+                    for (k, c) in std::mem::take(&mut f.seen) {
+                        if !f.children.iter().any(|(_, x)| *x == c) {
+                            f.children.push((k, c));
+                        }
+                    }
+                }
+            }
         });
     }
 }
@@ -326,7 +340,7 @@ fn render_fiber(fid: FiberId, body: impl FnOnce() -> View) -> String {
     // Dropped outside the borrow: a handler's captures may do anything on drop.
     drop(old_handlers);
     let view = {
-        let _guard = RenderGuard;
+        let _guard = RenderGuard(fid);
         reactive::observe(subscriber, owner, body)
     };
     finish_render(fid);

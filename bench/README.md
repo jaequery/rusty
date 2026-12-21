@@ -77,9 +77,33 @@ downloaded into `bench/.tools/` and checked against SHA-256 in `run.sh`. Next.js
 React 19.3.0 are pinned in `next/package.json` and `next/package-lock.json`. The Rusty app
 uses the framework from this checkout (`path` dependencies).
 
+## Dev loop
+
+`devloop.mjs` measures the edit → see loop instead of serving: how long from saving a file to
+the dev server serving the updated HTML. It copies `rusty/` and `next/` to a scratch directory
+(the Rusty copy depends on this checkout's crates by absolute path), starts `rusty dev --json`
+and `next dev`, and for each of `RUNS` (5) runs makes two edits to `/`, timing each until
+`GET /` (polled every `POLL_MS`, 5 ms) contains the new text:
+
+| Edit | `rusty/app/page.rs` | `next/app/page.jsx` |
+|---|---|---|
+| markup | the `<h1>` text inside `view!`: hot-patched, no cargo build | the `<h1>` JSX text |
+| code | the title in `metadata()`: Rust outside `view!`, so `cargo build` + restart | the `metadata` title |
+
+```sh
+node bench/devloop.mjs                 # writes results/devloop.json and results/devloop.md
+NEXT=0 node bench/devloop.mjs          # Rusty only
+WORK=/tmp/devloop node bench/devloop.mjs   # reuse a scratch dir (skips the first cargo build and npm ci)
+```
+
+Rusty's step timing from the `--json` `build` events (`classify_ms`, `patch_ms`, `build_ms`,
+`restart_ms`, `first_byte_ms`) is kept per run in `devloop.json`. `rusty/Cargo.toml` uses the dev
+profile `rusty new` writes. Install `mold` to measure with it (`rusty dev` then links through
+`mold -run`; the machine line names it).
+
 ## Publishing
 
 `site/content/docs/benchmarks.md` includes `results/latest.md` at the
-`<!-- bench-results -->` marker. After a run you want to publish: commit `results/`, update
+`<!-- bench-results -->` marker and `results/devloop.md` at `<!-- devloop-results -->`. After a run you want to publish: commit `results/`, update
 the prose in that doc if a conclusion changed, and re-export the site
 (`scripts/export-site.sh`).

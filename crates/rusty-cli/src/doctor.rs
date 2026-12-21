@@ -1,6 +1,7 @@
 //! `rusty doctor [--json]`: a read-only health check of the toolchain, the Tailwind
 //! binary, the project layout, the routes, the JS pipeline (esbuild binary and package
-//! manager, when the project has `js/` or npm dependencies) and the build. Exit 0 when nothing failed.
+//! manager, when the project has `js/` or npm dependencies), build speed (`dev-profile`,
+//! `linker`, `cranelift`: suggestions, never failures) and the build. Exit 0 when nothing failed.
 //!
 //! JSON report: `{"ok": bool, "version": .., "root": path|null, "checks": [{"name", "status"
 //! ("ok" | "warn" | "fail" | "skip"), "message", "diagnostic": {code, file, line, hint, docs}|null}]}`.
@@ -275,6 +276,30 @@ pub fn inspect_project(root: &Path) -> Vec<Check> {
     checks
 }
 
+/// What makes `rusty dev` rebuilds fast (see `speed.rs`): warnings are suggestions.
+fn build_speed(root: &Path) -> Vec<Check> {
+    let (ok, profile) = crate::speed::profile_report(root);
+    let (linker_ok, linker) = crate::speed::linker_report();
+    let (cranelift, cranelift_msg) = crate::speed::cranelift_report();
+    vec![
+        check(
+            "dev-profile",
+            if ok { Status::Ok } else { Status::Warn },
+            profile,
+        ),
+        check(
+            "linker",
+            if linker_ok { Status::Ok } else { Status::Warn },
+            linker,
+        ),
+        check(
+            "cranelift",
+            if cranelift { Status::Ok } else { Status::Skip },
+            cranelift_msg,
+        ),
+    ]
+}
+
 /// `RUSTY-E134` (a warning): `href="/…"` strings in `view!` that match no route, public
 /// file or framework file. Links built with `href!` or `routes::…` are checked by rustc.
 fn links(root: &Path, scan: &rusty_build::Scan) -> Check {
@@ -334,6 +359,7 @@ pub fn checks() -> (Option<std::path::PathBuf>, Vec<Check>) {
     checks.extend(inspect_project(&root));
     checks.push(esbuild_binary(&root));
     checks.push(package_manager(&root));
+    checks.extend(build_speed(&root));
     let blocked = checks.iter().any(|c| c.status == Status::Fail);
     if blocked {
         checks.push(check(

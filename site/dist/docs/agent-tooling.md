@@ -110,7 +110,7 @@ With `--json` the same diagnostic is `{"code","message","file","line","column","
 1. Read `AGENTS.md`.
 2. Run `rusty doctor --json` and fix every `fail`.
 3. Start `rusty dev --json` in the background and watch for `build` events.
-4. Change a file, wait for `{"event":"build","ok":true}`, then check the route with `curl` (add `-H 'Accept: text/markdown'` to read it as text).
+4. Change a file, wait for `{"event":"build","ok":true}` (`"kind":"hot"` when only `view!` markup changed and no build ran, `"rebuild"` otherwise; `timing` holds each step in ms), then check the route with `curl` (add `-H 'Accept: text/markdown'` to read it as text).
 
 [← Previous
 

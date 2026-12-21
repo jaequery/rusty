@@ -9,13 +9,13 @@ from the `{{template}}` template (see [Templates](#templates)).
 
 | Command | What it does |
 |---|---|
-| `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `js/`, `public/`, `content/`, `migrations/`, `package.json` and CSS, rebuilds (or re-bundles `js/`) and reloads the browser. Compile errors appear in the terminal and in the browser. |
-| `rusty dev --json` | The same, printing one JSON event per line on stdout: `ready`, `change`, `build` (`ok`, `ms`, or `diagnostics`), `css`, `stopping`. |
+| `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `js/`, `public/`, `content/`, `migrations/`, `package.json` and CSS, rebuilds (or re-bundles `js/`) and reloads the browser. Edits that only change `view!` markup are hot-patched without a rebuild (see "Dev loop"). Compile errors appear in the terminal and in the browser. |
+| `rusty dev --json` | The same, printing one JSON event per line on stdout: `ready`, `change`, `build` (`ok`, `kind` = `hot`/`rebuild`/`bundle`, `ms`, `timing`, or `diagnostics`), `hot_skipped` (`reason`), `css`, `stopping`. |
 | `rusty build [--json]` | Minified CSS, the `js/` bundles (see JS islands), the islands' WASM (see Islands) and `cargo build --release`, then prerenders every cached page into `.rusty/cache` (see "Static generation"). `--json` prints `{"ok","binary","diagnostics","prerender"}` on stdout. |
 | `rusty build --static [--out dist] [--trailing-slash] [--host H]` | The same build, then writes the whole app as plain files for any file server (see "Static generation"). `--json` adds `export` (`out`, `pages`, `files`). |
 | `rusty start` | Runs the release build (`--port N`), serving prerendered pages from `.rusty/cache`. Run it from the project root. |
 | `rusty routes [--json]` | The route table: every page, API route and layout with its methods, params and file. `--json` is exactly what `/_rusty/routes.json` serves. |
-| `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, the esbuild binary and package manager (checks `esbuild` and `packages`), `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
+| `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, the esbuild binary and package manager (checks `esbuild` and `packages`), build speed (`dev-profile`, `linker`, `cranelift`: suggestions only), `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
 | `rusty add <pkg>[@version]...` | Adds browser npm packages to `package.json` and the lockfile with npm, pnpm or bun (whichever lockfile the project has, else the first installed). Import them from `js/`. See "JS islands and npm packages". |
 | `rusty remove <pkg>...` | Removes them again. |
 | `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
@@ -29,7 +29,38 @@ from the `{{template}}` template (see [Templates](#templates)).
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
-The first build compiles dependencies (about a minute); later rebuilds take about a second.
+The first build compiles dependencies (about a minute); later rebuilds take a few seconds, and
+markup-only edits apply in well under a second (see "Dev loop").
+
+## Dev loop
+
+`rusty dev` picks the fastest way to show each save:
+
+- **Hot patch (no build).** An edit that changes only the literal markup of `view!` calls (quoted
+  text, attribute values such as `class="..."`, and static elements and attributes) is applied to
+  the running app in a few milliseconds. The terminal says `→ hot-patched 1 template in N ms`. Any other
+  change (a `{expression}`, an `if`/`for`, a component or its props, code outside `view!`, a new
+  or deleted file, `Cargo.toml`) rebuilds, and so does a save that mixes both. The terminal names
+  the reason (`hot_skipped` under `--json`).
+- **Islands always rebuild.** `src/islands.rs` (and `src/islands/`) is also compiled to WebAssembly, so
+  its edits rebuild both sides. Server and browser markup never disagree.
+- **Rebuild.** `cargo build` plus a restart. The template's `Cargo.toml` keeps it lean with
+  `[profile.dev] debug = "line-tables-only"` and no debug info for dependencies. With `mold`
+  installed (Linux), the app links through `mold -run` (`RUSTY_MOLD=0` turns that off). `rusty doctor` reports
+  the profile, the linker and Cranelift (nightly only, so never used).
+
+Every reload prints its steps, for example
+`Edited app/page.rs → reloaded in 1830 ms (classify 52 · build 1700 · restart 40 · first byte 4 ms)`
+or `Edited app/page.rs → hot-patched 1 template in 61 ms (classify 55 · patch 3 · first byte 2 ms)`.
+`classify` counts from the first file event (a 50 ms debounce included). `first byte` times a request for the page the
+browser last loaded. With `--json` the same numbers are the `build` event's `timing` object
+(`classify_ms`, `build_ms`, `restart_ms`, `patch_ms`, `first_byte_ms`), next to `kind` and `ms`.
+
+How it works: in debug builds, `view!` reads its static strings through a table keyed by the call's
+file and position. `rusty dev` diffs the saved file against what the running build compiled (the
+same lowering the macro uses) and posts only the changed strings to the app's dev-only
+`/_rusty/dev/templates` (`RUSTY_DEV=1` plus a per-run token). Release builds compile `view!` exactly as before: no
+table, no lookup. Cached pages (`REVALIDATE`) rendered before a patch are dropped.
 
 ## File layout
 
@@ -1399,6 +1430,7 @@ the other language (`Href::from_encoded(req.path()).locale(other)`). To add a la
 | `RUSTY_DB` | the app binary, `rusty db migrate` | SQLite file, relative to the project root (default `.rusty/db.sqlite`) |
 | `RUSTY_WORKER_BUILD` | `rusty build --target workers` | the `worker-build` command (default: `worker-build` on PATH) |
 | `RUSTY_WRANGLER` | `rusty preview` | the wrangler command (default: `wrangler` on PATH, else `npx wrangler@4.176.0`) |
+| `RUSTY_MOLD` | `rusty dev`, `rusty build` | `0` stops linking through `mold -run` when mold is installed |
 | `RUSTY_CHROME` | `rusty capture` | the Chrome or Chromium binary to drive (default: found on `PATH`, in the usual install locations or in Playwright's cache) |
 
 ## Error index
@@ -1747,6 +1779,9 @@ Invalid rewrite target. Fix: `Next::Rewrite` takes a path on this site starting 
 
 A response header could not be set. Fix: `set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework.
 
+#### RUSTY-E115
+
+A hot patch does not match the running app. Fix: the app keeps the markup it was compiled with; save the file again (rusty dev rebuilds when a patch cannot apply) or restart `rusty dev`.
 #### RUSTY-E120
 
 Bad `generate_static_params`. Fix: write `pub fn generate_static_params() -> Vec<rusty::Params>` (or `pub async fn`) with no arguments, in the page.rs of a dynamic route (`[slug]`, `[...rest]`).

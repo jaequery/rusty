@@ -13,5 +13,6 @@ proc-macro = true
 syn.workspace = true
 quote.workspace = true
 proc-macro2.workspace = true
-# Reads `rusty.toml` and `messages/*.toml` for `t!` and `href!(.., locale = ..)`.
+# The view! parser and lowering live in rusty-build (rusty dev re-lowers edited files); `t!` and
+# `href!(.., locale = ..)` read `rusty.toml` and `messages/*.toml` through it too.
 rusty-build.workspace = true

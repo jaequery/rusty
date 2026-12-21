@@ -36,6 +36,8 @@
 //!   Feature `auth` adds Argon2id password hashing in `auth`.
 //! * Typed links: the generated `routes` module (`routes::blog::slug("hi")`) and
 //!   [`href!`] check every internal link against `app/` at compile time; see [`Href`].
+//! * Locales (`[i18n]` in `rusty.toml`): every page under `/{locale}/…`, [`Request::locale`],
+//!   compile-time checked messages with [`t!`] and automatic `hreflang`; see [`i18n`].
 //! * `app/middleware.rs` runs before route matching for auth gates, redirects, rewrites
 //!   and response headers; see [`Next`].
 //!
@@ -61,6 +63,7 @@ mod fiber;
 pub mod form;
 mod href;
 mod http;
+pub mod i18n;
 mod island;
 mod js;
 mod markdown;
@@ -97,6 +100,7 @@ pub use fiber::{
 pub use form::{ActionData, ActionResult, FieldErrors, FilePart, IntoActionResult, Multipart};
 pub use href::{encode_segment, FromRequest, Href};
 pub use http::{IntoResponse, Json, Method, Request, Response};
+pub use i18n::I18n;
 pub use island::{log, Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
 pub use markdown::html_to_markdown;
@@ -104,7 +108,7 @@ pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
 pub use middleware::{IntoNext, Middleware, MiddlewareFn, Next};
 pub use nav::{NAV_HEADER, NAV_SCRIPT_PATH};
 pub use reactive::{effect, memo, signal, untrack, Memo, Signal};
-pub use rusty_macros::{action, component, href, island, view};
+pub use rusty_macros::{action, component, href, island, t, view};
 pub use stream::{suspense, wants_buffered, BodyStream, StreamResponse, JS_COOKIE};
 pub use view::{escape, raw, AttrValue, Component, IntoView, View};
 
@@ -119,7 +123,7 @@ pub use native::run;
 /// Everything a page, layout, component or route handler usually needs.
 pub mod prelude {
     pub use crate::{
-        action, component, effect, href, island, json, memo, raw, signal, suspense, use_effect,
+        action, component, effect, href, island, json, memo, raw, signal, suspense, t, use_effect,
         use_memo, use_reducer, use_ref, use_state, view, ActionData, ActionResult, Component,
         Cookie, Error, Event, FieldErrors, FilePart, Href, Icon, IntoResponse, IntoView, JsIsland,
         Json, Memo, Metadata, Method, Mount, Multipart, Next, OpenGraph, Params, Ref, Request,
@@ -157,6 +161,11 @@ pub mod __private {
         unkeyed_list, Island, Probe, ProbeClone, ProbeNone,
     };
     pub use crate::nav::{layout_close, layout_open};
+
+    /// Used by `t!`.
+    pub mod i18n {
+        pub use crate::i18n::{locale_or, plural, Plural};
+    }
     pub use crate::view::{attr, push};
 
     /// `Ok::<View, Error>`: the result of a `<Suspense>` body in `view!`.

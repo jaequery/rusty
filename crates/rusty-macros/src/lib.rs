@@ -9,6 +9,7 @@
 mod component;
 mod href;
 mod island;
+mod t;
 mod view;
 
 use proc_macro::TokenStream;
@@ -54,7 +55,10 @@ pub fn view(input: TokenStream) -> TokenStream {
 /// href!("/docs/[...rest]", rest = &["guide", "intro"])
 /// href!("/search", query = [("q", term)])          // and `fragment = "results"`
 /// href!("/blog/hello#comments")                    // a concrete path works too
+/// href!("/about", locale = "fr")                   // another locale (`[i18n]` in rusty.toml)
 /// ```
+///
+/// A page link keeps the current request's locale (`/fr/about` on a French page).
 ///
 /// Expands to a [`rusty::Href`]; every value is percent-encoded. An unknown route is
 /// `RUSTY-E130` (with the nearest route), a missing or unknown parameter `RUSTY-E131`,
@@ -63,6 +67,23 @@ pub fn view(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn href(input: TokenStream) -> TokenStream {
     href::expand(input.into()).into()
+}
+
+/// A translated message from `messages/{locale}.toml`, in the current request's locale.
+///
+/// ```ignore
+/// t!("home.title")
+/// t!("home.greeting", name = user.name)     // fills `{name}`
+/// t!("cart.items", count = items.len())     // picks `one`/`other`/... by the locale's plural rules
+/// ```
+///
+/// Checked at compile time against every locale in `rusty.toml`: an unknown key is
+/// `RUSTY-E152`, a key missing from a locale `RUSTY-E153`, a placeholder without an argument
+/// (or an argument no locale uses) `RUSTY-E154`, a plural message without `count`
+/// `RUSTY-E155`. Expands to a `String`; `view!` escapes it like any text.
+#[proc_macro]
+pub fn t(input: TokenStream) -> TokenStream {
+    t::expand(input.into()).into()
 }
 
 #[proc_macro_attribute]

@@ -302,7 +302,12 @@ fn write_items(out: &mut String, route: &Route, name: &RouteName) {
     if !text.is_empty() {
         let _ = writeln!(body, "buf.push_str({text:?});");
     }
-    body.push_str("::rusty::__private::href::finish(buf)\n");
+    // Page links keep the current locale (`/fr/about` while answering a French request).
+    if route.kind == Kind::Page {
+        body.push_str("::rusty::__private::href::finish_page(buf)\n");
+    } else {
+        body.push_str("::rusty::__private::href::finish(buf)\n");
+    }
     let _ = writeln!(out, "/// `{shown}` ({}).", route.file);
     let _ = writeln!(
         out,

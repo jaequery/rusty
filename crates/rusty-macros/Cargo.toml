@@ -13,3 +13,5 @@ proc-macro = true
 syn.workspace = true
 quote.workspace = true
 proc-macro2.workspace = true
+# Reads `rusty.toml` and `messages/*.toml` for `t!` and `href!(.., locale = ..)`.
+rusty-build.workspace = true

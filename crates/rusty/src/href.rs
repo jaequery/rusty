@@ -38,6 +38,26 @@ impl Href {
         self.0
     }
 
+    /// The same link in `locale` (for an app with `[i18n]` in `rusty.toml`): the locale
+    /// prefix it has is replaced, `/fr/about` → `/about` for the unprefixed default locale.
+    /// Page links from `routes::…` and `href!` already carry the current locale; use this
+    /// for a language switcher: `routes::home().locale("fr")`. An unknown locale, or an app
+    /// without locales, leaves the link as it is (in debug builds an unknown locale panics).
+    pub fn locale(self, locale: &str) -> Self {
+        let Some(config) = crate::i18n::config() else {
+            return self;
+        };
+        let Some(locale) = config.find(locale) else {
+            debug_assert!(
+                false,
+                "Href::locale: `{locale}` is not one of the app's locales {:?}",
+                config.locales()
+            );
+            return self;
+        };
+        Href(config.localize(&self.0, locale))
+    }
+
     /// The path, without query or fragment.
     pub fn path(&self) -> &str {
         let end = self.0.find(['?', '#']).unwrap_or(self.0.len());
@@ -246,6 +266,19 @@ pub mod private {
     #[inline]
     pub fn finish(buf: String) -> Href {
         Href(buf)
+    }
+
+    /// Finishes a link to a page: in the current locale, for an app with locales.
+    pub fn finish_page(buf: String) -> Href {
+        match (crate::i18n::config(), crate::i18n::current_locale()) {
+            (Some(config), Some(locale)) => Href(config.localize(&buf, locale)),
+            _ => Href(buf),
+        }
+    }
+
+    /// Finishes a link to a page in `locale` (`href!(.., locale = "fr")`).
+    pub fn finish_page_in(buf: String, locale: &str) -> Href {
+        Href(buf).locale(locale)
     }
 
     /// A dynamic segment of the current request, for the generated params structs.

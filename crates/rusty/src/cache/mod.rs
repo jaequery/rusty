@@ -546,6 +546,40 @@ mod backend {
     }
 }
 
+/// Runs blocking `f` on its own thread; the future resolves with its result (`None`
+/// if it panicked). Keeps the core free of any async runtime.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)] // used by `fetch` and the image optimizer
+pub(crate) async fn on_thread<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    use std::sync::{Arc, Mutex};
+    use std::task::{Poll, Waker};
+
+    type Slot<T> = Arc<Mutex<(Option<Option<T>>, Option<Waker>)>>;
+    let slot: Slot<T> = Arc::new(Mutex::new((None, None)));
+    let theirs = slot.clone();
+    std::thread::spawn(move || {
+        let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
+        let mut s = theirs.lock().unwrap_or_else(|e| e.into_inner());
+        s.0 = Some(value);
+        if let Some(w) = s.1.take() {
+            w.wake();
+        }
+    });
+    futures_util::future::poll_fn(move |cx| {
+        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        match s.0.take() {
+            Some(value) => Poll::Ready(value),
+            None => {
+                s.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,38 +631,4 @@ mod tests {
         assert!(back.is_fresh(2_000_999));
         assert!(!back.is_fresh(2_001_000));
     }
-}
-
-/// Runs blocking `f` on its own thread; the future resolves with its result (`None`
-/// if it panicked). Keeps the core free of any async runtime.
-#[cfg(not(target_arch = "wasm32"))]
-#[allow(dead_code)] // used by `fetch` and the image optimizer
-pub(crate) async fn on_thread<T: Send + 'static>(
-    f: impl FnOnce() -> T + Send + 'static,
-) -> Option<T> {
-    use std::sync::{Arc, Mutex};
-    use std::task::{Poll, Waker};
-
-    type Slot<T> = Arc<Mutex<(Option<Option<T>>, Option<Waker>)>>;
-    let slot: Slot<T> = Arc::new(Mutex::new((None, None)));
-    let theirs = slot.clone();
-    std::thread::spawn(move || {
-        let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
-        let mut s = theirs.lock().unwrap_or_else(|e| e.into_inner());
-        s.0 = Some(value);
-        if let Some(w) = s.1.take() {
-            w.wake();
-        }
-    });
-    futures_util::future::poll_fn(move |cx| {
-        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-        match s.0.take() {
-            Some(value) => Poll::Ready(value),
-            None => {
-                s.1 = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        }
-    })
-    .await
 }

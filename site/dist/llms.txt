@@ -29,6 +29,7 @@ Every doc is also served as Markdown: request its URL with `Accept: text/markdow
 - [Middleware](/docs/middleware): app/middleware.rs before routes: Next::{Continue, Redirect, Rewrite, Respond}, MATCHER, headers and cookies, the page cache
 - [Caching](/docs/caching): ISR-style page cache (REVALIDATE, x-rusty-cache), revalidate_path/revalidate_tag, data cache, native and on Workers
 - [Islands](/docs/islands): interactive components compiled to WebAssembly (in progress)
+- [Images](/docs/images): <Image> (srcset/sizes, lazy, blurred preview), the /_rusty/image optimizer (AVIF/WebP/JPEG from Accept, allowed widths, remote allowlist), build-time copies, opengraph_image.rs
 - [Styling with Tailwind](/docs/styling): Tailwind v4 through the pinned standalone CLI, tokens, fonts, rusty capture
 - [Database](/docs/database): rusty::db over SQLite natively and Cloudflare D1 on Workers, with SQL migrations
 - [Testing](/docs/testing): rusty::test in-process requests (cookie jar, CSRF, redirects), assertions, CSS selectors, assert_snapshot!, test::db(), rusty test --json

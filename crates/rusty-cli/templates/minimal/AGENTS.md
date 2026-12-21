@@ -73,20 +73,22 @@ app/                      routes (one folder per URL segment)
   api/hello/route.rs      GET /api/hello (JSON)
   counter/page.rs         GET /counter: an example page with an island
   chart/page.rs           GET /chart: an example page with a JS island (minimal template)
+  images/page.rs          GET /images: an example <Image> (minimal template)
+  opengraph_image.rs      GET /opengraph-image: the link-preview PNG, drawn as SVG with view!
 js/chart.ts               a JS island entry: draws a chart with Chart.js from npm (minimal template)
 package.json              browser npm packages (`rusty add`); commit it with package-lock.json
 src/lib.rs                the app: declares modules and includes the route table
 src/main.rs               native entry point (`rusty::run(<crate>::app())`); rarely edited
 src/components.rs         starter components: Nav, Hero, Button, FeatureGrid, Card, CtaBand, Footer
 src/islands.rs            interactive components (#[island]); also compiled to WebAssembly (minimal template)
-public/                   static files served at / (public/favicon.svg → /favicon.svg)
+public/                   static files served at / (public/favicon.svg → /favicon.svg); images for <Image>
 build.rs                  generates the route table from app/ on every build
 tests/app.rs              example tests (`rusty test`); snapshots go to tests/snapshots/ (commit them)
 migrations/               plain SQL migrations (0001_init.sql, ...), when the app has a database
 content/posts/            Markdown posts (blog template)
 Dockerfile                multi-stage image for the native server; .dockerignore beside it
 wrangler.jsonc            Cloudflare Workers config, written by `rusty build --target workers`
-.rusty/                   generated (compiled CSS, JS bundles, island WASM, Worker build, SQLite file); git-ignored
+.rusty/                   generated (compiled CSS, JS bundles, island WASM, resized images, Worker build, SQLite file); git-ignored
 node_modules/             installed npm packages; git-ignored
 ```
 
@@ -108,6 +110,7 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 | `action` / `#[action]` fns in `page.rs` | Server Actions: `POST` to the page (`?/name` for named ones), see "Forms and Server Actions" |
 | `app/not_found.rs` | the 404 page (inside the root layout) |
 | `app/middleware.rs` | runs before route matching for the paths in its `MATCHER` (root only; see "Middleware") |
+| `app/**/opengraph_image.rs` | `<folder>/opengraph-image`: a PNG drawn from `view!` SVG, used as `og:image` by the pages at and below that folder (see "Images") |
 | `app/**/error.rs` | shown when a page at or below that folder fails (inside the layouts at or above it), and in place of a failed `<Suspense>` section (without layouts). The nearest one wins. |
 
 - Static segments win over `[param]`, which wins over `[...rest]`. A trailing slash is ignored.
@@ -926,6 +929,60 @@ cookies, request headers other than `Host`, or the session, or sets a cookie. A 
 `200` (a param set for a missing item, a middleware redirect) is `RUSTY-E123`. Headers set by middleware are
 not part of the files.
 
+## Images
+
+Show images with `<Image>`, never a bare `<img>` for files in `public/`:
+
+```rust
+view! {
+    <Image src="/images/hero.jpg" alt="What the image shows" width=1600 height=1000
+           sizes="(max-width: 720px) 100vw, 672px" priority class="h-auto w-full" />
+}
+```
+
+- `src` and `alt` are required (`RUSTY-V030`); `alt=""` only for a decorative image. Other props: `width`,
+  `height` (CSS pixels; give one and the other follows from the file), `sizes`, `priority` (the main image
+  above the fold: eager, `fetchpriority="high"`), `quality` (1–100, default 75), `class`, `placeholder=false`.
+- It renders an `<img>` with `width`/`height` (no layout shift), `loading="lazy" decoding="async"` and a
+  blurred preview, plus `srcset`: every allowed width with `sizes`, else the 1x and 2x copies of `width`.
+- Under `rusty dev` each copy is `/_rusty/image?url=/images/hero.jpg&w=640&q=75&v=<hash>`: resized on request
+  and encoded AVIF, WebP or JPEG/PNG from `Accept` (feature `images`). Only widths in `RUSTY_IMAGE_SIZES`,
+  files in `public/` and remote URLs matching `RUSTY_IMAGE_REMOTE_PATTERNS` are accepted (`RUSTY-E160`).
+- `rusty build` (also `--static` and `--target workers`) writes AVIF, WebP and JPEG/PNG copies of every
+  JPEG, PNG and WebP in `public/` to `.rusty/images/`; `<Image>` then renders a `<picture>` of those static
+  files (`/_rusty/images/…`, cached forever), so nothing is resized while serving.
+- SVG and GIF files are not resized. Remote images need `RUSTY_IMAGE_REMOTE_PATTERNS=https://host/path/**`.
+- On Workers, the optimizer (remote images, other qualities) uses Cloudflare Image Resizing with
+  `RUSTY_IMAGE_RESIZING=cloudflare`, else redirects to the original file.
+
+**Open Graph images.** An `opengraph_image.rs` in any route folder draws that folder's link preview:
+
+```rust
+// app/blog/[slug]/opengraph_image.rs: served as /blog/:slug/opengraph-image (PNG)
+use rusty::prelude::*;
+
+pub const SIZE: (u32, u32) = (1200, 630); // optional, this is the default
+
+pub fn image(req: &Request) -> View {
+    let slug = req.param("slug").unwrap_or_default().to_string();
+    view! {
+        <svg viewBox="0 0 1200 630">
+            <rect width="1200" height="630" fill="#0b0b0c" />
+            <text x="80" y="330" font-size="80" font-weight="700" fill="#f4f1ea">{slug}</text>
+        </svg>
+    }
+}
+```
+
+- `image` returns SVG markup (sync or async, with or without `req`, `View` or `Result<View>`); text uses the
+  bundled Inter. Markup that is not an `<svg>` is wrapped in one of `SIZE`.
+- Pages in that folder and below get `og:image`, `twitter:image` and `twitter:card=summary_large_image`
+  unless their `metadata()` sets images. Set `RUSTY_SITE_URL` to make the URLs absolute.
+- Cached like a page until `revalidate_path` of its page; `rusty build --static` writes it (once per
+  `generate_static_params()` set of the page beside it in a dynamic folder).
+- Needs the `og` feature (`RUSTY-E165`); no `pub fn image` is `RUSTY-E166`; not in a `[...rest]` folder
+  (`RUSTY-E167`).
+
 ## Cloudflare Workers
 
 The same app runs on Cloudflare Workers, which is what Fredrin hosting runs. `rusty build --target
@@ -1429,6 +1486,12 @@ the other language (`Href::from_encoded(req.path()).locale(other)`). To add a la
 | `RUSTY_DB` | the app binary, `rusty db migrate` | SQLite file, relative to the project root (default `.rusty/db.sqlite`) |
 | `RUSTY_WORKER_BUILD` | `rusty build --target workers` | the `worker-build` command (default: `worker-build` on PATH) |
 | `RUSTY_WRANGLER` | `rusty preview` | the wrangler command (default: `wrangler` on PATH, else `npx wrangler@4.176.0`) |
+| `RUSTY_IMAGE_SIZES` | the app, `rusty build` | the widths `<Image>` lists and `/_rusty/image` accepts (comma-separated; default 16,32,48,64,96,128,256,384,640,750,828,1080,1200,1920,2048,3840) |
+| `RUSTY_IMAGE_REMOTE_PATTERNS` | the app | remote images the optimizer may fetch: `https://images.example.com/**, *.cdn.example.net` (none by default) |
+| `RUSTY_IMAGE_MAX_BYTES`, `RUSTY_IMAGE_MAX_PIXELS` | the app | largest source image the optimizer reads (default 20 MiB and 40000000 pixels) |
+| `RUSTY_IMAGE_CONCURRENCY` | the app | resizes running at once (default: the number of CPUs); more answer 503 |
+| `RUSTY_IMAGE_RESIZING` | the app on Workers | `cloudflare`: resize through Cloudflare Image Resizing (else the original is served) |
+| `RUSTY_SITE_URL` | the app | `https://example.com`: makes the `og:image` URLs of `opengraph_image.rs` absolute |
 | `RUSTY_MOLD` | `rusty dev`, `rusty build` | `0` stops linking through `mold -run` when mold is installed |
 | `RUSTY_CHROME` | `rusty capture` | the Chrome or Chromium binary to drive (default: found on `PATH`, in the usual install locations or in Playwright's cache) |
 
@@ -1868,6 +1931,42 @@ An app/ folder is named like a locale. Fix: rename the folder: `/fr/…` URLs se
 
 Invalid `t!` call or locale. Fix: write `t!("key")` with a string literal key in a crate with `[i18n]` in rusty.toml, and give `href!(.., locale = "fr")` a locale listed there (page links only). `t!` inside `src/islands.rs` reads the same files (rusty.toml is found from the islands crate's folder upward).
 
+#### RUSTY-E160
+
+A bad or refused image request. Fix: request `/_rusty/image?url=/file.jpg&w=640&q=75` with a file in public/, a width from RUSTY_IMAGE_SIZES and a quality from 1 to 100; allow remote hosts with RUSTY_IMAGE_REMOTE_PATTERNS=https://images.example.com/**.
+
+#### RUSTY-E161
+
+An image could not be fetched, decoded or encoded. Fix: use a JPEG, PNG, WebP or GIF file; for a remote image, check that its URL answers 200 without a redirect.
+
+#### RUSTY-E162
+
+An image is too large to resize. Fix: use a smaller file, or raise RUSTY_IMAGE_MAX_BYTES (default 20 MiB) or RUSTY_IMAGE_MAX_PIXELS (default 40000000).
+
+#### RUSTY-E163
+
+Too many images are being resized at once. Fix: retry; run `rusty build` so images are resized ahead of time, or raise RUSTY_IMAGE_CONCURRENCY.
+
+#### RUSTY-E164
+
+Opengraph_image.rs could not be rendered. Fix: return SVG markup from `image()`: `view! { <svg viewBox="0 0 1200 630"><rect width="1200" height="630" fill="#111"/><text x="60" y="320" font-size="72" fill="#fff">"Title"</text></svg> }`.
+
+#### RUSTY-E165
+
+Opengraph_image.rs needs the `og` feature. Fix: add "og" to the features of the rusty dependency in Cargo.toml.
+
+#### RUSTY-E166
+
+Opengraph_image.rs has no `pub fn image`. Fix: add `pub fn image(req: &Request) -> View` (or `pub async fn`) returning SVG markup, and optionally `pub const SIZE: (u32, u32) = (1200, 630);`.
+
+#### RUSTY-E167
+
+Opengraph_image.rs is in a catch-all folder. Fix: move it to the folder above the `[...name]` folder.
+
+#### RUSTY-E168
+
+The image variants could not be generated. Fix: fix or remove the file named in the error (a JPEG, PNG, WebP or GIF in public/); the app still serves it through /_rusty/image.
+
 #### RUSTY-E500
 
 A page or handler failed at runtime. Fix: read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures.
@@ -1963,6 +2062,10 @@ A list in an island has no keys. Fix: give each item a stable key: `for item in 
 #### RUSTY-V023
 
 `key` without a value. Fix: write `key={item.id}`: a value that identifies the item among its siblings.
+
+#### RUSTY-V030
+
+<Image> misuse. Fix: write `<Image src="/hero.jpg" alt="What it shows" width=1200 height=600 sizes="100vw" />`: `src` and `alt` are required (`alt=""` only for decorative images).
 
 #### RUSTY-H001
 

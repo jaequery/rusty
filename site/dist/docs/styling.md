@@ -30,6 +30,7 @@ Core
 
 Build
 
+- [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
 - [Testing](/docs/testing)
@@ -102,7 +103,7 @@ Set `RUSTY_TAILWIND_BIN` to use a local Tailwind binary (`RUSTY-E032` means the 
 
 [← Previous
 
-JS islands and npm](/docs/js-islands)
+Images](/docs/images)
 [Next →
 
 Database](/docs/database)

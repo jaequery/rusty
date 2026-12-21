@@ -55,7 +55,12 @@ pub fn package_name(root: &Path) -> Option<String> {
 ///
 /// `islands` is passed to `rusty-build` as `RUSTY_ISLANDS` (`<js> <wasm>`, empty for none),
 /// `js` as `RUSTY_JS` (`name=file.js[,file.css] ...`, empty for none).
+///
+/// First the images in `public/` are recorded in `.rusty/images/` (with resized copies for
+/// a `release` build, see [`crate::images`]); the manifest reaches `rusty-build` in
+/// `RUSTY_IMAGES`.
 pub fn cargo_build(root: &Path, release: bool, islands: &str, js: &str) -> Result<BuildOutput> {
+    let images = prepare_images(root, release);
     // With mold installed, link the app through `mold -run` (see `speed.rs`).
     let mut cmd = match crate::speed::mold() {
         Some(mold) => {
@@ -68,8 +73,42 @@ pub fn cargo_build(root: &Path, release: bool, islands: &str, js: &str) -> Resul
     };
     cmd.current_dir(root)
         .env("RUSTY_ISLANDS", islands)
-        .env("RUSTY_JS", js);
+        .env("RUSTY_JS", js)
+        .env("RUSTY_IMAGES", images);
     cargo(cmd, root, "build", release, true, "bin", &[])
+}
+
+/// Runs [`crate::images::prepare`] and prints what it did (on stderr: `--json` keeps stdout
+/// for events). Returns the manifest path for `RUSTY_IMAGES` (empty when it failed).
+pub fn prepare_images(root: &Path, variants: bool) -> String {
+    let started = std::time::Instant::now();
+    match crate::images::prepare(root, variants) {
+        Ok(done) => {
+            for warning in &done.warnings {
+                eprintln!("rusty: {warning}");
+            }
+            if done.generated > 0 {
+                eprintln!(
+                    "rusty: resized {} image{} in public/ → {}/ ({} files, {:.1}s; originals {} KiB, AVIF at full size {} KiB)",
+                    done.images,
+                    if done.images == 1 { "" } else { "s" },
+                    crate::images::DIR,
+                    done.generated,
+                    started.elapsed().as_secs_f32(),
+                    done.original_bytes / 1024,
+                    done.avif_bytes / 1024,
+                );
+            }
+            done.manifest.to_string_lossy().into_owned()
+        }
+        Err(e) => {
+            eprintln!(
+                "rusty: [RUSTY-E168] cannot write {}: {e}",
+                crate::images::DIR
+            );
+            String::new()
+        }
+    }
 }
 
 /// `cargo build` of a `kind` artifact (`bin` or `cdylib`) with `extra` arguments, echoing

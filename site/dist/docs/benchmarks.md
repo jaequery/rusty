@@ -30,6 +30,7 @@ Core
 
 Build
 
+- [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
 - [Testing](/docs/testing)
@@ -95,6 +96,20 @@ Rusty 0.1.0 vs Next.js 16.4.6, measured 2026-12-21.
 Machine: GenuineIntel family 6 model 143, 4 cores, 16 GB, Debian GNU/Linux 12 (bookworm) (kernel 4.19.0-gvisor); v24.22.3, rustc 1.100.1 (20ddd0171 2026-11-25), oha 1.17.0. A cloud VM in a gVisor sandbox (Sapphire Rapids class): gVisor's user-space network stack and syscall overhead lower the absolute numbers for both apps; compare the ratios.
 
 Method: 3 runs per page, each on a freshly started server; 3 s warmup then 10 s at 50 concurrent keep-alive connections; medians across runs. Server pinned to CPUs 0-1, load generator to 2-3. Cold start: median of 5 starts.
+
+## Images
+
+Images are usually the largest bytes on a page, and plain `<img>` tags send the same file to every screen. These numbers are for the minimal template's `/images` page: one `<Image>` of `public/images/hero.jpg`, a 1600×1000 JPEG of 379,927 bytes (371 KiB), with `sizes="(max-width: 720px) 100vw, 672px"`. `rusty build` wrote the copies (rav1e AVIF at speed 8 and quality 75), and headless Chromium loaded the page from `rusty start`.
+
+| Visitor | `<Image>` sends | Bytes | vs. the original file |
+| --- | --- | --- | --- |
+| phone, 390 px wide, 1x | 640 px AVIF | 6,237 | 98% smaller |
+| desktop, 672 px column, 1x | 750 px AVIF | 9,464 | 97% smaller |
+| desktop, no AVIF or WebP support, 1x | 750 px JPEG | 37,992 | 90% smaller |
+| phone, 390 px wide, 3x | 1200 px AVIF | 65,156 | 83% smaller |
+| desktop, 672 px column, 2x | 1600 px AVIF | 219,885 | 42% smaller |
+
+The first two rows are what the browser actually picked. The others follow from the same `srcset` and `sizes`. Every copy is a static file named by its content hash and cached for a year, and the page reserves the image's space from its `width` and `height`, so it causes no layout shift. The Next.js side of `bench/` has no image page, so this table compares against serving the original file rather than against `next/image`. Reproduce it with `rusty new demo && cd demo && rusty build && ls -l .rusty/images`.
 
 ## Reading the numbers
 
@@ -168,6 +183,7 @@ Error index](/docs/error-index)
 On this page
 
 - [Results](#results)
+- [Images](#images)
 - [Reading the numbers](#reading-the-numbers)
 - [Dev loop](#dev-loop)
 - [Run it yourself](#run-it-yourself)

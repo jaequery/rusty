@@ -15,6 +15,7 @@ pub fn page() -> View {
             <nav class="flex gap-6 font-mono text-sm text-faint">
                 <a href="/counter" class="hover:text-accent">"/counter"</a>
                 <a href="/chart" class="hover:text-accent">"/chart"</a>
+                <a href="/images" class="hover:text-accent">"/images"</a>
                 <a href="/AGENTS.md" class="hover:text-accent">"AGENTS.md"</a>
             </nav>
         </main>

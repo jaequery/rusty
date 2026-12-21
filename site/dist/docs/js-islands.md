@@ -30,6 +30,7 @@ Core
 
 Build
 
+- [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
 - [Testing](/docs/testing)
@@ -137,7 +138,7 @@ Use an [`#[island]`](/docs/islands) for interactivity written in Rust (signals, 
 Islands](/docs/islands)
 [Next →
 
-Styling with Tailwind](/docs/styling)
+Images](/docs/images)
 
 On this page
 

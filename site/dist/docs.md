@@ -30,6 +30,7 @@ Core
 
 Build
 
+- [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
 - [Testing](/docs/testing)
@@ -101,6 +102,9 @@ Browser npm packages with rusty add, bundled by a pinned esbuild and mounted wit
 
 Build
 
+[Images
+
+<Image> with srcset, lazy loading and blurred previews, the /_rusty/image optimizer (AVIF, WebP), copies at build time and Open Graph images from view!.](/docs/images)
 [Styling with Tailwind
 
 Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoint and matching a site's look.](/docs/styling)

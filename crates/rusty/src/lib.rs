@@ -38,6 +38,9 @@
 //!   [`href!`] check every internal link against `app/` at compile time; see [`Href`].
 //! * Locales (`[i18n]` in `rusty.toml`): every page under `/{locale}/…`, [`Request::locale`],
 //!   compile-time checked messages with [`t!`] and automatic `hreflang`; see [`i18n`].
+//! * [`Image`] (`<Image src alt width height sizes priority>`) renders responsive, lazy
+//!   images with a blurred preview, resized by `/_rusty/image` or at build time; an
+//!   `opengraph_image.rs` draws a route's Open Graph image from `view!` SVG; see [`image`].
 //! * `app/middleware.rs` runs before route matching for auth gates, redirects, rewrites
 //!   and response headers; see [`Next`].
 //!
@@ -69,6 +72,7 @@ mod hot;
 mod href;
 mod http;
 pub mod i18n;
+pub mod image;
 mod island;
 mod js;
 mod markdown;
@@ -108,6 +112,7 @@ pub use form::{ActionData, ActionResult, FieldErrors, FilePart, IntoActionResult
 pub use href::{encode_segment, FromRequest, Href};
 pub use http::{IntoResponse, Json, Method, Request, Response};
 pub use i18n::I18n;
+pub use image::Image;
 pub use island::{log, Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
 pub use markdown::html_to_markdown;
@@ -132,9 +137,9 @@ pub mod prelude {
     pub use crate::{
         action, component, effect, href, island, json, memo, raw, signal, suspense, t, use_effect,
         use_memo, use_reducer, use_ref, use_state, view, ActionData, ActionResult, Component,
-        Cookie, Error, Event, FieldErrors, FilePart, Href, Icon, IntoResponse, IntoView, JsIsland,
-        Json, Memo, Metadata, Method, Mount, Multipart, Next, OpenGraph, Params, Ref, Request,
-        Response, Result, SameSite, SetState, Signal, Twitter, View,
+        Cookie, Error, Event, FieldErrors, FilePart, Href, Icon, Image, IntoResponse, IntoView,
+        JsIsland, Json, Memo, Metadata, Method, Mount, Multipart, Next, OpenGraph, Params, Ref,
+        Request, Response, Result, SameSite, SetState, Signal, Twitter, View,
     };
 }
 

@@ -26,9 +26,9 @@ pub struct Template {
 pub const TEMPLATE_LIST: &[Template] = &[
     Template {
         name: "minimal",
-        about: "a Hello World page, one layout, an example API route, an example island and a JS island (Chart.js from npm)",
+        about: "a Hello World page, one layout, an example API route, an example island, a JS island (Chart.js from npm), an optimized <Image> and an Open Graph image",
         drop: &[],
-        features: &["workers"],
+        features: &["workers", "images", "og"],
     },
     Template {
         name: "blog",
@@ -38,11 +38,13 @@ pub const TEMPLATE_LIST: &[Template] = &[
             "app/api/hello/route.rs",
             "app/counter/page.rs",
             "app/chart/page.rs",
+            "app/images/page.rs",
+            "public/images/hero.jpg",
             "js/chart.ts",
             "package.json",
             "package-lock.json",
         ],
-        features: &["workers"],
+        features: &["workers", "og"],
     },
     Template {
         name: "api-sqlite",
@@ -52,11 +54,13 @@ pub const TEMPLATE_LIST: &[Template] = &[
             "app/api/hello/route.rs",
             "app/counter/page.rs",
             "app/chart/page.rs",
+            "app/images/page.rs",
+            "public/images/hero.jpg",
             "js/chart.ts",
             "package.json",
             "package-lock.json",
         ],
-        features: &["workers", "db"],
+        features: &["workers", "db", "og"],
     },
     Template {
         name: "i18n",
@@ -66,11 +70,13 @@ pub const TEMPLATE_LIST: &[Template] = &[
             "app/api/hello/route.rs",
             "app/counter/page.rs",
             "app/chart/page.rs",
+            "app/images/page.rs",
+            "public/images/hero.jpg",
             "js/chart.ts",
             "package.json",
             "package-lock.json",
         ],
-        features: &["workers"],
+        features: &["workers", "og"],
     },
 ];
 
@@ -114,6 +120,35 @@ fn output_name(rel: &str) -> String {
     }
 }
 
+/// `[profile.dev.package.*]` overrides for the image codecs (`images`) and the Open Graph
+/// renderer (`og`): unoptimized, `rusty dev` would take seconds per resized image.
+fn dev_profile(features: &[&str]) -> String {
+    let mut packages = Vec::new();
+    if features.contains(&"images") {
+        packages.extend([
+            "image",
+            "zune-jpeg",
+            "png",
+            "fdeflate",
+            "rav1e",
+            "libwebp-sys",
+        ]);
+    }
+    if features.contains(&"og") {
+        packages.push("tiny-skia");
+    }
+    if packages.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n# Image codecs are slow unoptimized: build them optimized in dev too (once), so\n# `rusty dev` resizes images and renders opengraph_image.rs quickly.\n",
+    );
+    for p in packages {
+        out.push_str(&format!("[profile.dev.package.{p}]\nopt-level = 3\n"));
+    }
+    out
+}
+
 /// The `rusty` dependency of the template plus the dev-dependency `rusty test` uses
 /// (`features = ["test"]`, same source), and `rusty-build`.
 fn all_dependencies(features: &[&str]) -> (String, String, String) {
@@ -123,7 +158,7 @@ fn all_dependencies(features: &[&str]) -> (String, String, String) {
 }
 
 /// How a generated project depends on Rusty. The `rusty` dependency enables the
-/// template's features (always `workers`; `db` for api-sqlite). `workers` is: inert natively, it adds the Cloudflare Workers adapter when
+/// template's features (always `workers` and `og`; `images` for minimal, `db` for api-sqlite). `workers` is: inert natively, it adds the Cloudflare Workers adapter when
 /// `rusty build --target workers` compiles the app to wasm32.
 ///
 /// * `RUSTY_PATH=/path/to/rusty-checkout`: path dependencies on that checkout.
@@ -198,6 +233,7 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
         .map(|t| t.features)
         .unwrap_or(&["workers"]);
     let (rusty_dep, build_dep, test_dep) = all_dependencies(features);
+    let dev_profile = dev_profile(features);
     let (tw_x64, tw_arm64) = (
         crate::tailwind::checksum("tailwindcss-linux-x64").unwrap_or_default(),
         crate::tailwind::checksum("tailwindcss-linux-arm64").unwrap_or_default(),
@@ -217,6 +253,7 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
                 .replace("{{crate_ident}}", &name.replace('-', "_"))
                 .replace("{{rusty_dep}}", &rusty_dep)
                 .replace("{{rusty_build_dep}}", &build_dep)
+                .replace("{{dev_profile}}", &dev_profile)
                 .replace("{{rusty_test_dep}}", &test_dep)
                 .replace("{{rusty_version}}", env!("CARGO_PKG_VERSION"))
                 .replace("{{template}}", template)

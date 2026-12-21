@@ -48,6 +48,7 @@ pub const DOCS: &[Doc] = &[
     doc!("navigation", "Core", "Navigation", "Client navigation by default: links swap pages in place, shared layouts and islands keep their state, prefetch on hover."),
     doc!("islands", "Core", "Islands", "Interactive components compiled to WebAssembly and hydrated in the browser."),
     doc!("js-islands", "Core", "JS islands and npm", "Browser npm packages with rusty add, bundled by a pinned esbuild and mounted with <JsIsland>."),
+    doc!("images", "Build", "Images", "<Image> with srcset, lazy loading and blurred previews, the /_rusty/image optimizer (AVIF, WebP), copies at build time and Open Graph images from view!."),
     doc!("styling", "Build", "Styling with Tailwind", "Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoint and matching a site's look."),
     doc!("database", "Build", "Database", "rusty::db: one async API over SQLite natively and Cloudflare D1 on Workers, with plain SQL migrations."),
     doc!("testing", "Build", "Testing", "rusty::test: in-process requests with a cookie jar and CSRF, assertions, CSS selectors, snapshots, a fresh database per test, and rusty test."),

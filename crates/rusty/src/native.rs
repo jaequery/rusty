@@ -5,9 +5,10 @@
 //! 2. `/_rusty/islands/rusty_islands-*` from `.rusty/islands/` (hashed island assets, cached forever),
 //! 3. `/_rusty/js/*` from `.rusty/js/` (the bundled `js/` entries; cached forever outside
 //!    `rusty dev`, where entry names carry no hash),
-//! 4. `/AGENTS.md` from the project root,
-//! 5. files in `public/` at `/`,
-//! 6. the app's routes. Pages with `<Suspense>` sections are sent with chunked
+//! 4. `/_rusty/images/*` from `.rusty/images/` (the image copies `rusty build` wrote, cached forever),
+//! 5. `/AGENTS.md` from the project root,
+//! 6. files in `public/` at `/`,
+//! 7. the app's routes (and `/_rusty/image`, the image optimizer). Pages with `<Suspense>` sections are sent with chunked
 //!    transfer encoding as they render (see [`App::handle_stream`]).
 
 use std::convert::Infallible;
@@ -347,6 +348,13 @@ impl State {
                 cache = "public, max-age=31536000, immutable";
             }
             safe_join(&self.root.join(".rusty").join("js"), name)?
+        } else if let Some(name) = path
+            .strip_prefix(crate::image::IMAGES_URL_PREFIX)
+            .filter(|n| !n.starts_with("manifest"))
+        {
+            // The resized copies `rusty build` wrote: content-hashed names.
+            cache = "public, max-age=31536000, immutable";
+            safe_join(&self.root.join(".rusty").join("images"), name)?
         } else if path == "/AGENTS.md" {
             self.root.join("AGENTS.md")
         } else {

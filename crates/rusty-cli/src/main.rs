@@ -9,6 +9,7 @@ mod docker;
 mod doctor;
 mod esbuild;
 mod hot;
+mod images;
 mod islands;
 mod js;
 mod new;

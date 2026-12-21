@@ -276,7 +276,14 @@ fn manifest_lists_routes_layouts_and_files() {
     assert!(blog.is_async);
     let api = MANIFEST.route_for_file("app/api/hello/route.rs").unwrap();
     assert_eq!(api.methods, ["GET", "POST"]);
-    assert_eq!(MANIFEST.public, ["public/robots.txt"]);
+    assert_eq!(
+        MANIFEST.public,
+        [
+            "public/images/logo.png",
+            "public/images/photo.jpg",
+            "public/robots.txt"
+        ]
+    );
     assert!(MANIFEST.files.contains(&"app/not_found.rs"));
 }
 

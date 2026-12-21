@@ -120,6 +120,17 @@ async fn export_renders_the_file_tree() {
     assert!(file("llms.txt").path == "llms.txt");
     assert!(body(&file("_rusty/nav.js").content).contains("rusty"));
     assert!(matches!(file("robots.txt").content, Content::Copy(_)));
+    // Open Graph images: a static folder's, and one per param set of a dynamic page.
+    for path in [
+        "images/opengraph-image",
+        "static/one/opengraph-image",
+        "static/two words/opengraph-image",
+    ] {
+        match &file(path).content {
+            Content::Bytes(b) => assert!(b.starts_with(b"\x89PNG"), "{path}"),
+            Content::Copy(_) => panic!("{path} is not rendered"),
+        }
+    }
     // No form token is ever written into a file.
     for f in &site.files {
         if let Content::Bytes(b) = &f.content {

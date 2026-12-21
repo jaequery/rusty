@@ -482,6 +482,14 @@ impl App {
         self.islands.as_ref()
     }
 
+    /// Registers what the build knows about the images in `public/` (intrinsic sizes,
+    /// blurred previews and pre-generated variants), for [`Image`](crate::Image). The
+    /// generated `app()` calls it with the table from `.rusty/images/manifest.json`.
+    pub fn with_images(self, images: &'static [crate::image::ImageInfo]) -> Self {
+        crate::image::register(images);
+        self
+    }
+
     /// Serves JS islands with these bundled modules (from `js/`, built into `.rusty/js/`):
     /// pages whose HTML contains a `<rusty-js>` get the JS island loader; other pages get no
     /// JavaScript. Set by the generated `app()`.
@@ -596,7 +604,12 @@ impl App {
         let csrf = crate::csrf::context(&req);
         self.resolve_locale(&mut req);
         if matches!(req.method(), Method::Get | Method::Head) {
-            if let Some(response) = self.agent_file(&req) {
+            let image = if req.path() == crate::image::IMAGE_PATH {
+                Some(crate::image::serve(&req).await)
+            } else {
+                None
+            };
+            if let Some(response) = image.or_else(|| self.agent_file(&req)) {
                 let response = if is_head {
                     response.body(Vec::new())
                 } else {

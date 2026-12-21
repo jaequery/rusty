@@ -30,6 +30,7 @@ Core
 
 Build
 
+- [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
 - [Testing](/docs/testing)
@@ -181,6 +182,15 @@ Each code below has an anchor: `/docs/error-index#rusty-e005`. In a project, the
 | `RUSTY-V012` | a component cannot take self | write a free function: `#[component] pub fn Card(title: String) -> View` |
 | `RUSTY-V013` | invalid component prop pattern | props must be plain names, like `title: String` |
 | `RUSTY-V014` | misuse | write `<Suspense fallback={view! { .. }}>children</Suspense>`: `fallback` is the only prop and children are required |
+| `RUSTY-E160` | a bad or refused image request | request `/_rusty/image?url=/file.jpg&w=640&q=75` with a file in public/, a width from RUSTY_IMAGE_SIZES and a quality from 1 to 100; allow remote hosts with RUSTY_IMAGE_REMOTE_PATTERNS=https://images.example.com/** |
+| `RUSTY-E161` | an image could not be fetched, decoded or encoded | use a JPEG, PNG, WebP or GIF file; for a remote image, check that its URL answers 200 without a redirect |
+| `RUSTY-E162` | an image is too large to resize | use a smaller file, or raise RUSTY_IMAGE_MAX_BYTES (default 20 MiB) or RUSTY_IMAGE_MAX_PIXELS (default 40000000) |
+| `RUSTY-E163` | too many images are being resized at once | retry; run `rusty build` so images are resized ahead of time, or raise RUSTY_IMAGE_CONCURRENCY |
+| `RUSTY-E164` | opengraph_image.rs could not be rendered | return SVG markup from `image()`: `view! { <svg viewBox="0 0 1200 630"><rect width="1200" height="630" fill="#111"/><text x="60" y="320" font-size="72" fill="#fff">"Title"</text></svg> }` |
+| `RUSTY-E165` | opengraph_image.rs needs the `og` feature | add "og" to the features of the rusty dependency in Cargo.toml |
+| `RUSTY-E166` | opengraph_image.rs has no `pub fn image` | add `pub fn image(req: &Request) -> View` (or `pub async fn`) returning SVG markup, and optionally `pub const SIZE: (u32, u32) = (1200, 630);` |
+| `RUSTY-E167` | opengraph_image.rs is in a catch-all folder | move it to the folder above the `[...name]` folder |
+| `RUSTY-E168` | the image variants could not be generated | fix or remove the file named in the error (a JPEG, PNG, WebP or GIF in public/); the app still serves it through /_rusty/image |
 | `RUSTY-V015` | `on:event` without a handler | write `on:click={move \|ev\| ...}` with the handler in braces |
 | `RUSTY-V016` | an island takes `children` | pass data as props, or wrap the island in a #[component] that takes children |
 | `RUSTY-V017` | a generic island | islands are looked up by name in the browser: use concrete prop types |
@@ -190,6 +200,7 @@ Each code below has an anchor: `/docs/error-index#rusty-e005`. In a project, the
 | `RUSTY-V021` | invalid #[action] | put `#[action]` (or `#[action(csrf = false)]`) on a `pub async fn name(req: &Request) -> ActionResult` in page.rs |
 | `RUSTY-V022` | a list in an island has no keys | give each item a stable key: `for item in items.iter() { <li key={item.id}>..</li> }` (a browser console warning) |
 | `RUSTY-V023` | `key` without a value | write `key={item.id}`: a value that identifies the item among its siblings |
+| `RUSTY-V030` | misuse | write `<Image src="/hero.jpg" alt="What it shows" width=1200 height=600 sizes="100vw" />`: `src` and `alt` are required (`alt=""` only for decorative images) |
 | `RUSTY-H001` | hydration mismatch | render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (read those in use_effect and keep them in state) |
 | `RUSTY-H002` | an island's props could not be read in the browser | use prop types whose JSON round-trips (Serialize and Deserialize agree) |
 | `RUSTY-H003` | the islands WASM or an island export is missing | check the islands build finished and the island is defined in src/islands.rs |

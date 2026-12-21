@@ -16,7 +16,7 @@ template ● available
 
 ## minimal
 
-The default. One page, one layout, the global CSS, an example API route and island, plus the C2 welcome page that draws your real route table.
+The default. One page, one layout, the global CSS, an example API route and island, plus a Hello World page at /.
 
 $ rusty new my-app
 
@@ -24,7 +24,6 @@ $ rusty new my-app
 - · app/page.rs
 - · app/globals.css
 - · app/api/hello/route.rs
-- · src/welcome.rs
 - · src/components.rs
 - · Dockerfile
 - · AGENTS.md

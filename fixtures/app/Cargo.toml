@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rusty = { workspace = true, features = ["db"] }
+rusty = { workspace = true, features = ["db", "images", "og"] }
 serde.workspace = true
 
 [build-dependencies]

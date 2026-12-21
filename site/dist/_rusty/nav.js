@@ -32,7 +32,7 @@ if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey
 const a = e.target.closest && e.target.closest("a");
 const url = target(a);
 if (!url) return;
-if (url.hash && url.pathname + url.search === current) return;
+if (a.href.includes("#") && url.pathname + url.search === current) return;
 e.preventDefault();
 navigate(url.href, {});
 });

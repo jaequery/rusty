@@ -45,8 +45,8 @@ d.addEventListener("click", (e) => {
   const a = e.target.closest && e.target.closest("a");
   const url = target(a);
   if (!url) return;
-  // A link to a #fragment of the page on screen: the browser scrolls.
-  if (url.hash && url.pathname + url.search === current) return;
+  // A link to a #fragment (or a bare `#`) of the page on screen: the browser scrolls.
+  if (a.href.includes("#") && url.pathname + url.search === current) return;
   e.preventDefault();
   navigate(url.href, {});
 });

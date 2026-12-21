@@ -1,0 +1,85 @@
+# Benchmarks: Rusty vs Next.js
+
+Two apps with the same five pages, measured the same way by one script. The latest results
+are in [`results/latest.md`](results/latest.md) (tables) and
+[`results/latest.json`](results/latest.json) (every number, every run, the machine). They are
+published on the docs site at `/docs/benchmarks` (`site/content/docs/benchmarks.md`).
+
+```sh
+bench/run.sh                                              # full run, about 10 minutes
+RUNS=1 DURATION=3 WARMUP=1 COLD_STARTS=2 bench/run.sh     # quick smoke run
+```
+
+Linux only (x86_64 or aarch64). It needs Node.js 22.13 or newer (for `node:sqlite`), a Rust
+toolchain, and network access the first time. It is not run in CI: shared runners are too
+noisy to compare against. The `bench` GitHub workflow runs it on demand
+(`workflow_dispatch`) and uploads the results as an artifact.
+
+## The apps
+
+| Page | `rusty/` | `next/` |
+|---|---|---|
+| `/` static page | `app/page.rs`, rendered per request | `app/page.jsx`, prerendered at build time (Next.js default) |
+| `/items/42` one SQLite row | `app/items/[id]/page.rs`, `rusty::db` | `app/items/[id]/page.jsx`, `node:sqlite`, `force-dynamic` |
+| `/list` 100 rows in a table | `app/list/page.rs` | `app/list/page.jsx`, `force-dynamic` |
+| `/counter` interactive widget | `#[island]` in `src/islands.rs` (WebAssembly) | `"use client"` component (React) |
+| `/api/items` JSON (100 rows) | `app/api/items/route.rs` | `app/api/items/route.js`, `force-dynamic` |
+
+Both render the same markup with the same layout, link the same `style.css` and read the
+same data (`seed.sql`, loaded into a fresh SQLite file per app). Each framework keeps its
+production defaults: Rusty's release build with client navigation on, Next.js 16
+(`next build`, Turbopack, `output: "standalone"`, served by `node server.js`). Next.js
+prerenders pages that read no data (`/` and `/counter`), so those compare Rusty's per-request
+render with Next.js serving a cached file. Neither app caches the data pages.
+
+## What is measured
+
+For each app, `harness.mjs`:
+
+1. **Cold start**: spawns the server and polls `GET /` every 2 ms until it answers 200. One
+   uncounted start first (warms the OS file cache), then the median of `COLD_STARTS` (5).
+   The resident memory 0.5 s after each start is the **idle RSS**.
+2. **Bytes shipped**: fetches each page uncompressed, then every JS and WASM file it loads
+   on first view (`<script src>` except `nomodule`, script preloads, and framework asset
+   paths named in inline scripts: Rusty's island glue and `.wasm`, Next.js chunks). Sizes
+   are gzip level 6, computed by the harness so both sides are compressed alike. CSS is the
+   same file on both sides and is not counted.
+3. **Load**: for each of `RUNS` (3) runs, a fresh server; for each page, `WARMUP` (3 s) of
+   load, then `DURATION` (10 s) with [oha](https://github.com/hatoo/oha) 1.17.0 at
+   `CONCURRENCY` (50) keep-alive connections, `accept-encoding: identity` (Rusty leaves
+   compression to the proxy in front of it; Next.js would gzip every response itself).
+   During the measured window it samples the server's resident memory (VmRSS of the whole
+   process tree) every 100 ms for **peak RSS**, and reads its user + system CPU time from
+   `/proc` before and after for **CPU per request**. Requests/s and p50/p99 latency come
+   from oha. Every number reported is the median across runs.
+
+With 4 or more CPUs, the server is pinned to the first half and oha to the second half
+(`taskset`), so the load generator does not steal the server's CPU. Set `SERVER_CPUS` and
+`LOAD_CPUS` (taskset lists; empty to not pin) to choose.
+
+## Settings
+
+| Variable | Default | |
+|---|---|---|
+| `RUNS` | 3 | measured runs per page (fresh server each) |
+| `DURATION` | 10 | seconds of measured load per page and run |
+| `WARMUP` | 3 | seconds of load before each measurement |
+| `CONCURRENCY` | 50 | open connections |
+| `COLD_STARTS` | 5 | counted cold starts |
+| `SERVER_CPUS`, `LOAD_CPUS` | halves of the machine | CPU pinning |
+| `OHA` | downloaded | path to your own oha |
+| `OUT` | `bench/results` | where `latest.json` and `latest.md` go |
+| `MACHINE_NOTES` | | free text added to the machine line |
+| `BENCH_PORT` | 4600 | port the servers listen on |
+
+Pinned tools: oha 1.17.0 and binaryen (`wasm-opt`, for the islands WASM) version 134.a are
+downloaded into `bench/.tools/` and checked against SHA-256 in `run.sh`. Next.js 16.4.6 and
+React 19.3.0 are pinned in `next/package.json` and `next/package-lock.json`. The Rusty app
+uses the framework from this checkout (`path` dependencies).
+
+## Publishing
+
+`site/content/docs/benchmarks.md` includes `results/latest.md` at the
+`<!-- bench-results -->` marker. After a run you want to publish: commit `results/`, update
+the prose in that doc if a conclusion changed, and re-export the site
+(`scripts/export-site.sh`).

@@ -6,3 +6,6 @@
 /dist
 /node_modules
 /.wrangler
+
+# bench/run.sh downloads (oha, binaryen)
+/bench/.tools/

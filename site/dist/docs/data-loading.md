@@ -29,6 +29,7 @@ Core
 
 Build
 
+- [Images](/docs/images)
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
 - [Static generation](/docs/static-export)

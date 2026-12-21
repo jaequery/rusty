@@ -37,6 +37,11 @@ crates/
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
     src/export.rs   `rusty::export` (not wasm32): `prerender` into the page cache, `render`/`export` static files
+    src/image/      `rusty::image`: `<Image>` (mod.rs: srcset/sizes, blur, `<picture>` of build copies, the
+                    `ImageInfo` table), serve.rs (`/_rusty/image` checks, remote allowlist, cache; Workers:
+                    Cloudflare Image Resizing or 307 to the original; OG response + `og_metadata`),
+                    codec.rs (feature `images`, native: decode/resize/AVIF/WebP/JPEG/PNG, `probe`, `variants`),
+                    og.rs (feature `og`: SVG → PNG with resvg + bundled Inter in crates/rusty/fonts/)
   rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
@@ -48,10 +53,13 @@ crates/
     src/docker.rs   `rusty docker [--json]`: prints docker build/run for the generated Dockerfile
     src/esbuild.rs  the pinned esbuild (npm registry tarball, SHA-256 per platform, per-user cache)
     src/js.rs       bundles js/ entries into .rusty/js/ (+ manifest.json), parses esbuild errors (E105)
+    src/images.rs   `.rusty/images/`: sizes + blurred previews (dev, manifest.dev.json) and AVIF/WebP/JPEG
+                    copies (builds, manifest.json) of public/ images; `RUSTY_IMAGES` for rusty-build (E158)
     src/npm.rs      `rusty add` / `rusty remove`, lockfile-frozen installs; npm, pnpm or bun (E100, E101)
     templates/minimal/   the base starter project (every template starts from it), embedded by build.rs:
                          welcome page, src/components.rs (starter components), Dockerfile, .dockerignore,
-                         the JS island demo (js/chart.ts, /chart, package.json + package-lock.json)
+                         the JS island demo (js/chart.ts, /chart, package.json + package-lock.json),
+                         the image demo (public/images/hero.jpg, /images) and app/opengraph_image.rs
     templates/blog/      overlay: content/posts/*.md, src/posts.rs, src/markdown.rs, /blog/[slug]
     templates/api-sqlite/  overlay: migrations/0001_init.sql, src/items.rs, app/api/items/ CRUD
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
@@ -289,6 +297,34 @@ utilities, and fill it with the person's own content.
      precedence); `export::export` writes only when there is no problem (`RUSTY-E121` structural or a
      visitor read, `RUSTY-E122` bad param sets, `RUSTY-E123` non-200, `RUSTY-E124` unsafe or unwritable `--out`).
 
+17. Images (`crates/rusty/src/image/`, `crates/rusty-cli/src/images.rs`):
+   - `view!` special-cases `<Image src alt ..>` into `rusty::Image::new(src, alt).width(..)..` (`RUSTY-V030`
+     without `src`/`alt`). It looks `src` up in the table the generated `app()` registers with
+     `App::with_images` (a process-wide `OnceLock`): intrinsic size, blur (8 px PNG data URL), content hash,
+     variants. With variants at the default quality it renders `<picture>` (AVIF, WebP `<source>`s, JPEG/PNG
+     `<img>`) of `/_rusty/images/<stem>.<hash8>.<w>.<ext>`; otherwise an `<img>` whose `srcset` points at
+     `/_rusty/image?url=&w=&q=&v=` (Next.js width rules: `sizes` → every allowed width, else 1x/2x).
+   - `App::respond_with` answers `GET/HEAD /_rusty/image` before `agent_file` and middleware
+     (`image::serve`). The query is checked on every target (`RUSTY-E150`: allowed width, 1–100 quality,
+     `public/` path without `..`/`//`/`/_rusty/`, or a remote URL matching `RUSTY_IMAGE_REMOTE_PATTERNS`).
+     Natively with feature `images` the bytes are read (or fetched with ureq, no redirects) and encoded on a
+     thread of their own (`cache::on_thread`), at most `RUSTY_IMAGE_CONCURRENCY` at once (`RUSTY-E153`),
+     with byte/pixel caps (`RUSTY-E152`); results go to `rusty::cache` under `image:<hash>:<w>:<q>:<class>`.
+     `v` matching the content hash makes the answer `immutable`. On Workers: `cf.image` with
+     `RUSTY_IMAGE_RESIZING=cloudflare`, else a `307` to the original (also natively without `images`).
+   - `rusty-cli` runs `images::prepare` before every app build (`project::cargo_build`, Workers'
+     `worker_build`): `rusty dev` writes `manifest.dev.json` (no copies), builds write `manifest.json` plus
+     the copies (every allowed width below the intrinsic one + the intrinsic width; reused by hash; stale
+     ones pruned). The path goes to `rusty-build` in `RUSTY_IMAGES` (fallback: `.rusty/images/manifest.json`),
+     which keeps only entries whose file is in `public/`. Native serves `/_rusty/images/*` (immutable), the
+     Workers build copies them to assets, `export::render` copies them to `_rusty/images/`.
+   - `opengraph_image.rs` (any folder but a catch-all, `RUSTY-E157`; `pub fn image`, `RUSTY-E156`; optional
+     `pub const SIZE`) becomes an API route `<folder>/opengraph-image` (`Route.og`) whose generated handler
+     calls `image::og_image_response` (feature `og`, else `501` `RUSTY-E155`): SVG → PNG, cached under
+     `og:<path>` with the `path:` tag of its page. Pages at and below the folder carry `Route.og_image`
+     and their `metaN` ends with `image::og_metadata` (fills params; keeps images the page set). The static
+     export writes a dynamic folder's image once per param set of the page beside it (`export::og_page`).
+
 ## Rules
 
 - Stable Rust only. Before every commit, run and pass:
@@ -317,7 +353,10 @@ utilities, and fill it with the person's own content.
   and middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
   `Request::matches`, the `middleware` key of `/_rusty/routes.json`), and static generation
   (`generate_static_params`, `Params`, `rusty::export`, the `--prerender`/`--export` binary flags,
-  `.rusty/cache`, `rusty build --static` and its file layout, `static_params` in routes.json). Change them deliberately and update
+  `.rusty/cache`, `rusty build --static` and its file layout, `static_params` in routes.json), and images
+  (`Image`/`<Image>` props, `rusty::image::{ImageInfo, Variant, Format}`, `/_rusty/image` and its query,
+  `/_rusty/images/` + `.rusty/images/manifest.json`, `RUSTY_IMAGE_*`, `opengraph_image.rs` with `image`/`SIZE`
+  and its `/opengraph-image` URL). Change them deliberately and update
   both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx`/`RUSTY-E1xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
   and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).
@@ -387,6 +426,11 @@ utilities, and fill it with the person's own content.
   sync and async `generate_static_params`, prerender then `HIT`, the export file tree, every `RUSTY-E121` refusal).
   Forms and Server Actions have their own binary, `tests/actions.rs` (`app/actions/`: parsing, multipart
   uploads, 413s, 303, 422 re-render, named actions, CSRF rejections and acceptance, cached pages).
+- Images: `crates/rusty/src/image/` unit tests (srcset widths, query checks, remote patterns, codecs, OG
+  rendering), `crates/rusty/tests/image.rs` (`<Image>` markup, `<picture>` of variants),
+  `fixtures/app/tests/images.rs` (`app/images/`, `app/static/[slug]/opengraph_image.rs`, `public/images/`: the
+  endpoint's formats, refusals and cache headers, OG PNG + metadata + cache), `crates/rusty-cli/src/images.rs`
+  (manifests, copies, reuse, pruning), `crates/rusty-build` (OG routes, `E156`/`E157`, the image table).
 - `crates/rusty/src/nav.rs`: boundary hashing and script injection. The client runtime is checked in a real
   browser: `.claude/skills/verify-app/features/navigation.md`.
 - `crates/rusty/src/markdown.rs`: HTML → Markdown.

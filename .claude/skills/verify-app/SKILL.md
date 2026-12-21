@@ -56,6 +56,7 @@ says what to check for each area:
 | Metadata (`<head>` tags) and streaming SSR (`<Suspense>`, chunk timings, JS off) | [features/metadata-streaming.md](features/metadata-streaming.md) |
 | Agent tooling: `/llms.txt`, `/_rusty/routes.json`, Markdown pages, `rusty doctor/routes`, coded `--json` diagnostics | [features/agent-tooling.md](features/agent-tooling.md) |
 | Islands: `#[island]`, WASM hydration, zero JS elsewhere, mismatch errors | [features/islands.md](features/islands.md) |
+| JS islands and npm: `rusty add`, `js/` bundles (esbuild), `<JsIsland>`, overlay, lazy loading, Workers | [features/js-islands.md](features/js-islands.md) |
 | Cloudflare Workers build, `rusty preview`, `rusty::db` + migrations (native and D1) | [features/workers.md](features/workers.md) |
 | Templates (blog, api-sqlite), starter components, Docker (`rusty docker`, `--healthcheck`) | [features/templates.md](features/templates.md) |
 | Caching / ISR: `REVALIDATE`, `x-rusty-cache` HIT/MISS/STALE/BYPASS, `revalidate_path`/`revalidate_tag`, native and Workers | [features/caching.md](features/caching.md) |

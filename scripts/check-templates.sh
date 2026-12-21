@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # For every starter template: `rusty new`, `cargo build`, start the app binary and
 # require GET / = 200, plus a per-template check (blog post and 404, api-sqlite
-# create + list round-trip, `--healthcheck`; the blog exported with `rusty build --static` and
+# create + list round-trip, `--healthcheck`, `/opengraph-image`, the minimal `/_rusty/image`; the blog
+# exported with `rusty build --static` (with its OG image) and
 # served by `python3 -m http.server`). For minimal, also `rusty build` (npm ci from
 # the lockfile, the pinned esbuild, hashed JS bundles) and the release binary must serve
 # the JS island page, its bundle, and no JavaScript on `/`. Needs npm and the wasm32
@@ -47,8 +48,22 @@ for t in "${TEMPLATES[@]}"; do
   echo "GET / 200"
   PORT=$PORT "$CARGO_TARGET_DIR/debug/t-$t" --healthcheck || fail "--healthcheck failed while serving"
   echo "--healthcheck 0"
+  # Every template draws its link preview from app/opengraph_image.rs.
+  [ "$(curl -s -o og.png -w '%{http_code} %{content_type}' "$URL/opengraph-image")" = "200 image/png" ] || fail "GET /opengraph-image"
+  [ "$(head -c 8 og.png | od -An -tx1 | tr -d ' \n')" = "89504e470d0a1a0a" ] || fail "/opengraph-image is not a PNG"
+  curl -s "$URL/" | grep -q '<meta property="og:image" content="/opengraph-image">' || fail "/ has no og:image"
+  echo "GET /opengraph-image 200 image/png; / names it in og:image"
 
   case "$t" in
+    minimal)
+      # <Image> through the optimizer: a format from Accept, only allowed widths and sources.
+      curl -s "$URL/images" | grep -q 'srcset="/_rusty/image?url=/images/hero.jpg&amp;w=16&amp;q=75' || fail "/images has no optimizer srcset"
+      [ "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H 'accept: image/avif,image/webp,*/*' "$URL/_rusty/image?url=/images/hero.jpg&w=640&q=75")" = "200 image/avif" ] || fail "AVIF from /_rusty/image"
+      [ "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H 'accept: */*' "$URL/_rusty/image?url=/images/hero.jpg&w=640")" = "200 image/jpeg" ] || fail "JPEG from /_rusty/image"
+      [ "$(status "$URL/_rusty/image?url=/images/hero.jpg&w=641")" = "400" ] || fail "a width not in RUSTY_IMAGE_SIZES is not 400"
+      [ "$(status "$URL/_rusty/image?url=https://example.com/a.jpg&w=640")" = "400" ] || fail "a remote URL without a pattern is not 400"
+      echo "GET /_rusty/image: AVIF or JPEG from Accept; width 641 and an unlisted host 400"
+      ;;
     blog)
       curl -s "$URL/blog/hello-world" | grep -q '<title>Hello, world · t-blog</title>' || fail "post title"
       [ "$(status "$URL/blog/no-such-post")" = "404" ] || fail "unknown post is not 404"
@@ -70,6 +85,7 @@ for t in "${TEMPLATES[@]}"; do
       [ "$(status "$SURL/_rusty/globals.css")" = "200" ] || { kill "$spid"; fail "static globals.css"; }
       [ "$(status "$SURL/_rusty/nav.js")" = "200" ] || { kill "$spid"; fail "static nav.js"; }
       grep -q 'This page could not be found\|404' dist/404.html || { kill "$spid"; fail "404.html"; }
+      [ "$(head -c 4 dist/opengraph-image | od -An -tx1 | tr -d ' \n')" = "89504e47" ] || { kill "$spid"; fail "dist/opengraph-image is not a PNG"; }
       kill "$spid"; wait "$spid" 2>/dev/null || true
       echo "rusty build --static: / and /blog/hello-world/ served by python3 -m http.server, plus 404.html and assets"
       ;;
@@ -118,6 +134,13 @@ for t in "${TEMPLATES[@]}"; do
       || fail "GET /_rusty/js/$bundle"
     if curl -s "$URL/" | grep -q '/_rusty/js/\|data-rusty-js'; then fail "/ ships JS island code"; fi
     echo "rusty build: js/chart.ts → $bundle; /chart mounts it, GET /_rusty/js/$bundle 200, / has no JS"
+    if [ -f public/images/hero.jpg ]; then
+      avif=$(curl -s "$URL/images" | grep -o '/_rusty/images/hero\.[0-9a-f]*\.640\.avif' | head -n 1)
+      [ -n "$avif" ] || fail "/images has no <picture> of build-time AVIF copies"
+      [ "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "$URL$avif")" = "200 image/avif" ] || fail "GET $avif"
+      curl -s -I "$URL$avif" | grep -qi 'cache-control: public, max-age=31536000, immutable' || fail "$avif is not cached forever"
+      echo "rusty build: public/images/hero.jpg → .rusty/images/; /images renders a <picture>, GET $avif 200 immutable"
+    fi
     kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
   fi
 

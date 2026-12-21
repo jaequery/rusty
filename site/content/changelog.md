@@ -14,6 +14,7 @@ The first version of Rusty, built in the open.
 - **Cloudflare Workers.** `rusty build --target workers` compiles the same app to WebAssembly with workers-rs; `rusty preview --target workers` runs it under `wrangler dev` with a local D1 database.
 - **Caching (ISR).** `pub const REVALIDATE` in `page.rs` serves a stored copy and refreshes it in the background (`x-rusty-cache: HIT|MISS|STALE|BYPASS`), natively and on Workers; `revalidate_path`/`revalidate_tag` and a data cache. See [Caching](/docs/caching).
 - **Cookies and sessions.** `req.cookie`/`req.set_cookie` with secure defaults from pages and handlers, signed and encrypted cookies keyed by `RUSTY_SECRET` (with rotation), `rusty::session` in an encrypted cookie or the `rusty_sessions` table (SQLite natively, D1 on Workers), and Argon2id password hashing. See [Cookies and sessions](/docs/cookies-and-sessions).
+- **Client navigation.** Same-site links and GET forms swap the page in place, SPA-style, with prefetch on hover, shared layouts and their islands kept, `<head>` synced and back/forward restored. Off with `data-rusty-reload` or `App::spa(false)`. See [Navigation](/docs/navigation).
 - **`rusty::db`.** One async SQL API over SQLite natively and D1 on Workers, with `rusty db migrate` and plain SQL migrations recorded in `d1_migrations`.
 
 ### Tooling

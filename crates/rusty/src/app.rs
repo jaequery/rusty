@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::http::{lock_state, percent_decode, Method, Request, Response, SharedState};
 use crate::island::IslandAssets;
 use crate::metadata::{inject_head, Metadata};
+use crate::nav::Scripts;
 use crate::stream::{
     self, BodyStream, Mode, Registry, RenderNotes, Scoped, SectionErrors, SharedRegistry,
     StreamResponse,
@@ -246,6 +247,7 @@ pub struct App {
     error: Option<ErrorPageFn>,
     error_section: Option<ErrorPageFn>,
     islands: Option<IslandAssets>,
+    spa: bool,
     llms_txt: Option<&'static str>,
     routes_json: Option<&'static str>,
 }
@@ -281,6 +283,7 @@ impl App {
             error: None,
             error_section: None,
             islands: None,
+            spa: true,
             llms_txt: None,
             routes_json: None,
         }
@@ -317,6 +320,23 @@ impl App {
     pub fn with_islands(mut self, assets: IslandAssets) -> Self {
         self.islands = Some(assets);
         self
+    }
+
+    /// Turns client navigation on (the default) or off. When on, every HTML page loads
+    /// `/_rusty/nav.js`, which swaps same-site pages in place instead of reloading the
+    /// document (see `crate::nav`). Off: pages ship no navigation script and links are
+    /// plain links. One page or link opts out with `data-rusty-reload` instead.
+    pub fn spa(mut self, on: bool) -> Self {
+        self.spa = on;
+        self
+    }
+
+    /// The scripts added to HTML pages: the islands loader and the navigation runtime.
+    fn scripts(&self) -> Scripts {
+        Scripts {
+            islands: self.islands,
+            nav: self.spa,
+        }
     }
 
     /// The island assets, when `rusty dev` or `rusty build` compiled `src/islands.rs`.
@@ -366,7 +386,7 @@ impl App {
         let state = req.state.clone();
         let is_head = *req.method() == Method::Head;
         if matches!(req.method(), Method::Get | Method::Head) {
-            if let Some(response) = self.agent_file(req.path()) {
+            if let Some(response) = self.agent_file(&req) {
                 return StreamResponse::full(if is_head {
                     response.body(Vec::new())
                 } else {
@@ -438,9 +458,10 @@ impl App {
         }
     }
 
-    /// `/llms.txt` and `/_rusty/routes.json`.
-    fn agent_file(&self, path: &str) -> Option<Response> {
-        match path {
+    /// `/llms.txt`, `/_rusty/routes.json` and `/_rusty/nav.js`.
+    fn agent_file(&self, req: &Request) -> Option<Response> {
+        match req.path() {
+            crate::nav::NAV_SCRIPT_PATH => Some(crate::nav::serve(req)),
             "/llms.txt" => self.llms_txt.map(|text| {
                 Response::new(200)
                     .header("content-type", "text/plain; charset=utf-8")
@@ -471,7 +492,7 @@ impl App {
         seal_head(&req);
         let is_head = *req.method() == Method::Head;
         if !stream::has_pending(&reg) {
-            self.inject_islands(&mut html);
+            self.scripts().inject(&mut html);
             let response = Response::html(html);
             return StreamResponse::full(if is_head {
                 response.body(Vec::new())
@@ -482,7 +503,7 @@ impl App {
 
         let errors = SectionErrors::new(page.section_error.or(self.error_section), info.file);
         if !allow_stream || stream::wants_buffered(&req) {
-            let body = drive_buffered(html, reg, &req, &errors, self.islands).await;
+            let body = drive_buffered(html, reg, &req, &errors, self.scripts()).await;
             let response = Response::html(body).header("x-rusty-render", "buffered");
             return StreamResponse::full(if is_head {
                 response.body(Vec::new())
@@ -503,10 +524,10 @@ impl App {
                 "streamed-in-order"
             },
         );
-        let islands = self.islands;
+        let scripts = self.scripts();
         let body = BodyStream::new(move |sink| async move {
             let req = req;
-            stream::drive(html, reg, mode, &req, &errors, islands, |c| sink.push(c)).await;
+            stream::drive(html, reg, mode, &req, &errors, scripts, |c| sink.push(c)).await;
         });
         StreamResponse::streaming(head, body)
     }
@@ -531,7 +552,7 @@ impl App {
             page,
             file: info.file,
             section_error,
-            islands: self.islands,
+            scripts: self.scripts(),
         };
         let key = cache::page_key(&req, markdown);
         // HEAD is rendered (and stored) as GET; `respond` drops the body.
@@ -716,10 +737,10 @@ async fn drive_buffered(
     reg: SharedRegistry,
     req: &Request,
     errors: &SectionErrors,
-    islands: Option<IslandAssets>,
+    scripts: Scripts,
 ) -> String {
     let mut body = String::new();
-    stream::drive(html, reg, Mode::Buffered, req, errors, islands, |c| {
+    stream::drive(html, reg, Mode::Buffered, req, errors, scripts, |c| {
         body.push_str(&c)
     })
     .await;
@@ -732,7 +753,7 @@ struct CacheRenderer {
     page: Page,
     file: &'static str,
     section_error: Option<ErrorPageFn>,
-    islands: Option<IslandAssets>,
+    scripts: Scripts,
 }
 
 /// A page rendered for the cache.
@@ -753,12 +774,10 @@ async fn render_cacheable(r: CacheRenderer, req: &Request, markdown: bool) -> Re
     seal_head(req);
     let errors = SectionErrors::new(r.section_error, r.file);
     let response = if stream::has_pending(&reg) {
-        Response::html(drive_buffered(html, reg.clone(), req, &errors, r.islands).await)
+        Response::html(drive_buffered(html, reg.clone(), req, &errors, r.scripts).await)
             .header("x-rusty-render", "buffered")
     } else {
-        if let Some(assets) = &r.islands {
-            crate::island::inject_loader(&mut html, assets);
-        }
+        r.scripts.inject(&mut html);
         Response::html(html)
     };
     let response = negotiate(StreamResponse::full(response), markdown)
@@ -955,15 +974,8 @@ impl App {
     fn html_response(&self, status: u16, view: View) -> Response {
         let mut html = view.into_string();
         add_doctype(&mut html);
-        self.inject_islands(&mut html);
+        self.scripts().inject(&mut html);
         Response::html(html).status(status)
-    }
-
-    /// Adds the islands loader to a complete page that renders an island.
-    fn inject_islands(&self, html: &mut String) {
-        if let Some(assets) = &self.islands {
-            crate::island::inject_loader(html, assets);
-        }
     }
 }
 

@@ -42,6 +42,7 @@ pub const DOCS: &[Doc] = &[
     doc!("streaming", "Core", "Streaming", "Streaming SSR with <Suspense>: the shell first, slow sections later, correct without JavaScript."),
     doc!("caching", "Core", "Caching", "ISR-style page caching with REVALIDATE, on-demand revalidation and a data cache, native and on Workers."),
     doc!("cookies-and-sessions", "Core", "Cookies and sessions", "Cookies with secure defaults, signed and encrypted cookies, sessions in a cookie or the database, and Argon2id password hashing."),
+    doc!("navigation", "Core", "Navigation", "Client navigation by default: links swap pages in place, shared layouts and islands keep their state, prefetch on hover."),
     doc!("islands", "Core", "Islands", "Interactive components compiled to WebAssembly and hydrated in the browser."),
     doc!("styling", "Build", "Styling with Tailwind", "Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoint and matching a site's look."),
     doc!("database", "Build", "Database", "rusty::db: one async API over SQLite natively and Cloudflare D1 on Workers, with plain SQL migrations."),

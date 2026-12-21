@@ -14,7 +14,7 @@ cache (`warn` in doctor until then). `curl` only shows the server HTML, so inter
 | `rusty dev`, then `ls $APP/.rusty/islands/` | `rusty_islands-<hash>.js`, `rusty_islands-<hash>.wasm`, `manifest.json` |
 | `curl -s $URL/counter \| grep -o '<rusty-island[^>]*>'` | `<rusty-island data-island="Counter" data-props="{&quot;start&quot;:0}" style="display:contents">` |
 | `curl -s $URL/counter \| grep -c 'data-rusty-islands'` | `1`: the loader is on pages with islands |
-| `curl -s $URL/ \| grep -o '<script[^>]*>'` | only `<script data-rusty-dev>` (the dev reload script, added by `rusty dev`); no `data-rusty-islands` |
+| `curl -s $URL/ \| grep -o '<script[^>]*>'` | `<script type="module" src="/_rusty/nav.js?v=…" data-rusty-nav>` (client navigation) and `<script data-rusty-dev>` (added by `rusty dev`); no `data-rusty-islands` |
 | Browser: open `/counter`, wait for `rusty-island[data-hydrated]`, click `+` three times | the count reads `3`; the network shows the `.js` and `.wasm` from `/_rusty/islands/`; no console errors |
 | Make the island render differently in the browser (e.g. text from `cfg!(target_arch = "wasm32")`) | console: `[RUSTY-H001] hydration mismatch in island <Name> at …` with both HTML versions; the island gets `data-rusty-mismatch` and still works |
 | `rusty build` | prints `built islands → .rusty/islands/rusty_islands-<hash>.wasm (<size>…)`; then `rusty start` serves the assets with `cache-control: public, max-age=31536000, immutable` |

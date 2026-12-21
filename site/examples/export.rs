@@ -12,7 +12,8 @@
 //!
 //! `/` becomes `index.html`, `/docs/routing` becomes `docs/routing.html` (Workers static
 //! assets serve it at `/docs/routing`), the 404 page becomes `404.html`. `public/`,
-//! `.rusty/globals.css` (as `_rusty/globals.css`) and `AGENTS.md` are copied as they are.
+//! `.rusty/globals.css` (as `_rusty/globals.css`) and `AGENTS.md` are copied as they are, and
+//! the client navigation runtime is written to `_rusty/nav.js` (static hosting ignores its `?v=`).
 
 use rusty::{Request, Response};
 use rusty_site::content::DOCS;
@@ -73,6 +74,15 @@ fn export(out: &Path, host: &str) -> Result<(), String> {
     copy_dir(Path::new("public"), out)?;
     write(&out.join("_rusty/globals.css"), &read(css)?)?;
     write(&out.join("AGENTS.md"), &read(Path::new("AGENTS.md"))?)?;
+    let nav = render(&app, rusty::NAV_SCRIPT_PATH, host);
+    if nav.status_code() != 200 {
+        return Err(format!(
+            "{} answered {}",
+            rusty::NAV_SCRIPT_PATH,
+            nav.status_code()
+        ));
+    }
+    write(&out.join("_rusty/nav.js"), nav.body_bytes())?;
 
     println!("exported {} pages to {}", paths.len() + 1, out.display());
     Ok(())

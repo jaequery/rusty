@@ -43,7 +43,7 @@ for i in $(seq 1 13); do curl -s -D - $URL/clock -o body | grep -i x-rusty-cache
 | `curl -H 'Authorization: Bearer x' $URL/clock` | `BYPASS`, a new timestamp each time |
 | `curl -I $URL/clock` | `x-rusty-cache: HIT` (or `STALE`), no body |
 | A page that calls `req.header("cookie")` with `REVALIDATE = Some(60)` | `BYPASS` on every request |
-| `curl -D - $URL/` (the welcome page has no `REVALIDATE`) | no `x-rusty-cache` header |
+| `curl -D - $URL/` (the Hello World page has no `REVALIDATE`) | no `x-rusty-cache` header |
 | `RUSTY_CACHE=off rusty dev` | no `x-rusty-cache` header anywhere; a new timestamp every request |
 
 The same table holds under `rusty preview --target workers` (see [workers.md](workers.md); use

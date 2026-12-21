@@ -26,7 +26,7 @@ pub struct Template {
 pub const TEMPLATE_LIST: &[Template] = &[
     Template {
         name: "minimal",
-        about: "the welcome page, one layout, an example API route, an example island and a JS island (Chart.js from npm)",
+        about: "a Hello World page, one layout, an example API route, an example island and a JS island (Chart.js from npm)",
         drop: &[],
         features: &["workers"],
     },
@@ -34,7 +34,6 @@ pub const TEMPLATE_LIST: &[Template] = &[
         name: "blog",
         about: "Markdown posts in content/posts/ with front matter, an index and /blog/[slug] pages",
         drop: &[
-            "src/welcome.rs",
             "src/islands.rs",
             "app/api/hello/route.rs",
             "app/counter/page.rs",
@@ -49,7 +48,6 @@ pub const TEMPLATE_LIST: &[Template] = &[
         name: "api-sqlite",
         about: "CRUD API routes over rusty::db (SQLite natively, D1 on Workers) and a page listing rows",
         drop: &[
-            "src/welcome.rs",
             "src/islands.rs",
             "app/api/hello/route.rs",
             "app/counter/page.rs",

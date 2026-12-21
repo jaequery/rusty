@@ -20,10 +20,10 @@ Add a database route to `$APP` first: `features = ["workers", "db"]` on the `rus
 | `rusty dev`, then `curl -X POST -d '{"body":"hi"}' $URL/api/notes` and `curl $URL/api/notes` | `201 {"id":1,"body":"hi"}`, then `200 [{"id":1,"body":"hi"}]` (SQLite) |
 | `rusty build --target workers` in `$APP` | `.rusty/workers/build/index.js` + `index_bg.wasm`; `.rusty/workers/assets/` has `public/**`, `_rusty/globals.css`, `AGENTS.md`; `wrangler.jsonc` written once (`d1_databases` binding `DB`, no `database_id`) |
 | `rusty preview --target workers --port 8787` (background; logs to a file) | migrations applied to the local D1 (`0001_init.sql ✅`), the nested `[custom build]` prints `Worker already built`, then `Ready on http://127.0.0.1:8787` |
-| `curl -i 127.0.0.1:8787/`, `/_rusty/globals.css`, `/fonts/inter-latin.woff2`, `/nope` | 200 welcome page HTML, 200 `text/css`, 200 `font/woff2`, 404 |
+| `curl -i 127.0.0.1:8787/`, `/_rusty/globals.css`, `/fonts/inter-latin.woff2`, `/nope` | 200 Hello World page HTML, 200 `text/css`, 200 `font/woff2`, 404 |
 | The same POST/GET against `127.0.0.1:8787/api/notes` | the same JSON, read from and written to D1 |
 | Edit `$APP/app/page.rs` while the preview runs | the log shows `[custom build] Running: rusty build --target workers` compiling again (no "already built"), then wrangler reloads the Worker with the change |
-| `npx playwright screenshot ... http://127.0.0.1:8787/` | the welcome page fully styled, with the route table including `/api/notes` |
+| `npx playwright screenshot ... http://127.0.0.1:8787/` | the Hello World page fully styled |
 | App without `src/lib.rs` (move it back into `main.rs`) | `rusty build --target workers` fails with `RUSTY-E080` |
 
 Stop the preview with `pkill -f "rusty preview"; pkill -f workerd`. The local D1 lives in `$APP/.wrangler/`.

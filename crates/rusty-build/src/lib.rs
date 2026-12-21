@@ -205,6 +205,56 @@ pub struct Scan {
     pub public: Vec<String>,
     /// Island asset file names in `.rusty/islands/`: `(js, wasm)`.
     pub islands: Option<(String, String)>,
+    /// Bundled JS entries in `.rusty/js/`, by name: `(name, js file, css file)`.
+    pub js: Vec<(String, String, Option<String>)>,
+}
+
+/// The bundled JS entries (`(name, js, css)` file names in `.rusty/js/`), if `rusty dev` or
+/// `rusty build` bundled `js/`.
+///
+/// `rusty` passes them in `RUSTY_JS` (`name=file.js[,file.css]`, space-separated, or empty
+/// for none). A plain `cargo build` falls back to `.rusty/js/manifest.json` from the last
+/// `rusty` build.
+pub fn js_entries(root: &Path) -> Vec<(String, String, Option<String>)> {
+    println!("cargo:rerun-if-env-changed=RUSTY_JS");
+    if let Ok(value) = std::env::var("RUSTY_JS") {
+        return parse_js_env(&value);
+    }
+    let manifest = root.join(".rusty").join("js").join("manifest.json");
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return Vec::new();
+    };
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(entries) = json["entries"].as_object() {
+        for (name, entry) in entries {
+            if let Some(js) = entry["js"].as_str() {
+                let css = entry["css"].as_str().map(str::to_string);
+                out.push((name.clone(), js.to_string(), css));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Parses `RUSTY_JS`: `chart=chart-1a2b.js map=map-3c4d.js,map-3c4d.css`.
+pub fn parse_js_env(value: &str) -> Vec<(String, String, Option<String>)> {
+    let mut out: Vec<_> = value
+        .split_whitespace()
+        .filter_map(|item| {
+            let (name, files) = item.split_once('=').filter(|(n, _)| !n.is_empty())?;
+            let mut files = files.split(',');
+            let js = files.next().filter(|f| !f.is_empty())?;
+            let css = files.next().filter(|f| !f.is_empty());
+            Some((name.to_string(), js.to_string(), css.map(str::to_string)))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// The island asset file names (`(js, wasm)` in `.rusty/islands/`), if `rusty dev` or
@@ -248,6 +298,7 @@ pub fn generate() {
         }
         scan.description = std::env::var("CARGO_PKG_DESCRIPTION").unwrap_or_default();
         scan.islands = island_assets(&root);
+        scan.js = js_entries(&root);
         scan
     });
     match scanned.map(|scan| codegen(&scan)) {
@@ -392,7 +443,7 @@ fn scan_dir(
     let middleware = dir.join("middleware.rs");
     if dir != root.join("app") && middleware.is_file() {
         return Err(err(
-                "RUSTY-E100",
+                "RUSTY-E110",
                 &rel_of(root, &middleware),
                 0,
                 "middleware.rs only works at the root (app/middleware.rs); move it there and \
@@ -714,8 +765,8 @@ fn find_const(path: &Path, rel: &str, name: &str) -> Result<bool, BuildError> {
     Ok(false)
 }
 
-/// Reads `app/middleware.rs`: its `middleware` function (`RUSTY-E101` when missing) and
-/// `MATCHER` (`RUSTY-E102` unless a `pub const` list of valid route patterns).
+/// Reads `app/middleware.rs`: its `middleware` function (`RUSTY-E111` when missing) and
+/// `MATCHER` (`RUSTY-E112` unless a `pub const` list of valid route patterns).
 /// Returns `None` when the file does not parse (rustc reports the syntax error).
 fn scan_middleware(abs: &Path) -> Result<Option<MiddlewareFile>, BuildError> {
     let rel = "app/middleware.rs";
@@ -723,7 +774,7 @@ fn scan_middleware(abs: &Path) -> Result<Option<MiddlewareFile>, BuildError> {
         Some(sig) => sig,
         None if parses(abs) => {
             return Err(err(
-                "RUSTY-E101",
+                "RUSTY-E111",
                 rel,
                 1,
                 "missing `pub fn middleware(req: &Request) -> Next` (or `pub async fn middleware(req: &Request) -> Result<Next>`)",
@@ -746,7 +797,7 @@ fn scan_middleware(abs: &Path) -> Result<Option<MiddlewareFile>, BuildError> {
         if ident != "MATCHER" {
             continue;
         }
-        let bad = |why: String| err("RUSTY-E102", rel, line, why);
+        let bad = |why: String| err("RUSTY-E112", rel, line, why);
         let syn::Item::Const(c) = item else {
             return Err(bad("`MATCHER` must be a `pub const`, not a static".into()));
         };
@@ -780,7 +831,7 @@ fn scan_middleware(abs: &Path) -> Result<Option<MiddlewareFile>, BuildError> {
             let pattern = lit.value();
             check_matcher_pattern(&pattern).map_err(|why| {
                 err(
-                    "RUSTY-E102",
+                    "RUSTY-E112",
                     rel,
                     lit.span().start().line,
                     format!("`MATCHER` entry {pattern:?}: {why}"),
@@ -1229,6 +1280,22 @@ pub fn codegen(scan: &Scan) -> String {
         );
     }
 
+    if !scan.js.is_empty() {
+        let _ = write!(extra, ".with_js_modules(&[");
+        for (name, js, css) in &scan.js {
+            let css = match css {
+                Some(css) => format!("Some({:?})", format!("/_rusty/js/{css}")),
+                None => "None".into(),
+            };
+            let _ = write!(
+                extra,
+                "::rusty::JsModule {{ name: {name:?}, url: {:?}, css: {css} }}, ",
+                format!("/_rusty/js/{js}")
+            );
+        }
+        let _ = write!(extra, "])");
+    }
+
     let mut out = String::new();
     out.push_str("// @generated by rusty-build from app/. Do not edit.\n");
     out.push_str("#[allow(non_snake_case)]\nmod __rusty_app {\n");
@@ -1358,6 +1425,33 @@ mod tests {
         assert!(code.contains("::layout(req, view).await"), "{code}");
         assert!(code.contains("::GET().await"), "{code}");
         assert!(code.contains("::rusty::Method::Post"), "{code}");
+        assert!(!code.contains("with_js_modules"), "{code}");
+    }
+
+    #[test]
+    fn js_entries_become_js_modules() {
+        assert_eq!(
+            parse_js_env("map=map-3c4d.js,map-3c4d.css  chart=chart-1a2b.js bad =x.js"),
+            [
+                ("chart".to_string(), "chart-1a2b.js".to_string(), None),
+                (
+                    "map".to_string(),
+                    "map-3c4d.js".to_string(),
+                    Some("map-3c4d.css".to_string())
+                ),
+            ]
+        );
+        assert!(parse_js_env("").is_empty());
+
+        let t = TempApp::new("js");
+        t.file("app/page.rs", PAGE);
+        let mut scan = scan(&t.0).unwrap();
+        scan.js = parse_js_env("chart=chart-1a2b.js map=map.js,map.css");
+        let code = codegen(&scan);
+        assert!(
+            code.contains(".with_js_modules(&[::rusty::JsModule { name: \"chart\", url: \"/_rusty/js/chart-1a2b.js\", css: None }, ::rusty::JsModule { name: \"map\", url: \"/_rusty/js/map.js\", css: Some(\"/_rusty/js/map.css\") }, ])"),
+            "{code}"
+        );
     }
 
     #[test]
@@ -1461,15 +1555,15 @@ mod tests {
         let e = mw("mw-nested", "app/admin/middleware.rs", ok_fn);
         assert_eq!(
             (e.code, e.file.as_str()),
-            ("RUSTY-E100", "app/admin/middleware.rs")
+            ("RUSTY-E110", "app/admin/middleware.rs")
         );
         assert_eq!(
             mw("mw-group", "app/(x)/middleware.rs", ok_fn).code,
-            "RUSTY-E100"
+            "RUSTY-E110"
         );
         assert_eq!(
             mw("mw-missing", "app/middleware.rs", "pub fn other() {}").code,
-            "RUSTY-E101"
+            "RUSTY-E111"
         );
         assert_eq!(
             mw(
@@ -1504,7 +1598,7 @@ mod tests {
                 "app/middleware.rs",
                 &format!("{matcher}\n{ok_fn}"),
             );
-            assert_eq!(e.code, "RUSTY-E102", "{matcher}: {e}");
+            assert_eq!(e.code, "RUSTY-E112", "{matcher}: {e}");
         }
     }
 

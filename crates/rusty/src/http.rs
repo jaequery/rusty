@@ -289,14 +289,14 @@ impl Request {
     /// A name that is not a header token, a value with a line break or another control
     /// character, and headers the framework owns (`set-cookie`: use [`Request::set_cookie`],
     /// `content-length`, `transfer-encoding`, `connection`, ...) are dropped with
-    /// `RUSTY-E104`. The header replaces one of the same name the route set, except
+    /// `RUSTY-E114`. The header replaces one of the same name the route set, except
     /// `vary`, whose values are merged.
     pub fn set_response_header(&self, name: impl Into<String>, value: impl Into<String>) {
         crate::stream::note(|n| n.uncacheable = true);
         let (name, value) = (name.into(), value.into());
         if let Err(why) = crate::middleware::check_response_header(&name, &value) {
             eprintln!(
-                "rusty: [RUSTY-E104] response header `{}` was not set: {why}",
+                "rusty: [RUSTY-E114] response header `{}` was not set: {why}",
                 name.escape_debug()
             );
             return;

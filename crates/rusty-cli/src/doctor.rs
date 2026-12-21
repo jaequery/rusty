@@ -1,5 +1,6 @@
 //! `rusty doctor [--json]`: a read-only health check of the toolchain, the Tailwind
-//! binary, the project layout, the routes and the build. Exit 0 when nothing failed.
+//! binary, the project layout, the routes, the JS pipeline (esbuild binary and package
+//! manager, when the project has `js/` or npm dependencies) and the build. Exit 0 when nothing failed.
 //!
 //! JSON report: `{"ok": bool, "version": .., "root": path|null, "checks": [{"name", "status"
 //! ("ok" | "warn" | "fail" | "skip"), "message", "diagnostic": {code, file, line, hint, docs}|null}]}`.
@@ -11,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::diag::Diagnostic;
 use crate::tailwind::{self, BinaryStatus};
-use crate::{project, routes, Result};
+use crate::{esbuild, js, npm, project, routes, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -126,6 +127,97 @@ fn tailwind_binary() -> Check {
     }
 }
 
+/// The pinned esbuild binary, when the project has `js/` entries.
+fn esbuild_binary(root: &Path) -> Check {
+    let name = "esbuild";
+    if js::entries(root).map_or(true, |e| e.is_empty()) {
+        return check(name, Status::Skip, "no js/ entries to bundle");
+    }
+    match esbuild::inspect() {
+        Ok(BinaryStatus::Verified(path)) => check(
+            name,
+            Status::Ok,
+            format!(
+                "esbuild {} at {} (checksum verified)",
+                esbuild::VERSION,
+                path.display()
+            ),
+        ),
+        Ok(BinaryStatus::Override(path, true)) => check(
+            name,
+            Status::Ok,
+            format!(
+                "RUSTY_ESBUILD_BIN={} (not checksum-verified)",
+                path.display()
+            ),
+        ),
+        Ok(BinaryStatus::Override(path, false)) => failed(
+            name,
+            Diagnostic::from_message(&format!(
+                "[RUSTY-E103] RUSTY_ESBUILD_BIN={} does not exist",
+                path.display()
+            )),
+        ),
+        Ok(BinaryStatus::Missing(path)) => check(
+            name,
+            Status::Warn,
+            format!(
+                "esbuild {} is not downloaded yet ({}); the next `rusty dev` or `rusty build` downloads it",
+                esbuild::VERSION,
+                path.display()
+            ),
+        ),
+        Ok(BinaryStatus::BadChecksum(path, expected, actual)) => failed(
+            name,
+            Diagnostic::from_message(&format!(
+                "[RUSTY-E104] {} failed its checksum: expected {expected}, got {actual}",
+                path.display()
+            )),
+        ),
+        Err(e) => failed(name, Diagnostic::from_message(&e)),
+    }
+}
+
+/// The package manager, when `package.json` declares dependencies.
+fn package_manager(root: &Path) -> Check {
+    let name = "packages";
+    if !npm::has_dependencies(root) {
+        return check(name, Status::Skip, "no npm dependencies in package.json");
+    }
+    let lock = npm::lockfile(root);
+    match npm::detect(root) {
+        Ok(m) => {
+            let version = m.version().unwrap_or_default();
+            match lock {
+                Some((_, path)) => check(
+                    name,
+                    Status::Ok,
+                    format!(
+                        "{} {version}; installs from {}",
+                        m.name(),
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                ),
+                None => check(
+                    name,
+                    Status::Warn,
+                    format!(
+                        "{} {version}; no lockfile yet: the next build writes {}, commit it",
+                        m.name(),
+                        m.lockfile()
+                    ),
+                ),
+            }
+        }
+        Err(e) if root.join("node_modules").is_dir() => check(
+            name,
+            Status::Warn,
+            format!("{e}; bundling uses the existing node_modules/"),
+        ),
+        Err(e) => failed(name, Diagnostic::from_message(&e)),
+    }
+}
+
 /// Layout and routes: everything doctor checks without running cargo.
 pub fn inspect_project(root: &Path) -> Vec<Check> {
     let mut checks = Vec::new();
@@ -209,6 +301,8 @@ pub fn checks() -> (Option<std::path::PathBuf>, Vec<Check>) {
     };
     checks.push(check("project", Status::Ok, root.display().to_string()));
     checks.extend(inspect_project(&root));
+    checks.push(esbuild_binary(&root));
+    checks.push(package_manager(&root));
     let blocked = checks.iter().any(|c| c.status == Status::Fail);
     if blocked {
         checks.push(check(

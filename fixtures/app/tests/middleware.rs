@@ -95,7 +95,7 @@ async fn rewrite_serves_another_route_under_the_same_url() {
     let html = get("/mw/post").await.body_text();
     assert!(html.contains("<h2>Post from middleware</h2>"), "{html}");
 
-    // Not a path on this site: RUSTY-E103, a 500 from error.rs.
+    // Not a path on this site: RUSTY-E113, a 500 from error.rs.
     let res = get("/mw/escape").await;
     assert_eq!(res.status_code(), 500);
     assert!(!res.body_text().contains("evil.example"));

@@ -98,16 +98,22 @@ pub(crate) fn is_nav(req: &Request) -> bool {
 pub(crate) struct Scripts {
     /// The islands loader, for pages that render a `<rusty-island>`.
     pub(crate) islands: Option<IslandAssets>,
+    /// The bundled JS modules, for the JS islands loader on pages that render a `<rusty-js>`.
+    pub(crate) js: &'static [crate::js::JsModule],
     /// The client navigation runtime, for every page.
     pub(crate) nav: bool,
 }
 
 impl Scripts {
-    /// The scripts to add to a page; `has_island` says whether it rendered an island.
-    pub(crate) fn tail(&self, has_island: bool) -> String {
+    /// The scripts to add to a page; `has_island` / `has_js` say whether it rendered an
+    /// island / a JS island.
+    pub(crate) fn tail(&self, has_island: bool, has_js: bool) -> String {
         let mut out = String::new();
         if let Some(assets) = self.islands.as_ref().filter(|_| has_island) {
             out.push_str(&crate::island::loader_script(assets));
+        }
+        if has_js {
+            out.push_str(&crate::js::loader_script(self.js));
         }
         if self.nav {
             out.push_str(&script_tag());
@@ -117,7 +123,10 @@ impl Scripts {
 
     /// Adds the scripts to a complete page: before the last `</body>`, else at the end.
     pub(crate) fn inject(&self, html: &mut String) {
-        let tail = self.tail(html.contains("<rusty-island"));
+        let tail = self.tail(
+            html.contains("<rusty-island"),
+            html.contains(crate::js::MARKER),
+        );
         if tail.is_empty() {
             return;
         }
@@ -229,6 +238,7 @@ mod tests {
         let mut html = "<html><body><p>x</p></body></html>".to_string();
         Scripts {
             islands: None,
+            js: &[],
             nav: true,
         }
         .inject(&mut html);

@@ -1,0 +1,8 @@
+{
+  "name": "{{name}}",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "chart.js": "^4.6.3"
+  }
+}

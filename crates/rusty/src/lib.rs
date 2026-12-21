@@ -44,6 +44,7 @@ mod dev;
 mod error;
 mod http;
 mod island;
+mod js;
 mod markdown;
 mod metadata;
 mod middleware;
@@ -72,6 +73,7 @@ pub use dev::{dev_status, DevStatus};
 pub use error::{Error, Result};
 pub use http::{IntoResponse, Json, Method, Request, Response};
 pub use island::{Event, IslandAssets, ISLANDS_URL_PREFIX};
+pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
 pub use markdown::html_to_markdown;
 pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
 pub use middleware::{IntoNext, Middleware, MiddlewareFn, Next};
@@ -93,8 +95,8 @@ pub use native::run;
 pub mod prelude {
     pub use crate::{
         component, effect, island, json, memo, raw, signal, suspense, view, Component, Cookie,
-        Error, Event, Icon, IntoResponse, IntoView, Json, Memo, Metadata, Method, Next, OpenGraph,
-        Request, Response, Result, SameSite, Signal, Twitter, View,
+        Error, Event, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata, Method, Next,
+        OpenGraph, Request, Response, Result, SameSite, Signal, Twitter, View,
     };
 }
 

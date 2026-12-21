@@ -45,6 +45,7 @@ pub const DOCS: &[Doc] = &[
     doc!("middleware", "Core", "Middleware", "app/middleware.rs runs before routes: auth gates, redirects, rewrites and response headers, with a MATCHER."),
     doc!("navigation", "Core", "Navigation", "Client navigation by default: links swap pages in place, shared layouts and islands keep their state, prefetch on hover."),
     doc!("islands", "Core", "Islands", "Interactive components compiled to WebAssembly and hydrated in the browser."),
+    doc!("js-islands", "Core", "JS islands and npm", "Browser npm packages with rusty add, bundled by a pinned esbuild and mounted with <JsIsland>."),
     doc!("styling", "Build", "Styling with Tailwind", "Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoint and matching a site's look."),
     doc!("database", "Build", "Database", "rusty::db: one async API over SQLite natively and Cloudflare D1 on Workers, with plain SQL migrations."),
     doc!("deploying", "Build", "Deploying", "Ship to Fredrin hosting on Cloudflare Workers, or run the native server in Docker."),

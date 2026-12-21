@@ -31,6 +31,7 @@ Build
 
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 
@@ -113,7 +114,7 @@ pub async fn POST(req: Request) -> Result<(u16, Json<rusty::serde_json::Value>)>
 Styling with Tailwind](/docs/styling)
 [Next →
 
-Static generation](/docs/static-export)
+Testing](/docs/testing)
 
 On this page
 

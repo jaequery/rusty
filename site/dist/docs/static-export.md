@@ -31,6 +31,7 @@ Build
 
 - [Styling with Tailwind](/docs/styling)
 - [Database](/docs/database)
+- [Testing](/docs/testing)
 - [Static generation](/docs/static-export)
 - [Deploying](/docs/deploying)
 
@@ -122,7 +123,7 @@ A page that does not answer `200` (a listed slug with no post, a middleware redi
 
 [← Previous
 
-Database](/docs/database)
+Testing](/docs/testing)
 [Next →
 
 Deploying](/docs/deploying)

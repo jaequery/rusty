@@ -35,6 +35,10 @@ crates/
     src/session.rs  `rusty::session`: `Session`, cookie store, `SessionStore` trait, `DbStore` (`rusty_sessions`)
     src/auth.rs     `rusty::auth::{hash_password, verify_password}` (Argon2id) behind the `auth` feature
     src/middleware.rs `Next`, `IntoNext`, `Middleware` (MATCHER), rewrite target checks
+    src/test/       `rusty::test` behind the `test` feature (native only): `TestApp` client (cookie jar, CSRF via
+                    `csrf::test_token`, redirects), `TestResponse` assertions, html.rs (tree + CSS selectors on the
+                    markdown tokenizer), snapshot.rs (`assert_snapshot!`, masking, diff); `test::db()` uses
+                    `db::testing` (a per-thread in-memory SQLite that `rusty::db::db()` returns)
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
     src/export.rs   `rusty::export` (not wasm32): `prerender` into the page cache, `render`/`export` static files
@@ -44,10 +48,13 @@ crates/
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
     src/typed.rs    typed routes: the generated `routes` module, `rusty_routes.txt`, RUSTY-E133, the link lint
   rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers|--static],
-                    start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove
+                    start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove,
+                    test
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
+    src/test.rs     `rusty test [--json]`: `cargo test --no-run` (coded build errors), then `cargo test`; parses
+                    libtest output into diagnostics (`RUSTY-E140`, or the code the panic starts with)
     src/docker.rs   `rusty docker [--json]`: prints docker build/run for the generated Dockerfile
     src/esbuild.rs  the pinned esbuild (npm registry tarball, SHA-256 per platform, per-user cache)
     src/js.rs       bundles js/ entries into .rusty/js/ (+ manifest.json), parses esbuild errors (E105)
@@ -58,7 +65,8 @@ crates/
     templates/blog/      overlay: content/posts/*.md, src/posts.rs, src/markdown.rs, /blog/[slug]
     templates/api-sqlite/  overlay: migrations/0001_init.sql, src/items.rs, app/api/items/ CRUD
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
-scripts/check-templates.sh   CI: `rusty new` every template, build, serve, GET / = 200 plus per-template checks
+scripts/check-templates.sh   CI: `rusty new` every template, build, `rusty test --json` (its tests/app.rs), serve,
+                             GET / = 200 plus per-template checks
 scripts/export-site.sh       `rusty build --static` of site/ into site/dist/ (committed): what Fredrin hosting serves
 bench/              Rusty vs Next.js on the same five pages (bench/rusty: own [workspace]; bench/next: pinned
                     Next.js); bench/run.sh → bench/results/latest.{json,md}, shown on /docs/benchmarks.
@@ -301,6 +309,20 @@ utilities, and fill it with the person's own content.
      precedence); `export::export` writes only when there is no problem (`RUSTY-E121` structural or a
      visitor read, `RUSTY-E122` bad param sets, `RUSTY-E123` non-200, `RUSTY-E124` unsafe or unwritable `--out`).
 
+17. Test kit (`crates/rusty/src/test/`, feature `test`, `cfg(not(wasm32))`; `crates/rusty-cli/src/test.rs`):
+   - `rusty::test::app(app())` → `TestApp`; requests (`TestRequest`, `IntoFuture`) go through
+     `App::handle_stream(..).collect()` with `Host: localhost`, the jar's cookies, and for unsafe methods a CSRF
+     token minted by `csrf::test_token` (a real signed cookie + masked token; the `_rusty_csrf` field for
+     `.form`, `x-rusty-csrf` otherwise). It sets `RUSTY_SECRET` to `TEST_SECRET` when the process has none.
+     No async runtime inside: tests use `#[tokio::test]`.
+   - Assertion failures panic with `RUSTY-E142` (`#[track_caller]`, so the location is the test's line),
+     bad selectors `RUSTY-E143`, snapshots `RUSTY-E141`. `assert_snapshot!` names files
+     `tests/snapshots/<test file>__<fn>.snap.html` from the type name of a fn item defined in the macro.
+   - `test::db()` pushes an in-memory SQLite (migrations applied) on a thread-local stack in `db::testing`;
+     `db::db()` checks it first. Dropping the `TestDb` pops it.
+   - Templates ship `tests/app.rs` and get `{{rusty_test_dep}}` (`rusty` with `features = ["test"]`) plus
+     `tokio` under `[dev-dependencies]`.
+
 ## Rules
 
 - Stable Rust only. Before every commit, run and pass:
@@ -328,8 +350,9 @@ utilities, and fill it with the person's own content.
   component API (`use_state`, `use_effect`, `use_memo`, `use_ref`, `use_reducer`, `Deps`/`Mount`, `key=`),
   typed routes (the generated `routes` module and its naming, `XParams` structs, `href!`, `Href`,
   `FromRequest`, `$OUT_DIR/rusty_routes.txt`, `RUSTY_ROUTES_TABLE`),
-  and middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
-  `Request::matches`, the `middleware` key of `/_rusty/routes.json`), and static generation
+  middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
+  `Request::matches`, the `middleware` key of `/_rusty/routes.json`), the test kit (`rusty::test`,
+  `assert_snapshot!`, the snapshot file names and masks, `RUSTY_UPDATE_SNAPSHOTS`), and static generation
   (`generate_static_params`, `Params`, `rusty::export`, the `--prerender`/`--export` binary flags,
   `.rusty/cache`, `rusty build --static` and its file layout, `static_params` in routes.json). Change them deliberately and update
   both AGENTS.md files.
@@ -346,7 +369,7 @@ utilities, and fill it with the person's own content.
   `rusty:submit` / `rusty:navigate` / `rusty:action` events, `aria-busy`/`data-pending` on pending forms, the
   `x-rusty-location` header and `window.rusty.{navigate,prefetch,render}`.
 - Public surfaces also include `/llms.txt`, the `/_rusty/routes.json` shape (`kind`: page/route/layout),
-  the `--json` outputs of `rusty build|dev|routes|doctor` and the diagnostic JSON shape.
+  the `--json` outputs of `rusty build|dev|routes|doctor|test` and the diagnostic JSON shape.
 - `rusty capture` must never copy content: no page text (only lengths), no downloaded images, logos or
   fonts, no cookies, and `robots.txt` is obeyed unless `--respect-robots=false`.
 - Never log cookie values, session data or secrets (`Cookie`, `Keys` and `Session` redact `Debug`). Secrets
@@ -376,6 +399,11 @@ utilities, and fill it with the person's own content.
 
 ## Tests
 
+- `fixtures/app/tests/test_kit.rs`: `rusty::test` itself (requests, the jar across requests, forms with CSRF,
+  redirects, selectors, failure messages, snapshot masking and mismatches, a fresh DB per test; snapshots
+  in `fixtures/app/tests/snapshots/`). The first tests of `fixtures/app/tests/app.rs` use the kit too.
+  `crates/rusty/src/test/{html,snapshot}.rs` and `crates/rusty-cli/src/test.rs` have unit tests (selectors,
+  masking, diff, libtest parsing).
 - `crates/rusty/tests/view.rs`: the `view!` macro, components and escaping.
 - `crates/rusty/tests/href_ui.rs`: trybuild UI tests of `href!` (`tests/ui/href/`: a pass case and the
   `RUSTY-E130..E132` errors against a fixed `routes.txt`); regenerate `.stderr` with `TRYBUILD=overwrite`.

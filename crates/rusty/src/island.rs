@@ -214,7 +214,7 @@ pub fn render_keyed<C: crate::Component, K: Display>(key: K, component: C) -> Vi
 }
 
 /// A `for` loop in `view!` whose items have no `key=`: warns once per loop in the browser
-/// console when it renders inside an island (`RUSTY-V021`).
+/// console when it renders inside an island (`RUSTY-V022`).
 #[doc(hidden)]
 #[inline]
 pub fn unkeyed_list(site: &'static str) {
@@ -233,7 +233,7 @@ pub fn unkeyed_list(site: &'static str) {
         });
         if first {
             web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(&format!(
-                "[RUSTY-V021] the `for` loop at {site} renders items without `key=` inside an island: \
+                "[RUSTY-V022] the `for` loop at {site} renders items without `key=` inside an island: \
                  they are matched by position, so adding, removing or reordering them can move DOM \
                  state (focus, typed text) and component state between rows. Add a stable key: \
                  `<li key={{item.id}}>`"

@@ -1,0 +1,42 @@
+name: bench
+
+# Rusty vs Next.js (bench/run.sh). Manual only: shared runners are too noisy to publish
+# from, so the committed results come from a quieter machine. This run is for spotting
+# regressions; download the artifact to read it.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Measured runs per page
+        default: "3"
+      duration:
+        description: Seconds of load per page and run
+        default: "10"
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            bench/rusty
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: bench/run.sh
+        env:
+          RUNS: ${{ inputs.runs }}
+          DURATION: ${{ inputs.duration }}
+          OUT: bench-results
+          MACHINE_NOTES: GitHub Actions ubuntu-latest runner (shared, noisy).
+        run: bench/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench-results/

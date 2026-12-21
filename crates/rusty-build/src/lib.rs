@@ -129,6 +129,22 @@ pub struct Route {
     pub error: Option<String>,
     /// For pages: the cache constants it exports (`REVALIDATE`, `DYNAMIC`).
     pub cache: CacheConsts,
+    /// For pages: the Server Actions it exports (`action`, `#[action]` fns).
+    pub actions: Vec<ActionSig>,
+}
+
+/// A Server Action in `page.rs`: `pub async fn action(req: &Request)` (the default) or an
+/// `#[action]` fn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionSig {
+    /// `""` for `action`, else the fn name (posted to as `?/name`).
+    pub name: String,
+    /// The fn name.
+    pub func: String,
+    /// Its signature.
+    pub sig: FnSig,
+    /// `false` with `#[action(csrf = false)]`.
+    pub csrf: bool,
 }
 
 /// The segment config a `page.rs` exports for the page cache.
@@ -502,6 +518,7 @@ fn scan_dir(
             revalidate: find_const(&page, &rel, "REVALIDATE")?,
             dynamic: find_const(&page, &rel, "DYNAMIC")?,
         };
+        let actions = find_actions(&page, &rel)?;
         scan.routes.push(Route {
             path: path.clone(),
             kind: Kind::Page,
@@ -514,6 +531,7 @@ fn scan_dir(
             metadata,
             error: error.clone(),
             cache,
+            actions,
         });
     }
     if route.is_file() {
@@ -544,6 +562,7 @@ fn scan_dir(
             metadata: None,
             error: None,
             cache: CacheConsts::default(),
+            actions: Vec::new(),
         });
     }
 
@@ -696,6 +715,108 @@ fn find_fn(
     Ok(None)
 }
 
+/// The Server Actions of a `page.rs`: `pub [async] fn action(..)` and every fn marked
+/// `#[action]` / `#[rusty::action]`. Each must be `pub` (`RUSTY-E004`) and take no argument
+/// or `req: &Request` (`RUSTY-E009`); the attribute takes nothing or `csrf = <bool>`
+/// (`RUSTY-E019`). A file that does not parse has none (rustc reports the syntax error).
+fn find_actions(path: &Path, rel: &str) -> Result<Vec<ActionSig>, BuildError> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| err("RUSTY-E099", rel, 0, format!("cannot read: {e}")))?;
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in file.items {
+        let syn::Item::Fn(f) = item else { continue };
+        let attr = f.attrs.iter().find(|a| {
+            a.path()
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == "action")
+        });
+        let func = f.sig.ident.to_string();
+        if attr.is_none() && func != "action" {
+            continue;
+        }
+        let line = f.sig.ident.span().start().line;
+        if !matches!(f.vis, syn::Visibility::Public(_)) {
+            return Err(err(
+                "RUSTY-E004",
+                rel,
+                line,
+                format!("`fn {func}` is a Server Action and must be public: write `pub async fn {func}`"),
+            ));
+        }
+        let args = f.sig.inputs.len();
+        if args > 1 {
+            return Err(err(
+                "RUSTY-E009",
+                rel,
+                line,
+                format!("`{func}` takes {args} argument(s); a Server Action takes `()` or `(req: &Request)`"),
+            ));
+        }
+        let csrf = match attr {
+            None => true,
+            Some(a) => action_csrf(a).ok_or_else(|| {
+                err(
+                    "RUSTY-E019",
+                    rel,
+                    a.path()
+                        .segments
+                        .last()
+                        .map_or(line, |s| s.ident.span().start().line),
+                    format!("`#[action]` on `{func}` takes no arguments or `csrf = false`"),
+                )
+            })?,
+        };
+        out.push(ActionSig {
+            name: if func == "action" {
+                String::new()
+            } else {
+                func.clone()
+            },
+            func,
+            sig: FnSig {
+                is_async: f.sig.asyncness.is_some(),
+                args,
+            },
+            csrf,
+        });
+    }
+    Ok(out)
+}
+
+/// The `csrf` setting of an `#[action]` / `#[action(csrf = <bool>)]` attribute.
+fn action_csrf(attr: &syn::Attribute) -> Option<bool> {
+    match &attr.meta {
+        syn::Meta::Path(_) => Some(true),
+        syn::Meta::List(list) => {
+            let nv: syn::MetaNameValue = syn::parse2(list.tokens.clone()).ok()?;
+            match (&nv.value, nv.path.is_ident("csrf")) {
+                (
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Bool(b),
+                        ..
+                    }),
+                    true,
+                ) => Some(b.value),
+                _ => None,
+            }
+        }
+        syn::Meta::NameValue(_) => None,
+    }
+}
+
+/// The methods a route answers, as listed in the route table.
+fn route_methods(route: &Route) -> Vec<String> {
+    match route.kind {
+        Kind::Page if route.actions.is_empty() => vec!["GET".into(), "HEAD".into()],
+        Kind::Page => vec!["GET".into(), "HEAD".into(), "POST".into()],
+        Kind::Api => route.methods.iter().map(|(m, _)| m.clone()).collect(),
+    }
+}
+
 /// Whether `path` exports the cache constant `name` (`REVALIDATE` or `DYNAMIC`). It must
 /// be a `pub const`; anything else named so is `RUSTY-E090`. A file that does not parse
 /// reports `false` (rustc reports the syntax error).
@@ -761,33 +882,25 @@ pub fn routes_json(scan: &Scan) -> String {
         ));
     }
     for route in &scan.routes {
-        let (kind, rank, methods, is_async) = match route.kind {
-            Kind::Page => (
-                "page",
-                1,
-                vec!["GET".to_string(), "HEAD".to_string()],
-                route.page.as_ref().is_some_and(|s| s.is_async),
-            ),
-            Kind::Api => (
-                "route",
-                2,
-                route.methods.iter().map(|(m, _)| m.clone()).collect(),
-                route.methods.iter().any(|(_, s)| s.is_async),
-            ),
+        let methods = route_methods(route);
+        let (kind, rank, is_async) = match route.kind {
+            Kind::Page => ("page", 1, route.page.as_ref().is_some_and(|s| s.is_async)),
+            Kind::Api => ("route", 2, route.methods.iter().any(|(_, s)| s.is_async)),
         };
-        entries.push((
-            route.path.clone(),
-            rank,
-            json!({
-                "path": route.path,
-                "kind": kind,
-                "methods": methods,
-                "params": route.params,
-                "file": route.file,
-                "layouts": route.layouts,
-                "async": is_async,
-            }),
-        ));
+        let mut entry = json!({
+            "path": route.path,
+            "kind": kind,
+            "methods": methods,
+            "params": route.params,
+            "file": route.file,
+            "layouts": route.layouts,
+            "async": is_async,
+        });
+        if !route.actions.is_empty() {
+            // The fn names; `action` is a plain POST, the others `POST ?/<name>`.
+            entry["actions"] = json!(route.actions.iter().map(|a| &a.func).collect::<Vec<_>>());
+        }
+        entries.push((route.path.clone(), rank, entry));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let special = |f: &Option<(FnSig, PathBuf)>, name: &str| {
@@ -917,15 +1030,10 @@ pub fn codegen(scan: &Scan) -> String {
 
     for (i, route) in scan.routes.iter().enumerate() {
         let module = module_for(&route.abs);
-        let (methods, is_async): (Vec<String>, bool) = match route.kind {
-            Kind::Page => (
-                vec!["GET".into(), "HEAD".into()],
-                route.page.as_ref().is_some_and(|s| s.is_async),
-            ),
-            Kind::Api => (
-                route.methods.iter().map(|(m, _)| m.clone()).collect(),
-                route.methods.iter().any(|(_, s)| s.is_async),
-            ),
+        let methods = route_methods(route);
+        let is_async = match route.kind {
+            Kind::Page => route.page.as_ref().is_some_and(|s| s.is_async),
+            Kind::Api => route.methods.iter().any(|(_, s)| s.is_async),
         };
         let _ = writeln!(
             infos,
@@ -1009,6 +1117,28 @@ pub fn codegen(scan: &Scan) -> String {
                         page,
                         ".with_cache(::rusty::cache::Policy::new({revalidate}, {dynamic}))"
                     );
+                }
+                if !route.actions.is_empty() {
+                    let mut entries = Vec::new();
+                    for (k, a) in route.actions.iter().enumerate() {
+                        let _ = writeln!(fns, "    fn action{i}_{k}<'a>(req: &'a ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::ActionResult>> {{");
+                        let _ = writeln!(
+                            fns,
+                            "        ::std::boxed::Box::pin(async move {{ let _ = req; ::rusty::IntoActionResult::into_action_result({}) }})\n    }}",
+                            call(&module, &a.func, &a.sig, &["req"])
+                        );
+                        entries.push(format!(
+                            "::rusty::Action {{ name: {:?}, run: action{i}_{k}, csrf: {} }}",
+                            a.name, a.csrf
+                        ));
+                    }
+                    let _ = writeln!(
+                        fns,
+                        "    static ACTIONS{i}: [::rusty::Action; {}] = [{}];",
+                        entries.len(),
+                        entries.join(", ")
+                    );
+                    let _ = write!(page, ".with_actions(&ACTIONS{i})");
                 }
                 let _ = writeln!(handlers, "            ::rusty::Handler::Page({page}),");
             }
@@ -1324,6 +1454,63 @@ mod tests {
         let t = TempApp::new("badname");
         t.file("app/hello world/page.rs", PAGE);
         assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E008");
+    }
+
+    #[test]
+    fn finds_server_actions() {
+        let t = TempApp::new("actions");
+        t.file(
+            "app/items/page.rs",
+            "pub fn page() -> View { todo!() }\n\
+             pub async fn action(req: &Request) -> ActionResult { todo!() }\n\
+             #[action] pub fn create() -> ActionResult { todo!() }\n\
+             #[rusty::action(csrf = false)] pub async fn hook(req: &Request) -> ActionResult { todo!() }\n\
+             pub fn helper() {}",
+        );
+        let scan = scan(&t.0).unwrap();
+        let names: Vec<(&str, bool)> = scan.routes[0]
+            .actions
+            .iter()
+            .map(|a| (a.name.as_str(), a.csrf))
+            .collect();
+        assert_eq!(names, [("", true), ("create", true), ("hook", false)]);
+        let code = codegen(&scan);
+        assert!(
+            code.contains("static ACTIONS0: [::rusty::Action; 3]"),
+            "{code}"
+        );
+        assert!(code.contains("m0::action(req).await"), "{code}");
+        assert!(code.contains("m0::create()"), "{code}");
+        assert!(code.contains("csrf: false"), "{code}");
+        assert!(code.contains(".with_actions(&ACTIONS0)"), "{code}");
+        assert!(code.contains("\"POST\""), "{code}");
+        assert!(routes_json(&scan).contains("\"actions\""));
+    }
+
+    #[test]
+    fn reports_bad_actions() {
+        let t = TempApp::new("action-private");
+        t.file(
+            "app/page.rs",
+            "pub fn page() -> View { todo!() }\n#[action]\nasync fn save() {}",
+        );
+        let e = scan(&t.0).unwrap_err();
+        assert_eq!((e.code, e.line), ("RUSTY-E004", 3));
+
+        let t = TempApp::new("action-arity");
+        t.file(
+            "app/page.rs",
+            "pub fn page() -> View { todo!() }\npub async fn action(a: &Request, b: u8) {}",
+        );
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E009");
+
+        let t = TempApp::new("action-attr");
+        t.file(
+            "app/page.rs",
+            "pub fn page() -> View { todo!() }\n#[action(csrf = \"no\")]\npub async fn save() {}",
+        );
+        let e = scan(&t.0).unwrap_err();
+        assert_eq!((e.code, e.line), ("RUSTY-E019", 2));
     }
 
     #[test]

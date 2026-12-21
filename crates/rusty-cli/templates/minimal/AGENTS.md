@@ -71,6 +71,7 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 | `app/_lib/...` | not routed (folders starting with `_` are private) |
 | `app/**/layout.rs` | wraps every page in that folder and below, outermost first |
 | `app/api/**/route.rs` | API handlers: `GET`, `POST`, `PUT`, `PATCH`, `DELETE` (and `HEAD`, `OPTIONS`) |
+| `action` / `#[action]` fns in `page.rs` | Server Actions: `POST` to the page (`?/name` for named ones), see "Forms and Server Actions" |
 | `app/not_found.rs` | the 404 page (inside the root layout) |
 | `app/**/error.rs` | shown when a page at or below that folder fails (inside the layouts at or above it), and in place of a failed `<Suspense>` section (without layouts). The nearest one wins. |
 
@@ -107,6 +108,10 @@ pub fn page(err: &Error) -> View                     // or page(req: &Request, e
 pub fn metadata() -> Metadata
 pub async fn metadata(req: &Request) -> Result<Metadata>
 
+// page.rs may also export Server Actions (see "Forms and Server Actions"):
+pub async fn action(req: &Request) -> ActionResult   // a plain POST to the page
+#[action] pub async fn create(req: &Request) -> Result<ActionResult>   // POST ?/create
+
 // page.rs may also export cache settings (see "Caching"):
 pub const REVALIDATE: Option<u64> = Some(60);       // seconds; None = not cached
 pub const DYNAMIC: rusty::cache::Dynamic = rusty::cache::Dynamic::Auto;
@@ -120,7 +125,8 @@ Route handlers return anything that implements `IntoResponse`: `Response`, `Json
 `{"error":{"status":..,"message":..}}`).
 
 `Request` gives `method()`, `path()`, `param(name)`, `query_param(name)`, `header(name)`, `cookie(name)`,
-`cookies()`, `body()`, `text()`, `json::<T>()`, `manifest()` (the route table), and `set_cookie(Cookie)`,
+`cookies()`, `body()`, `text()`, `json::<T>()`, `form::<T>()`, `form_fields()`, `multipart()`,
+`action_data()`, `manifest()` (the route table), and `set_cookie(Cookie)`,
 `signed_cookie(name)`, `encrypted_cookie(name)` and `session().await` (see "Cookies and sessions").
 `Response` has `html`, `text`, `json`, `redirect`, `new(status)`, `.status(n)`, `.header(k, v)`
 (replaces), `.append_header(k, v)`, `.set_cookie(Cookie)` and `.delete_cookie(name)`.
@@ -514,6 +520,101 @@ pub async fn page(req: &Request) -> Result<View> {
 an Argon2id PHC string to store; `rusty::auth::verify_password(&pw, &hash)` returns `bool`. Never store or log
 plain passwords, and call `session.regenerate_id()?` after a successful sign-in.
 
+## Forms and Server Actions
+
+A form posts to its page; a Rust function in that `page.rs` handles it (Next.js Server Actions, SvelteKit
+form actions). It works with JavaScript off (normal POST, then a `303` redirect or the re-rendered page) and,
+with the navigation script, without a page reload.
+
+```rust
+// app/items/new/page.rs
+use rusty::prelude::*;
+use rusty::form::{field_error, invalid, value};
+
+#[derive(serde::Deserialize)]
+struct NewItem {
+    title: String,
+    #[serde(default)]
+    urgent: bool,            // a checkbox: absent when unchecked, so `default`
+}
+
+pub fn page(req: &Request) -> View {
+    let data = req.action_data();   // Some(..) when an action re-rendered this page
+    view! {
+        <form method="post">
+            <input name="title" value={value(data, "title")} aria-invalid={invalid(data, "title")}
+                aria-describedby="title-error" />
+            {field_error(data, "title")}
+            <label><input type="checkbox" name="urgent" />" Urgent"</label>
+            <button>"Add"</button>
+        </form>
+    }
+}
+
+/// A plain `POST /items/new`.
+pub async fn action(req: &Request) -> Result<ActionResult> {
+    let item: NewItem = req.form()?;
+    let mut errors = FieldErrors::new();
+    errors.check("title", !item.title.trim().is_empty(), "Give it a title");
+    if !errors.is_empty() {
+        return Ok(ActionResult::invalid(errors));        // 422, the page again with errors + values
+    }
+    // ... save it, then
+    rusty::cache::revalidate_path("/items");              // if /items is cached
+    Ok(ActionResult::redirect("/items"))                  // 303
+}
+
+/// `POST /items/new?/archive` (or a `_action=archive` field / button `name="_action" value="archive"`).
+#[action]
+pub async fn archive(req: &Request) -> Result<ActionResult> { Ok(ActionResult::ok().message("Archived")) }
+```
+
+- **Discovery.** `rusty-build` finds `pub [async] fn action` and every fn marked `#[action]` in `page.rs`.
+  Each must be `pub` (`RUSTY-E004`) and take `()` or `(req: &Request)` (`RUSTY-E009`). They live in
+  `page.rs`, next to the page they re-render, because a failed submission shows that same page with the
+  errors. A page with actions answers `POST` (others still answer `405`); an unknown `?/name` is `404`
+  (`RUSTY-E018`). `rusty routes --json` lists them under `actions`.
+- **Results** (`ActionResult`): `redirect(path)` → `303 See Other`; `invalid(errors)` → the page again with
+  `422`; `fail(status, errors)`; `ok()` → the page again with `200` and `data.ok == true`; `.message(..)`
+  and `.data(&value)` add to a re-render; `json(&value)` or `response(Response)` answer as is. An `Err`
+  renders the nearest `error.rs`. Return `Result<ActionResult>` to use `?`.
+- **Re-rendering.** The page reads `req.action_data()`: `values` (the submitted text fields, so inputs keep
+  what was typed; do not fill passwords back in), `errors`, `message`, `ok`, `data`. Helpers in
+  `rusty::form`: `value(data, name)`, `invalid(data, name)` (for `aria-invalid`) and `field_error(data, name)`
+  (`<p id="name-error" class="field-error" role="alert" data-rusty-error="name">`). A re-render is never
+  cached.
+- **Parsing.** `req.form::<T>()` deserializes urlencoded or multipart text fields with serde (the query for
+  `GET`): repeated names fill a `Vec`, `on`/`true`/`1` is `true`, an empty field is `None` for an `Option`,
+  a missing field needs `#[serde(default)]`. A field that does not parse fails with `400` (`RUSTY-E015`):
+  take numbers as `String` and validate them yourself for friendly messages. `req.form_fields()` gives
+  the raw pairs.
+- **Uploads.** `<form method="post" enctype="multipart/form-data">`, then `req.multipart()?`: `.field(name)`,
+  `.form::<T>()`, `.file(name)`, `.files()`. A `FilePart` has `name()`, `filename()` (last path component,
+  control characters removed: still never a path), `content_type()` (what the client claims),
+  `detected_type()` / `extension()` (from the first bytes: png, jpeg, gif, webp, avif, pdf, zip),
+  `bytes()`, `len()`. An empty file input sends no file. Save it yourself: natively
+  `std::fs::write(dir.join(format!("{id}.{ext}")), file.bytes())` with your own `id`; on Workers put it in R2
+  (`rusty::workers::env().unwrap().bucket("FILES")?.put(key, file.bytes().to_vec()).execute().await`).
+  Never trust the client's name or type.
+- **Limits.** The whole body: `RUSTY_MAX_BODY` (default 10 MiB) → `413` (`RUSTY-E014`), checked by the app
+  and while the native and Workers servers read it. Each file: `RUSTY_MAX_FILE_SIZE` (default 5 MiB) →
+  `413` (`RUSTY-E016`). At most 1000 fields or parts.
+- **Cross-site posts are refused** (`403`, `RUSTY-E017`). Every HTML response gets a hidden
+  `_rusty_csrf` field inside each `<form method="post">` that posts to this site (never in forms to other
+  origins, never in a cached page), and the visitor gets a `__Host-rusty-csrf` cookie (a random token signed
+  with `RUSTY_SECRET`; on `localhost`/`127.0.0.1` it is `rusty-csrf` without `Secure`, since browsers refuse
+  `__Host-` cookies over plain http). An action runs only if the field (or an `x-rusty-csrf` header) matches the cookie,
+  `Origin` (when sent) is this host, and `Sec-Fetch-Site` (when sent) is `same-origin`. You write nothing
+  for it. Needs `RUSTY_SECRET` in production (without it every action is refused). Behind a proxy that
+  rewrites `Host`, forward `X-Forwarded-Host` or list your origins in `RUSTY_ALLOWED_ORIGINS`. A webhook that
+  posts to a page: `#[action(csrf = false)]` (better: a `route.rs`, which is never checked).
+- **No reload with JavaScript on.** POST forms to this site are sent with `fetch`. While pending the form
+  has `aria-busy="true"` and `data-pending` (style it: `form[data-pending] button { opacity: .5 }`), and a
+  second submit is ignored. A redirect becomes a client navigation; a re-render is swapped in place, keeps
+  the scroll position and focuses the first `aria-invalid="true"` field; a JSON answer fires
+  `rusty:action` on the form (`detail: { status, json }`). `data-rusty-reload` on the form submits it
+  normally.
+
 ## Caching (ISR)
 
 Pages are rendered on every request unless `page.rs` opts in. Caching works like Next.js incremental static
@@ -634,8 +735,9 @@ nothing for it: plain `<a href>` and `<form method="get">` are enough.
   `data-rusty-reload`.
 - **Opt out:** `data-rusty-reload` on a link, a form, any element around them, or `<body>` in a layout;
   `rusty::run(app().spa(false))` for the whole app (native).
-- **Forms:** GET forms navigate the same way. Other methods submit normally after a cancelable
-  `rusty:submit` event (`detail: { form, submitter, method, action }`) on the form.
+- **Forms:** GET forms navigate the same way. POST forms to this site submit with `fetch` (see "Forms and
+  Server Actions"), after a cancelable `rusty:submit` event (`detail: { form, submitter, method, action }`)
+  on the form: cancel it to take the submission over yourself.
 - **Scripts** inside swapped-in HTML run again on each visit. Code that must run after every navigation
   listens for `rusty:navigate` on `document` (`detail: { url, status }`). `window.rusty.navigate(url)`
   navigates from JavaScript.
@@ -750,7 +852,7 @@ What differs:
   handler, an effect, a server-only page) panics with `RUSTY-H010`.
 - **Keys.** Give list items a stable `key=` (elements or components). Keyed rows are moved, not rebuilt,
   so focus, caret, typed text and component state stay with their row. A `for` loop rendering unkeyed
-  elements inside an island logs a one-time `RUSTY-V021` warning in the browser console; items are then
+  elements inside an island logs a one-time `RUSTY-V022` warning in the browser console; items are then
   matched by position. Outside islands, `key` renders nothing.
 - **Inputs.** `value={state}` with `on:input` is a controlled input (the live value follows the state);
   without `value` the input keeps what was typed. Focus and the caret survive re-renders.
@@ -925,7 +1027,7 @@ The most common:
 | `RUSTY-H001` | hydration mismatch (browser console): server and browser HTML differ |
 | `RUSTY-H002` | an island's props could not be read back in the browser |
 | `RUSTY-H009` | a component changed the order of its hooks (browser console; H010: a hook outside a render, H011: too many re-renders) |
-| `RUSTY-V021` | a `for` loop in an island renders items without `key=` (browser console warning) |
+| `RUSTY-V022` | a `for` loop in an island renders items without `key=` (browser console warning) |
 
 Every code is listed in the [error index](#error-index) at the end of this file.
 
@@ -1020,6 +1122,8 @@ A missing or empty `title` is `400`. To add a column, add `migrations/0002_<name
 | `RUSTY_WASM_BINDGEN_BIN` | `rusty` | use this wasm-bindgen binary (same version as the `rusty` crate's) instead of downloading one |
 | `RUSTY_WASM_OPT_BIN` | `rusty build` | the `wasm-opt` to run (default: `wasm-opt` on `PATH`, skipped if missing) |
 | `RUSTY_SECRET` | the app (env natively, a Worker secret on Workers) | comma-separated secrets (32+ bytes each, newest first) for signed/encrypted cookies and sessions; `rusty dev` and `rusty preview` make a random one when unset |
+| `RUSTY_MAX_BODY`, `RUSTY_MAX_FILE_SIZE` | the app | largest request body and uploaded file in bytes (`10m` works; default 10 MiB and 5 MiB) |
+| `RUSTY_ALLOWED_ORIGINS` | the app | extra origins (comma-separated, `https://example.com`) whose form posts actions accept |
 | `RUSTY_SESSION_STORE` | the app | `cookie` (default: encrypted cookie) or `db` (`rusty_sessions` table, feature `db`) |
 | `RUSTY_SESSION_MAX_AGE`, `RUSTY_SESSION_IDLE` | the app | session lifetime and idle timeout in seconds (default 30 days and 7 days; idle `0` = off) |
 | `RUSTY_DB` | the app binary, `rusty db migrate` | SQLite file, relative to the project root (default `.rusty/db.sqlite`) |
@@ -1080,6 +1184,30 @@ The port is in use. Fix: stop the other server, or pass `--port 3001`.
 #### RUSTY-E013
 
 No free local port. Fix: free some local ports and run `rusty dev` again.
+
+#### RUSTY-E014
+
+The request body is too large. Fix: send less, or raise RUSTY_MAX_BODY (bytes, or e.g. `20m`; default 10 MiB); on Workers set it as a var.
+
+#### RUSTY-E015
+
+The form could not be read. Fix: post `application/x-www-form-urlencoded` or `multipart/form-data` (UTF-8 text, at most 1000 fields), and make the struct passed to `req.form()` match the fields; read numbers as `String` to validate them yourself.
+
+#### RUSTY-E016
+
+An uploaded file is too large. Fix: upload a smaller file, or raise RUSTY_MAX_FILE_SIZE (bytes, or e.g. `20m`; default 5 MiB) and RUSTY_MAX_BODY with it.
+
+#### RUSTY-E017
+
+A form post was refused as cross-site. Fix: post from a page of this site whose `<form method="post">` the app rendered (it carries `_rusty_csrf`), keep RUSTY_SECRET set and stable, set RUSTY_ALLOWED_ORIGINS behind a proxy that changes Host, or mark a webhook action `#[action(csrf = false)]`.
+
+#### RUSTY-E018
+
+No such Server Action. Fix: post to `?/<name>` of an `#[action]` fn in the page's page.rs, or add `pub async fn action(req: &Request) -> ActionResult` for plain posts.
+
+#### RUSTY-E019
+
+Invalid `#[action]` attribute. Fix: write `#[action]` or `#[action(csrf = false)]`.
 
 #### RUSTY-E020
 
@@ -1415,9 +1543,13 @@ An async island. Fix: islands are synchronous: load data in the page and pass it
 
 #### RUSTY-V021
 
-A list in an island has no keys. Fix: give each item a stable key: `for item in items.iter() { <li key={item.id}>..</li> }` (a browser console warning).
+Invalid #[action]. Fix: put `#[action]` (or `#[action(csrf = false)]`) on a `pub async fn name(req: &Request) -> ActionResult` in page.rs.
 
 #### RUSTY-V022
+
+A list in an island has no keys. Fix: give each item a stable key: `for item in items.iter() { <li key={item.id}>..</li> }` (a browser console warning).
+
+#### RUSTY-V023
 
 `key` without a value. Fix: write `key={item.id}`: a value that identifies the item among its siblings.
 

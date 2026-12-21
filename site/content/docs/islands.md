@@ -51,7 +51,7 @@ for todo in todos.iter().cloned() {
 }
 ```
 
-A `for` loop that renders unkeyed items inside an island logs a one-time `RUSTY-V021` warning. `value={state}` with `on:input` is a controlled input; without `value`, an input keeps what was typed. Re-renders keep focus and the caret.
+A `for` loop that renders unkeyed items inside an island logs a one-time `RUSTY-V022` warning. `value={state}` with `on:input` is a controlled input; without `value`, an input keeps what was typed. Re-renders keep focus and the caret.
 
 ## What differs from React
 

@@ -1,0 +1,7 @@
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 960px; margin: 0 auto; padding: 0 1rem; color: #111; }
+nav { display: flex; gap: 1rem; padding: 1rem 0; border-bottom: 1px solid #ddd; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: .25rem .5rem; border-bottom: 1px solid #eee; }
+.counter { display: inline-flex; gap: 1rem; align-items: center; }
+.counter button { width: 2.5rem; height: 2.5rem; font-size: 1.25rem; }
+footer { margin-top: 2rem; padding: 1rem 0; border-top: 1px solid #ddd; color: #666; }

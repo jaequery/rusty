@@ -39,6 +39,13 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E011", "HOST is not an IP address", "set HOST to an IP address, e.g. `HOST=0.0.0.0` in containers"),
     e("RUSTY-E012", "the port is in use", "stop the other server, or pass `--port 3001`"),
     e("RUSTY-E013", "no free local port", "free some local ports and run `rusty dev` again"),
+    // Forms and Server Actions (rusty, rusty-build).
+    e("RUSTY-E014", "the request body is too large", "send less, or raise RUSTY_MAX_BODY (bytes, or e.g. `20m`; default 10 MiB); on Workers set it as a var"),
+    e("RUSTY-E015", "the form could not be read", "post `application/x-www-form-urlencoded` or `multipart/form-data` (UTF-8 text, at most 1000 fields), and make the struct passed to `req.form()` match the fields; read numbers as `String` to validate them yourself"),
+    e("RUSTY-E016", "an uploaded file is too large", "upload a smaller file, or raise RUSTY_MAX_FILE_SIZE (bytes, or e.g. `20m`; default 5 MiB) and RUSTY_MAX_BODY with it"),
+    e("RUSTY-E017", "a form post was refused as cross-site", "post from a page of this site whose `<form method=\"post\">` the app rendered (it carries `_rusty_csrf`), keep RUSTY_SECRET set and stable, set RUSTY_ALLOWED_ORIGINS behind a proxy that changes Host, or mark a webhook action `#[action(csrf = false)]`"),
+    e("RUSTY-E018", "no such Server Action", "post to `?/<name>` of an `#[action]` fn in the page's page.rs, or add `pub async fn action(req: &Request) -> ActionResult` for plain posts"),
+    e("RUSTY-E019", "invalid `#[action]` attribute", "write `#[action]` or `#[action(csrf = false)]`"),
     // CLI: project and build.
     e("RUSTY-E020", "not inside a Rusty project", "run the command from a directory with Cargo.toml and app/, or create one with `rusty new my-app`"),
     e("RUSTY-E021", "cargo is not installed", "install Rust from https://rustup.rs"),
@@ -137,8 +144,10 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-V018", "an async island", "islands are synchronous: load data in the page and pass it as a prop"),
     e("RUSTY-V019", "#[island] takes no arguments", "write `#[island]` on its own"),
     e("RUSTY-V020", "<JsIsland> misuse", "write `<JsIsland module=\"chart\" props={data} class=\"..\">fallback</JsIsland>`: `module` is required"),
-    e("RUSTY-V021", "a list in an island has no keys", "give each item a stable key: `for item in items.iter() { <li key={item.id}>..</li> }` (a browser console warning)"),
-    e("RUSTY-V022", "`key` without a value", "write `key={item.id}`: a value that identifies the item among its siblings"),
+    // Server Actions.
+    e("RUSTY-V021", "invalid #[action]", "put `#[action]` (or `#[action(csrf = false)]`) on a `pub async fn name(req: &Request) -> ActionResult` in page.rs"),
+    e("RUSTY-V022", "a list in an island has no keys", "give each item a stable key: `for item in items.iter() { <li key={item.id}>..</li> }` (a browser console warning)"),
+    e("RUSTY-V023", "`key` without a value", "write `key={item.id}`: a value that identifies the item among its siblings"),
     // Islands in the browser (console).
     e("RUSTY-H001", "hydration mismatch", "render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (read those in use_effect and keep them in state)"),
     e("RUSTY-H002", "an island's props could not be read in the browser", "use prop types whose JSON round-trips (Serialize and Deserialize agree)"),

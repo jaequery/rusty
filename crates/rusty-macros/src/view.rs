@@ -542,7 +542,7 @@ fn render_node(node: &Node, raw_text: bool, out: &mut Out) {
             let expr = &node.expr;
             let body = render_nodes(&node.body, raw_text);
             if lacks_key(&node.body) {
-                // Inside an island in the browser: a one-time RUSTY-V021 console warning.
+                // Inside an island in the browser: a one-time RUSTY-V022 console warning.
                 out.code(quote_spanned! {node.span=>
                     ::rusty::__private::unkeyed_list(::core::concat!(::core::file!(), ":", ::core::line!()));
                 });
@@ -681,7 +681,7 @@ fn render_key(attr: &Attr, out: &mut Out) {
             });
         }
         None => out.code(quote_spanned! {attr.span=>
-            ::core::compile_error!("[RUSTY-V022] `key` needs a value that identifies the item: key={item.id}");
+            ::core::compile_error!("[RUSTY-V023] `key` needs a value that identifies the item: key={item.id}");
         }),
     }
 }
@@ -819,7 +819,7 @@ fn render_component(c: &Component) -> TokenStream {
                 Some(AttrValue::Lit(lit)) => lit.to_token_stream(),
                 None => {
                     return quote_spanned! {prop.span=>
-                        ::core::compile_error!("[RUSTY-V022] `key` needs a value that identifies the item: key={item.id}");
+                        ::core::compile_error!("[RUSTY-V023] `key` needs a value that identifies the item: key={item.id}");
                     };
                 }
             });

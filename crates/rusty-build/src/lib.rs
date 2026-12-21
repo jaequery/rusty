@@ -1704,6 +1704,56 @@ mod tests {
     }
 
     #[test]
+    fn finds_generate_static_params() {
+        let t = TempApp::new("static-params");
+        t.file("app/page.rs", PAGE).file(
+            "app/blog/[slug]/page.rs",
+            "pub async fn generate_static_params() -> Vec<Params> { todo!() }\npub fn page() -> View { todo!() }",
+        );
+        let s = scan(&t.0).unwrap();
+        let blog = s.routes.iter().find(|r| r.path == "/blog/:slug").unwrap();
+        assert_eq!(
+            blog.static_params,
+            Some(FnSig {
+                is_async: true,
+                args: 0
+            })
+        );
+        assert!(routes_json(&s).contains("\"static_params\": true"));
+        let code = codegen(&s);
+        assert!(code.contains(".with_static_params(static_params"));
+        assert!(code.contains("Dynamic::ForceStatic"));
+
+        let bad = |name: &str, rel: &str, body: &str| {
+            let t = TempApp::new(name);
+            t.file("app/page.rs", PAGE).file(rel, body);
+            let e = scan(&t.0).unwrap_err();
+            assert_eq!(e.code, "RUSTY-E120", "{name}: {e}");
+        };
+        let page = "\npub fn page() -> View { todo!() }";
+        bad(
+            "sp-private",
+            "app/[id]/page.rs",
+            &format!("fn generate_static_params() -> Vec<Params> {{ todo!() }}{page}"),
+        );
+        bad(
+            "sp-args",
+            "app/[id]/page.rs",
+            &format!("pub fn generate_static_params(n: u8) -> Vec<Params> {{ todo!() }}{page}"),
+        );
+        bad(
+            "sp-static-page",
+            "app/about/page.rs",
+            &format!("pub fn generate_static_params() -> Vec<Params> {{ todo!() }}{page}"),
+        );
+        bad(
+            "sp-route",
+            "app/api/[id]/route.rs",
+            "pub fn generate_static_params() -> Vec<Params> { todo!() }\npub fn GET() -> Response { todo!() }",
+        );
+    }
+
+    #[test]
     fn reports_conflicts() {
         let t = TempApp::new("conflict");
         t.file("app/[a]/page.rs", PAGE)

@@ -2,6 +2,15 @@
 
 use rusty::prelude::*;
 
+/// Every post's slug: `rusty build` prerenders these pages and `rusty build --static` writes
+/// them as files. A slug that is not listed still renders on request (or 404s).
+pub fn generate_static_params() -> Vec<Params> {
+    crate::posts::all()
+        .into_iter()
+        .map(|post| Params::from([("slug", post.slug)]))
+        .collect()
+}
+
 /// Title, description and link-preview tags from the post's front matter.
 pub fn metadata(req: &Request) -> Metadata {
     let Some(post) = crate::posts::find(req.param("slug").unwrap_or_default()) else {

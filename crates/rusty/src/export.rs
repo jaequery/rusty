@@ -402,7 +402,7 @@ pub async fn render(app: &App, opts: &Options) -> Site {
             }
         };
         for target in targets {
-            let (response, reads) = app.respond_static(request(&target.url, &opts.host)).await;
+            let (response, reads, _) = app.respond_static(request(&target.url, &opts.host)).await;
             if let Some(what) = reads {
                 site.problems.push(Problem {
                     code: "RUSTY-E121",
@@ -434,7 +434,7 @@ pub async fn render(app: &App, opts: &Options) -> Site {
                 Content::Bytes(response.body_bytes().to_vec()),
             );
             let md = request(&target.url, &opts.host).with_header("accept", "text/markdown");
-            let (md, _) = app.respond_static(md).await;
+            let (md, _, _) = app.respond_static(md).await;
             if md.status_code() == 200 {
                 files.insert(
                     page_file(&target.segments, opts.trailing_slash, "md"),
@@ -454,7 +454,7 @@ pub async fn render(app: &App, opts: &Options) -> Site {
         framework.push(crate::nav::NAV_SCRIPT_PATH);
     }
     for path in framework {
-        let (response, _) = app.respond_static(request(path, &opts.host)).await;
+        let (response, _, _) = app.respond_static(request(path, &opts.host)).await;
         if response.status_code() == 200 {
             files.insert(
                 path.trim_start_matches('/').to_string(),
@@ -677,7 +677,7 @@ pub async fn prerender(app: &App) -> Prerendered {
                 if markdown {
                     req = req.with_header("accept", "text/markdown");
                 }
-                let (response, reads) = app.respond_static(req).await;
+                let (response, reads, read_host) = app.respond_static(req).await;
                 let status = response.header_value(cache::HEADER).unwrap_or("");
                 if matches!(status, "MISS" | "HIT") {
                     if !markdown {
@@ -699,8 +699,11 @@ pub async fn prerender(app: &App) -> Prerendered {
                         None if response.status_code() != 200 => done
                             .problems
                             .push(status_problem(&target.url, route.file, &response)),
+                        None if read_host => done.skipped.push(skipped(
+                            "reads the `host` header (rendered per request)".into(),
+                        )),
                         None => done.skipped.push(skipped(
-                            "not storable (a failed <Suspense> section, or uncacheable data)"
+                            "not storable (a failed <Suspense> section, or data cached with Some(0))"
                                 .into(),
                         )),
                     }

@@ -19,6 +19,7 @@ The first version of Rusty, built in the open.
 - **Client navigation.** Same-site links and GET forms swap the page in place, SPA-style, with prefetch on hover, shared layouts and their islands kept, `<head>` synced and back/forward restored. Off with `data-rusty-reload` or `App::spa(false)`. See [Navigation](/docs/navigation).
 - **JS islands and npm packages.** `rusty add <pkg>` installs browser packages with npm, pnpm or bun; every `js/<name>.ts` is bundled by a pinned, checksum-verified esbuild and mounted with `<JsIsland module="name" props={..}>` when it scrolls into view. Pages without one get no JS island code. See [JS islands](/docs/js-islands).
 - **Islands, React-style.** `#[island]` components render on the server and hydrate from WebAssembly; inside them, components re-render when their state changes, with `use_state`, `use_effect`, `use_memo`, `use_ref`, `use_reducer`, batched updates, keyed lists (`key=`) and a DOM patch that keeps focus and the caret. See [Islands](/docs/islands).
+- **Static generation.** A dynamic `page.rs` lists its params with `generate_static_params()`; `rusty build` prerenders cached pages so first requests are `HIT`s, and `rusty build --static` writes the whole app (pages, Markdown twins, `404.html`, assets) as plain files for any static host, refusing routes that need a server with a list of them. See [Static generation](/docs/static-export).
 - **`rusty::db`.** One async SQL API over SQLite natively and D1 on Workers, with `rusty db migrate` and plain SQL migrations recorded in `d1_migrations`.
 
 ### Tooling

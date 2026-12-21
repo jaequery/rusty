@@ -537,13 +537,14 @@ impl App {
     }
 
     /// Answers `req` buffered, for `rusty build` (`crate::export`): no form tokens, and
-    /// what the request state recorded (whether the answer read the request).
+    /// what the request state recorded: how the answer depends on the visitor, if it does,
+    /// and whether it read the `Host` header.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) async fn respond_static(&self, req: Request) -> (Response, Option<String>) {
+    pub(crate) async fn respond_static(&self, req: Request) -> (Response, Option<String>, bool) {
         let (response, state) = self.respond_with(req, false, false).await;
         let response = response.collect().await;
-        let reads = lock_state(&state).reads.clone();
-        (response, reads)
+        let state = lock_state(&state);
+        (response, state.reads.clone(), state.read_host)
     }
 
     async fn respond_with(

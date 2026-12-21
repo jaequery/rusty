@@ -91,6 +91,8 @@ pub(crate) struct RequestState {
     /// The first way the answer depended on the visitor (read headers or cookies, set a
     /// cookie, used the session): such a page cannot be written by `rusty build --static`.
     pub(crate) reads: Option<String>,
+    /// It read the `Host` header (fine for a static export, which sets it; not for the cache).
+    pub(crate) read_host: bool,
     #[cfg(feature = "sessions")]
     pub(crate) session: Option<crate::session::State>,
 }
@@ -184,7 +186,9 @@ impl Request {
     pub fn header(&self, name: &str) -> Option<&str> {
         crate::stream::note(|n| n.uncacheable = true);
         // `rusty build --static` sends the `--host` it was given: reading it is fine there.
-        if !name.eq_ignore_ascii_case("host") {
+        if name.eq_ignore_ascii_case("host") {
+            lock_state(&self.state).read_host = true;
+        } else {
             self.note_read(|| format!("reads the `{}` header", name.to_ascii_lowercase()));
         }
         self.header_untracked(name)

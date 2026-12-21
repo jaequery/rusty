@@ -77,7 +77,7 @@ pub use fiber::{
     Ref, SetState,
 };
 pub use http::{IntoResponse, Json, Method, Request, Response};
-pub use island::{Event, IslandAssets, ISLANDS_URL_PREFIX};
+pub use island::{log, Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
 pub use markdown::html_to_markdown;
 pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};

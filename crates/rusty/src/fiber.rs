@@ -748,16 +748,20 @@ pub(crate) fn hook<T: 'static>(
         return value;
     }
     if should_report {
-        let was = match previous {
-            Some((k, t)) => format!("`{k}` ({t})"),
-            None => "no hook".to_string(),
+        let what = match previous {
+            Some((k, t)) => format!(
+                "hook #{n} was `{k}` ({t}) in the previous render and is `{kind}` ({ty}) now",
+                n = index + 1
+            ),
+            None => format!(
+                "it called more hooks than in the previous render (hook #{n}, `{kind}`, is new)",
+                n = index + 1
+            ),
         };
         report(format!(
-            "[RUSTY-H009] component <{name}> changed the order of its hooks: hook #{} was {was} in \
-             the previous render and is `{kind}` ({ty}) now. Hooks are matched by call order: call \
-             them at the top of the component, never inside `if`, loops or closures. Its state \
-             from that hook on starts over",
-            index + 1
+            "[RUSTY-H009] component <{name}> changed the order of its hooks: {what}. Hooks are \
+             matched by call order: call them at the top of the component, never inside `if`, \
+             loops or closures. Its state from that hook on starts over"
         ));
     }
     let (value, cleanup) = init();

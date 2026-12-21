@@ -17,7 +17,9 @@ crates/
     src/native.rs   tokio + hyper server behind the `native` feature (default on; non-wasm32 only)
     src/workers.rs  Cloudflare Workers adapter behind the `workers` feature (wasm32 only)
     src/reactive.rs signals, memos, effects (thread-local arena, owners)
-    src/island.rs   island rendering, hydration markers, loader script; browser runtime (`hydrate`)
+    src/island.rs   island rendering, markers, loader script, `TestIsland`; browser runtime (`hydrate`)
+    src/fiber.rs    React-style components in islands: fibers, hooks, batched re-renders, effects
+    src/reconcile.rs  morphs the live DOM to a fresh render (keyed lists, form properties); `Dom` trait
     src/js.rs       JS islands: `JsIsland` (`<rusty-js>`), `JsModule`, the JS loader, `Scripts` (which loaders a page gets)
     src/nav.rs      client navigation: layout boundary markers, script injection, `/_rusty/nav.js`
     src/nav.js      the client navigation runtime (plain JS, served comment-stripped)
@@ -115,10 +117,21 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
 6. `rusty doctor [--json]` (read-only: toolchain, Tailwind checksum, layout, `rusty_build::scan` for
    conflicts, `cargo check`) and `rusty routes [--json]` reuse the same scan and diagnostics.
 7. Islands: `#[island]` components live in the app's `src/islands.rs`. The same source is compiled
-   twice. In the server binary, `render_island` serializes the props into
-   `<rusty-island data-island data-props>`, and `view!` adds hydration markers in render order:
-   `data-rh="N"` on elements with `on:` handlers or reactive attributes, and `<!--rh:N-->…<!--/rh-->`
-   around reactive children. Closures, `Signal` and `Memo` implement `IntoView`/`AttrValue` for that.
+   twice. Inside an island, components behave like React components (`crates/rusty/src/fiber.rs`):
+   - Every island root and every `#[component]` rendered inside one is a *fiber*: hook slots by call
+     order (`use_state`, `use_effect`, `use_memo`, `use_ref`, `use_reducer`; `signal`/`memo`/`effect`
+     are hooks while a fiber renders), child fibers matched by component type + `key` or position, the
+     render's `on:` handlers, and a reactive subscriber (signals read while rendering re-render it).
+   - Setters mark the fiber dirty and schedule one flush (a microtask in the browser): dirty fibers
+     re-render parents first, each result goes to the root's `Host`, then queued effects run (children
+     first). A `#[component]` whose props all clone keeps a re-render thunk (per-prop autoref probe in
+     the macro); otherwise its nearest ancestor re-renders. Hook order changes log `RUSTY-H009`, hooks
+     outside a render panic `RUSTY-H010`, render loops stop at `RUSTY-H011`.
+   - Markers (internal, the same on both sides): `data-rh="N.M"` on elements with `on:` handlers (fiber
+     N, element M), `<!--rc:N-->…<!--/rc:N-->` around child components, `data-rk` for `key=` (nothing
+     outside islands). `view!` warns once in the browser console (`RUSTY-V021`) for unkeyed `for` lists.
+   In the server binary, `render_island` serializes the props into `<rusty-island data-island
+   data-props>` and renders once through the same fibers with no host (no effects, handlers dropped).
    For the browser, `crates/rusty-cli/src/islands.rs` writes a hidden cdylib in
    `.rusty/islands-crate/` (`#[path]` to `src/islands.rs`, `rusty` with `default-features = false,
    features = ["hydrate"]`). It builds that for `wasm32-unknown-unknown`, runs wasm-bindgen
@@ -126,9 +139,12 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    `manifest.json` to `.rusty/islands/`. It passes their names to `rusty-build` in `RUSTY_ISLANDS`, and
    the generated `app()` calls `App::with_islands`. `App` injects the loader only into pages that render
    a `<rusty-island>` (streamed pages: right before the held-back `</body>`, see `stream::drive`). The loader imports the glue on the first visible island and calls the
-   `__rusty_island_<Name>` export (from `__island_export!`), which re-renders the island with the same
-   `view!` code, compares the DOM (`RUSTY-H001` on a mismatch), then binds listeners and effects to the
-   markers. With `hydrate` on, the same `view!` output feeds the browser runtime. Without it (server,
+   `__rusty_island_<Name>` export (from `__island_export!`). `hydrate_island` renders the island, compares
+   it with the server DOM (`RUSTY-H001` and a patch on a mismatch; otherwise the server nodes are kept),
+   and installs one delegated listener per event type on the `<rusty-island>`, which finds the handler
+   through the target's `data-rh`. Re-renders are parsed into a `<template>` and morphed into the live
+   DOM by `crates/rusty/src/reconcile.rs` (keyed moves, attribute/text patches, controlled-input
+   properties, `<rusty-js>` left alone), with focus and selection restored. Without `hydrate` (server,
    and Workers, which is also wasm32), handlers are dropped and effects never run.
 8. Tailwind v4: `crates/rusty-cli/src/tailwind.rs` pins one standalone CLI version with SHA-256 checksums
    per platform. It downloads into the per-user cache, then runs `--watch` (dev) or `--minify` (build).
@@ -233,7 +249,8 @@ utilities, and fill it with the person's own content.
   `x-rusty-cache` values, `revalidate_path`/`revalidate_tag`/`cached`/`fetch`), the cookie and session API
   (`Cookie`, `Request::cookie/set_cookie/signed_cookie/encrypted_cookie/session`, `Response::set_cookie`,
   `rusty::session`, the `__Host-rusty-session` cookie and `rusty_sessions` table, `RUSTY_SECRET` format)
-  and `rusty::auth`. Change them deliberately and update both AGENTS.md files.
+  `rusty::auth`, and the island component API (`use_state`, `use_effect`, `use_memo`, `use_ref`,
+  `use_reducer`, `Deps`/`Mount`, `key=`). Change them deliberately and update both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
   and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).
   Never renumber an existing code; add new ones. Every code must be in `crates/rusty-build/src/errors.rs`
@@ -275,7 +292,9 @@ utilities, and fill it with the person's own content.
 ## Tests
 
 - `crates/rusty/tests/view.rs`: the `view!` macro, components and escaping.
-- `crates/rusty/tests/island.rs`: island prop serialization and hydration markers.
+- `crates/rusty/tests/island.rs`: island prop serialization and markers, and the component model through
+  `__private::TestIsland` (re-renders, batching, hooks and effects, keyed components, `RUSTY-H009/H010/H011`,
+  signals still working). `crates/rusty/src/reconcile.rs`: the DOM diff on an in-memory DOM.
 - `crates/rusty/tests/js_island.rs`: `<JsIsland>` rendering and prop escaping. `fixtures/app/app/js/`:
   the JS loader on buffered and streamed pages, and none elsewhere.
 - `crates/rusty-cli/src/js.rs`: esbuild error parsing and the metafile → manifest / `RUSTY_JS` mapping.

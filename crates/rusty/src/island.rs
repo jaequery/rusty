@@ -146,6 +146,15 @@ impl Event {
     }
 }
 
+/// Logs `message`: to the browser console in an island, to stderr on the server.
+/// Handy in effects and handlers, where `src/islands.rs` cannot use other crates.
+pub fn log(message: &str) {
+    #[cfg(feature = "hydrate")]
+    web_sys::console::log_1(&wasm_bindgen::JsValue::from_str(message));
+    #[cfg(not(feature = "hydrate"))]
+    eprintln!("{message}");
+}
+
 // ---------------------------------------------------------------- markers
 
 /// Gives the element being written a `data-rh` marker (once). `None` outside an island.

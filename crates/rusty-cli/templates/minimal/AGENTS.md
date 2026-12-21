@@ -149,7 +149,7 @@ view! {
             <p>{&first.title}</p>
         }
         for post in posts.iter() {
-            <li>{&post.title}</li>
+            <li key={post.id}>{&post.title}</li>          // key: used inside islands only
         }
         {items.iter().map(|i| view! { <li>{i}</li> })}       // iterators of views
         <Card title="Hello" highlighted>                    // a component, with children
@@ -750,21 +750,57 @@ the browser hydrates it from WebAssembly compiled from the same Rust code. Only 
 island load anything: a small loader, then the WASM when the first island scrolls into view, and
 each island hydrates when it becomes visible.
 
+Islands work like **React components**: the function runs again whenever its state changes, and the
+page is patched to match (only the text, attributes and nodes that changed). Plain `if`, `for`, `let`
+and `match` in the body are fine: they run on every render.
+
 ```rust
 // src/islands.rs
 use rusty::prelude::*;
 
 #[island]
 pub fn Counter(start: i32) -> View {
-    let count = signal(start);                                   // reactive state (Copy)
-    let double = memo(move || count.get() * 2);                  // derived, cached
-    effect(move || { let _seen = count.get(); });                // browser only; re-runs on change
+    let (count, set_count) = use_state(start);                  // state: a value + a Copy setter
+    let size = if count > 9 { "big" } else { "small" };         // plain Rust, re-runs every render
+    use_effect((count,), move || {                              // browser only, after the render
+        rusty::log(&format!("count is {count}"));
+        move || rusty::log("cleanup")                          // optional cleanup
+    });
     view! {
-        <button on:click={move |_| count.update(|n| *n += 1)}>"+"</button>
-        <output>{count}</output>                                 // updates when `count` changes
-        <span class={move || if count.get() > 9 { "big" } else { "small" }}>{double}</span>
-        <input value={move || count.get().to_string()}
-               on:input={move |ev: Event| count.set(ev.value().parse().unwrap_or(0))} />
+        <button on:click={move |_| set_count.set(count + 1)}>"+"</button>
+        <output>{count}" ("{size}")"</output>
+        if count > 0 {
+            <button on:click={move |_| set_count.set(0)}>"reset"</button>
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, rusty::serde::Serialize, rusty::serde::Deserialize)]
+#[serde(crate = "rusty::serde")]
+pub struct Todo { pub id: u32, pub text: String }
+
+#[island]
+pub fn Todos(initial: Vec<Todo>) -> View {
+    let (todos, set_todos) = use_state(initial);
+    let (draft, set_draft) = use_state(String::new());
+    let next_id = use_ref(1000u32);                             // survives renders, no re-render
+    let new_text = draft.clone();                               // owned copy for the move closure
+    view! {
+        <input value={draft} on:input={move |ev: Event| set_draft.set(ev.value())} />   // controlled
+        <button on:click={move |_| {
+            let id = next_id.get();
+            next_id.set(id + 1);
+            let todo = Todo { id, text: new_text.clone() };
+            set_todos.update(move |list| { let mut l = list.clone(); l.push(todo); l });
+            set_draft.set(String::new());                       // two updates, one re-render
+        }}>"Add"</button>
+        <ul>
+            for todo in todos.iter().cloned() {
+                <li key={todo.id}>{todo.text.clone()}           // key: rows move, not re-render
+                    <button on:click={move |_| set_todos.update(move |l| l.iter().filter(|t| t.id != todo.id).cloned().collect())}>"×"</button>
+                </li>
+            }
+        </ul>
     }
 }
 ```
@@ -779,25 +815,63 @@ pub fn page() -> View {
 }
 ```
 
-- **State:** `signal(v)` returns a `Signal<T>` with `get()`, `set(v)`, `update(|v| ..)`, `with(|v| ..)`.
-  `memo(f)` is a read-only derived value. `effect(f)` runs in the browser only (never on the server),
-  after the island is hydrated, and again whenever a signal it read changes. Create signals inside
-  islands only: outside one, nothing frees them.
-- **Reactive markup** (inside islands): `{signal}`, `{memo}` and `{move || expr}` children, and
-  `attr={move || expr}` / `attr={signal}` attributes, update when the signals they read change.
-  Anything else renders once.
+**Coming from React:**
+
+| React | Rusty |
+|---|---|
+| `const [n, setN] = useState(0)` | `let (n, set_n) = use_state(0);` then `set_n.set(5)` or `set_n.update(\|n\| n + 1)` |
+| `useEffect(() => {..; return cleanup}, [a, b])` | `use_effect((a, b), move \|\| { ..; move \|\| cleanup() })` |
+| `useEffect(f, [])` / no deps array | `use_effect(Mount, f)` / `use_effect((), f)` |
+| `useMemo(() => x, [a])` | `use_memo((a,), \|\| x)` |
+| `useRef(v)` | `use_ref(v)`: `.get()`, `.set(v)`, `.with_mut(\|v\| ..)`; no re-render |
+| `useReducer(reducer, init)` | `use_reducer(\|s: &S, a: A\| next, init)` then `dispatch.dispatch(a)` |
+| `<li key={id}>` | `<li key={id}>` (elements and components) |
+| `onClick={e => ..}` | `on:click={move \|ev: Event\| ..}` |
+| `{cond && <p/>}`, `items.map(..)` | `if cond { <p /> }`, `for item in items.iter() { .. }` |
+| child components with their own state | `#[component]`s rendered inside an island (each has its own hooks) |
+
+What differs:
+
+- **Closures are Rust closures.** Handlers are `move` closures and must own what they use. Setters,
+  `use_ref` and `Signal` handles are `Copy`; clone a `String`/`Vec` into a local before the `view!`
+  (`let text = draft.clone();`) and clone again inside a handler that runs more than once.
+  `set.update(|prev| next)` takes `&T` and returns the new value.
+- **Props travel as JSON.** Island props are serialized into the HTML (`data-props`) and read back in
+  the browser, so every prop type implements serde's `Serialize` and `Deserialize`. For your own types:
+  `#[derive(rusty::serde::Serialize, rusty::serde::Deserialize)] #[serde(crate = "rusty::serde")]`.
+  `#[component]`s inside an island take ordinary props; when all of them are `Clone`, the component
+  re-renders on its own; otherwise (or when it takes a `View` such as `children`) its parent
+  re-renders it.
+- **Dependencies** are a tuple `(a, b)` (or an array `[a, b]`) of `PartialEq` values, `()` for every
+  render, `Mount` for the first render only.
+- **Updates are batched.** Setters schedule one re-render (in a microtask); several calls in one handler
+  cause one render. A component that changes state on every render stops with `RUSTY-H011`.
+- **Rules of hooks.** Call hooks at the top of the component, the same ones in the same order on every
+  render: never inside `if`, loops or closures. A changed order logs `RUSTY-H009` (naming the component)
+  in the browser console and starts that hook's state over. A hook outside a component render (an event
+  handler, an effect, a server-only page) panics with `RUSTY-H010`.
+- **Keys.** Give list items a stable `key=` (elements or components). Keyed rows are moved, not rebuilt,
+  so focus, caret, typed text and component state stay with their row. A `for` loop rendering unkeyed
+  elements inside an island logs a one-time `RUSTY-V022` warning in the browser console; items are then
+  matched by position. Outside islands, `key` renders nothing.
+- **Inputs.** `value={state}` with `on:input` is a controlled input (the live value follows the state);
+  without `value` the input keeps what was typed. Focus and the caret survive re-renders.
 - **Events:** `on:click`, `on:input`, `on:submit`, ... take `move |ev: Event| ...`. `Event` has
   `value()`, `checked()`, `key()`, `prevent_default()` and `stop_propagation()`. Outside an island,
-  `on:` handlers are ignored.
-- **Props** are serialized into the HTML (`data-props`) and read back in the browser, so every prop
-  type implements serde's `Serialize` and `Deserialize`. For your own types:
-  `#[derive(rusty::serde::Serialize, rusty::serde::Deserialize)] #[serde(crate = "rusty::serde")]`.
+  `on:` handlers are ignored. `rusty::log(msg)` writes to the browser console.
+- **Signals still work** (secondary API): `signal(v)`, `memo(f)` and `effect(f)` inside an island are
+  hooks too (the same handle on every render), and reading a signal while rendering re-renders the
+  component when it changes. `{signal}` and `{move || expr}` render their current value. Prefer
+  `use_state`/`use_memo`/`use_effect` in new code.
 - Islands cannot take `children`, be `async` or be generic. Island names must be unique.
 - `src/islands.rs` is also compiled on its own for the browser: it may use `rusty`, `std` and its own
   submodules (`crate::islands::...`), but nothing else from `src/` and no other crates.
 - **Render the same HTML on both sides.** No randomness, clocks or browser-only state while rendering;
-  do that in `effect`. A difference logs `RUSTY-H001` in the browser console (with both HTML
-  versions), and the island is re-rendered in the browser.
+  read those in `use_effect` and keep them in state. The browser's first render must match the server
+  HTML: then the existing nodes are kept as they are. A difference logs `RUSTY-H001` in the browser
+  console (with both HTML versions), and the island is patched to the browser's render.
+- **Effects never run on the server**, where islands render once. Client navigation that removes an
+  island runs its effect cleanups.
 - To check an island, open the page in a browser (`curl` only shows the server HTML), watch the
   console for `RUSTY-H…` errors, and look for `data-hydrated` on the `<rusty-island>` element.
 
@@ -952,6 +1026,8 @@ The most common:
 | `RUSTY-H007` | a JS island's module is missing, not bundled, or has no `mount` export (browser console) |
 | `RUSTY-H001` | hydration mismatch (browser console): server and browser HTML differ |
 | `RUSTY-H002` | an island's props could not be read back in the browser |
+| `RUSTY-H009` | a component changed the order of its hooks (browser console; H010: a hook outside a render, H011: too many re-renders) |
+| `RUSTY-V022` | a `for` loop in an island renders items without `key=` (browser console warning) |
 
 Every code is listed in the [error index](#error-index) at the end of this file.
 
@@ -1469,9 +1545,17 @@ An async island. Fix: islands are synchronous: load data in the page and pass it
 
 Invalid #[action]. Fix: put `#[action]` (or `#[action(csrf = false)]`) on a `pub async fn name(req: &Request) -> ActionResult` in page.rs.
 
+#### RUSTY-V022
+
+A list in an island has no keys. Fix: give each item a stable key: `for item in items.iter() { <li key={item.id}>..</li> }` (a browser console warning).
+
+#### RUSTY-V023
+
+`key` without a value. Fix: write `key={item.id}`: a value that identifies the item among its siblings.
+
 #### RUSTY-H001
 
-Hydration mismatch. Fix: render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (use effect()).
+Hydration mismatch. Fix: render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (read those in use_effect and keep them in state).
 
 #### RUSTY-H002
 
@@ -1500,3 +1584,15 @@ A JS island module is missing or has no mount export. Fix: check js/<module>.{js
 #### RUSTY-H008
 
 A JS island's mount() or unmount() threw. Fix: read the error in the console and fix the module in js/.
+
+#### RUSTY-H009
+
+A component changed the order of its hooks. Fix: call hooks (use_state, use_effect, signal, ...) at the top of the component, the same ones in the same order on every render: never inside `if`, loops or closures.
+
+#### RUSTY-H010
+
+A hook was called outside a component render. Fix: call hooks in the body of an #[island] or of a #[component] rendered inside one, not in event handlers, effects or server-only pages.
+
+#### RUSTY-H011
+
+Too many re-renders. Fix: set state in event handlers, not unconditionally while rendering; give use_effect dependencies that stop changing.

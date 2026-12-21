@@ -383,23 +383,30 @@ fn with_fallbacks(html: &str, fallbacks: &HashMap<usize, String>) -> String {
 
 /// Renders `shell` and its sections, calling `emit` with each chunk.
 ///
-/// With `islands`, the islands loader goes right before the held-back `</body></html>` when
-/// any chunk (the shell or a section) rendered a `<rusty-island>`. It is a module script, so
-/// it runs once the whole document has arrived.
+/// The islands loader goes right before the held-back `</body></html>` when any chunk (the
+/// shell or a section) rendered a `<rusty-island>`, and the JS islands loader when one
+/// rendered a `<rusty-js>`. They are module scripts, so they run once the whole document
+/// has arrived.
 pub(crate) async fn drive(
     mut shell: String,
     reg: SharedRegistry,
     mode: Mode,
     req: &Request,
     errors: &SectionErrors,
-    islands: Option<crate::IslandAssets>,
+    scripts: crate::js::Scripts,
     mut emit: impl FnMut(String),
 ) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     // Atomic only because the future must be `Send`; it never crosses threads concurrently.
-    let seen_island = std::sync::atomic::AtomicBool::new(false);
+    let seen_island = AtomicBool::new(false);
+    let seen_js = AtomicBool::new(false);
     let seen = |chunk: &str| {
-        if islands.is_some() && chunk.contains("<rusty-island") {
-            seen_island.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (island, js) = scripts.wanted(chunk);
+        if island {
+            seen_island.store(true, Relaxed);
+        }
+        if js {
+            seen_js.store(true, Relaxed);
         }
     };
     let mut emit = |chunk: String| {
@@ -472,9 +479,9 @@ pub(crate) async fn drive(
             }
         }
     }
-    if let Some(assets) = islands.filter(|_| seen_island.load(std::sync::atomic::Ordering::Relaxed))
-    {
-        emit(crate::island::loader_script(&assets));
+    let loaders = scripts.loaders(seen_island.load(Relaxed), seen_js.load(Relaxed));
+    if !loaders.is_empty() {
+        emit(loaders);
     }
     if !suffix.is_empty() {
         emit(suffix);

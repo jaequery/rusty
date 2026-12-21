@@ -675,3 +675,73 @@ async fn cache_skips_force_dynamic_and_failed_sections() {
         Some("BYPASS")
     );
 }
+
+static JS_MODULES: &[rusty::JsModule] = &[
+    rusty::JsModule {
+        name: "chart",
+        url: "/_rusty/js/chart-0a1b2c3d.js",
+        css: None,
+    },
+    rusty::JsModule {
+        name: "map",
+        url: "/_rusty/js/map-4e5f6a7b.js",
+        css: Some("/_rusty/js/map-4e5f6a7b.css"),
+    },
+];
+
+#[tokio::test]
+async fn js_island_pages_get_the_js_loader_and_others_do_not() {
+    let app = app().with_js_modules(JS_MODULES);
+    assert_eq!(app.js_modules(), JS_MODULES);
+    let res = app
+        .handle(Request::get("/js?title=%3C%2Fscript%3E%22"))
+        .await;
+    assert_eq!(res.status_code(), 200);
+    let html = res.body_text();
+    // The element, its escaped props, its class and the server-rendered fallback.
+    assert!(
+        html.contains(
+            "<rusty-js data-module=\"chart\" data-props=\"{&quot;title&quot;:&quot;&lt;/script&gt;\\&quot;&quot;,&quot;values&quot;:[3,1,2]}\" class=\"h-64\" style=\"display:block\"><p class=\"fallback\">Loading the chart…</p></rusty-js>"
+        ),
+        "{html}"
+    );
+    // One loader, before </body>, mapping every bundled module to its URL (and stylesheet).
+    assert_eq!(html.matches("data-rusty-js").count(), 1, "{html}");
+    order(
+        &html,
+        &[
+            "</rusty-js>",
+            "<script type=\"module\" data-rusty-js>",
+            "{\"chart\":[\"/_rusty/js/chart-0a1b2c3d.js\",null],\"map\":[\"/_rusty/js/map-4e5f6a7b.js\",\"/_rusty/js/map-4e5f6a7b.css\"]}",
+            "R.mount();</script></body>",
+        ],
+    );
+    // Pages without a JS island ship no JavaScript.
+    let home = app.handle(Request::get("/")).await.body_text();
+    assert!(!home.contains("<script"), "{home}");
+    assert!(!home.contains("/_rusty/js/"), "{home}");
+}
+
+#[tokio::test]
+async fn js_island_in_a_streamed_section_gets_the_loader_at_the_end() {
+    let app = app().with_js_modules(JS_MODULES);
+    let res = app.handle_stream(Request::get("/js/streamed")).await;
+    let (_, body) = res.into_parts();
+    let chunks: Vec<String> = body
+        .unwrap()
+        .map(|c| String::from_utf8(c).unwrap())
+        .collect()
+        .await;
+    let html = chunks.concat();
+    order(
+        &html,
+        &[
+            "<rusty-js data-module=\"map\" data-props=\"null\" style=\"display:block\"></rusty-js>",
+            "<script type=\"module\" data-rusty-js>",
+            "</body></html>",
+        ],
+    );
+    assert_eq!(html.matches("data-rusty-js").count(), 1, "{html}");
+    // The shell alone did not have it: the loader came with the last chunks.
+    assert!(!chunks[0].contains("data-rusty-js"), "{}", chunks[0]);
+}

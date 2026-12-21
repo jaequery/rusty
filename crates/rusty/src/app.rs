@@ -12,6 +12,7 @@ use crate::cache;
 use crate::error::{Error, Result};
 use crate::http::{percent_decode, Method, Request, Response};
 use crate::island::IslandAssets;
+use crate::js::{JsModule, Scripts};
 use crate::metadata::{inject_head, Metadata};
 use crate::stream::{
     self, BodyStream, Mode, Registry, RenderNotes, Scoped, SectionErrors, SharedRegistry,
@@ -245,7 +246,7 @@ pub struct App {
     not_found: Option<PageFn>,
     error: Option<ErrorPageFn>,
     error_section: Option<ErrorPageFn>,
-    islands: Option<IslandAssets>,
+    scripts: Scripts,
     llms_txt: Option<&'static str>,
     routes_json: Option<&'static str>,
 }
@@ -280,7 +281,7 @@ impl App {
             not_found: None,
             error: None,
             error_section: None,
-            islands: None,
+            scripts: Scripts::default(),
             llms_txt: None,
             routes_json: None,
         }
@@ -315,13 +316,26 @@ impl App {
     /// Serves islands with these browser assets: pages whose HTML contains a
     /// `<rusty-island>` get the loader script; other pages get no JavaScript.
     pub fn with_islands(mut self, assets: IslandAssets) -> Self {
-        self.islands = Some(assets);
+        self.scripts.islands = Some(assets);
         self
     }
 
     /// The island assets, when `rusty dev` or `rusty build` compiled `src/islands.rs`.
     pub fn islands(&self) -> Option<&IslandAssets> {
-        self.islands.as_ref()
+        self.scripts.islands.as_ref()
+    }
+
+    /// Serves JS islands with these bundled modules (from `js/`, built into `.rusty/js/`):
+    /// pages whose HTML contains a `<rusty-js>` get the JS island loader; other pages get no
+    /// JavaScript. Set by the generated `app()`.
+    pub fn with_js_modules(mut self, modules: &'static [JsModule]) -> Self {
+        self.scripts.js = modules;
+        self
+    }
+
+    /// The bundled JS modules, when `rusty dev` or `rusty build` bundled `js/`.
+    pub fn js_modules(&self) -> &'static [JsModule] {
+        self.scripts.js
     }
 
     /// Uses `section` (`app/error.rs` without layouts) when a `<Suspense>` section
@@ -465,7 +479,7 @@ impl App {
         };
         let is_head = *req.method() == Method::Head;
         if !stream::has_pending(&reg) {
-            self.inject_islands(&mut html);
+            self.scripts.inject(&mut html);
             let response = Response::html(html);
             return StreamResponse::full(if is_head {
                 response.body(Vec::new())
@@ -476,7 +490,7 @@ impl App {
 
         let errors = SectionErrors::new(page.section_error.or(self.error_section), info.file);
         if !allow_stream || stream::wants_buffered(&req) {
-            let body = drive_buffered(html, reg, &req, &errors, self.islands).await;
+            let body = drive_buffered(html, reg, &req, &errors, self.scripts).await;
             let response = Response::html(body).header("x-rusty-render", "buffered");
             return StreamResponse::full(if is_head {
                 response.body(Vec::new())
@@ -497,10 +511,10 @@ impl App {
                 "streamed-in-order"
             },
         );
-        let islands = self.islands;
+        let scripts = self.scripts;
         let body = BodyStream::new(move |sink| async move {
             let req = req;
-            stream::drive(html, reg, mode, &req, &errors, islands, |c| sink.push(c)).await;
+            stream::drive(html, reg, mode, &req, &errors, scripts, |c| sink.push(c)).await;
         });
         StreamResponse::streaming(head, body)
     }
@@ -525,7 +539,7 @@ impl App {
             page,
             file: info.file,
             section_error,
-            islands: self.islands,
+            scripts: self.scripts,
         };
         let key = cache::page_key(&req, markdown);
         // HEAD is rendered (and stored) as GET; `respond` drops the body.
@@ -710,10 +724,10 @@ async fn drive_buffered(
     reg: SharedRegistry,
     req: &Request,
     errors: &SectionErrors,
-    islands: Option<IslandAssets>,
+    scripts: Scripts,
 ) -> String {
     let mut body = String::new();
-    stream::drive(html, reg, Mode::Buffered, req, errors, islands, |c| {
+    stream::drive(html, reg, Mode::Buffered, req, errors, scripts, |c| {
         body.push_str(&c)
     })
     .await;
@@ -726,7 +740,7 @@ struct CacheRenderer {
     page: Page,
     file: &'static str,
     section_error: Option<ErrorPageFn>,
-    islands: Option<IslandAssets>,
+    scripts: Scripts,
 }
 
 /// A page rendered for the cache.
@@ -746,12 +760,10 @@ async fn render_cacheable(r: CacheRenderer, req: &Request, markdown: bool) -> Re
     let mut html = render_shell(r.page, req, &reg).await?;
     let errors = SectionErrors::new(r.section_error, r.file);
     let response = if stream::has_pending(&reg) {
-        Response::html(drive_buffered(html, reg.clone(), req, &errors, r.islands).await)
+        Response::html(drive_buffered(html, reg.clone(), req, &errors, r.scripts).await)
             .header("x-rusty-render", "buffered")
     } else {
-        if let Some(assets) = &r.islands {
-            crate::island::inject_loader(&mut html, assets);
-        }
+        r.scripts.inject(&mut html);
         Response::html(html)
     };
     let response = negotiate(StreamResponse::full(response), markdown)
@@ -899,15 +911,8 @@ impl App {
     fn html_response(&self, status: u16, view: View) -> Response {
         let mut html = view.into_string();
         add_doctype(&mut html);
-        self.inject_islands(&mut html);
+        self.scripts.inject(&mut html);
         Response::html(html).status(status)
-    }
-
-    /// Adds the islands loader to a complete page that renders an island.
-    fn inject_islands(&self, html: &mut String) {
-        if let Some(assets) = &self.islands {
-            crate::island::inject_loader(html, assets);
-        }
     }
 }
 

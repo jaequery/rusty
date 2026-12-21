@@ -99,7 +99,7 @@ pub fn action(attr: TokenStream, item: TokenStream) -> TokenStream {
         Ok(_) => item,
         Err(err) => syn::Error::new(
             err.span(),
-            "[RUSTY-V020] #[action] goes on a `pub fn` (or `pub async fn`) in page.rs",
+            "[RUSTY-V021] #[action] goes on a `pub fn` (or `pub async fn`) in page.rs",
         )
         .to_compile_error()
         .into(),
@@ -115,7 +115,7 @@ fn check_action_args(attr: proc_macro2::TokenStream) -> syn::Result<()> {
     let bad = || {
         syn::Error::new(
             span.unwrap_or_else(proc_macro2::Span::call_site),
-            "[RUSTY-V020] #[action] takes no arguments or `csrf = false`",
+            "[RUSTY-V021] #[action] takes no arguments or `csrf = false`",
         )
     };
     let meta: syn::MetaNameValue = syn::parse2(attr).map_err(|_| bad())?;
@@ -129,7 +129,7 @@ fn check_action_args(attr: proc_macro2::TokenStream) -> syn::Result<()> {
     if !meta.path.is_ident("csrf") || !is_bool {
         return Err(syn::Error::new_spanned(
             &meta,
-            "[RUSTY-V020] #[action] takes no arguments or `csrf = false`",
+            "[RUSTY-V021] #[action] takes no arguments or `csrf = false`",
         ));
     }
     Ok(())

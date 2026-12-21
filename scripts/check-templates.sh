@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # For every starter template: `rusty new`, `cargo build`, start the app binary and
 # require GET / = 200, plus a per-template check (blog post and 404, api-sqlite
-# create + list round-trip, `--healthcheck`). CI runs it; it also works locally.
+# create + list round-trip, `--healthcheck`). For minimal, also `rusty build` (npm ci from
+# the lockfile, the pinned esbuild, hashed JS bundles) and the release binary must serve
+# the JS island page, its bundle, and no JavaScript on `/`. Needs npm and the wasm32
+# target. CI runs it; it also works locally.
 #
 #   bash scripts/check-templates.sh            # all templates
 #   bash scripts/check-templates.sh blog       # one
@@ -76,6 +79,27 @@ for t in "${TEMPLATES[@]}"; do
   esac
 
   kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
+
+  if [ -d js ]; then
+    "$RUSTY" build > build.log 2>&1 || { tail -n 30 build.log >&2; fail "rusty build"; }
+    bundle=$(sed -n 's/.*"js": "\(chart-[A-Za-z0-9]*\.js\)".*/\1/p' .rusty/js/manifest.json)
+    [ -n "$bundle" ] || fail "no hashed chart bundle in .rusty/js/manifest.json"
+    PORT=$PORT RUSTY_ROOT="$PWD" "$(cat .rusty/release-bin)" > app.log 2>&1 &
+    pid=$!
+    for _ in $(seq 1 60); do
+      [ "$(status "$URL/" || true)" = "200" ] && break
+      sleep 0.5
+    done
+    chart=$(curl -s "$URL/chart")
+    echo "$chart" | grep -q '<rusty-js data-module="chart"' || fail "/chart has no <rusty-js>"
+    echo "$chart" | grep -q "/_rusty/js/$bundle" || fail "/chart's loader does not name $bundle"
+    [ "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' "$URL/_rusty/js/$bundle")" = "200 text/javascript; charset=utf-8" ] \
+      || fail "GET /_rusty/js/$bundle"
+    if curl -s "$URL/" | grep -q '/_rusty/js/\|data-rusty-js'; then fail "/ ships JS island code"; fi
+    echo "rusty build: js/chart.ts → $bundle; /chart mounts it, GET /_rusty/js/$bundle 200, / has no JS"
+    kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
+  fi
+
   if PORT=$PORT "$CARGO_TARGET_DIR/debug/t-$t" --healthcheck 2>/dev/null; then fail "--healthcheck passed with no server"; fi
   echo "--healthcheck 1 after stop"
 done

@@ -179,6 +179,7 @@ if (visited.size > 30) visited.delete(visited.keys().next().value);
 const region = swap(doc);
 syncHead(doc);
 islands(doc);
+jsIslands(doc);
 watchLinks();
 if (o.pop) scrollTo(o.scroll ? o.scroll[0] : 0, o.scroll ? o.scroll[1] : 0);
 else if (o.keep) scrollTo(o.keep[0], o.keep[1]);
@@ -242,13 +243,14 @@ for (const n of nodes) {
 if (n.nodeType !== 1) continue;
 const els = n.matches("rusty-island") ? [n, ...n.querySelectorAll("rusty-island")] : n.querySelectorAll("rusty-island");
 for (const el of els) if (typeof el.__rustyDispose === "function") { const f = el.__rustyDispose; el.__rustyDispose = null; try { f(); } catch (err) { console.error(err); } }
+if (W.rustyJs && W.rustyJs.unmount) W.rustyJs.unmount(n);
 }
 }
 function rerun(nodes) {
 for (const n of nodes) {
 if (n.nodeType !== 1) continue;
 for (const s of n.matches("script") ? [n] : [...n.querySelectorAll("script")]) {
-if (s.matches("[data-rusty-nav],[data-rusty-islands],[data-rusty-dev]")) continue;
+if (s.matches("[data-rusty-nav],[data-rusty-islands],[data-rusty-js],[data-rusty-dev]")) continue;
 const c = d.createElement("script");
 for (const at of s.attributes) c.setAttribute(at.name, at.value);
 c.textContent = s.textContent;
@@ -263,6 +265,16 @@ if (!loader) return;
 const s = d.createElement("script");
 s.type = "module";
 s.setAttribute("data-rusty-islands", "");
+s.textContent = loader.textContent;
+d.body.append(s);
+}
+function jsIslands(doc) {
+const loader = doc.querySelector("script[data-rusty-js]");
+if (!loader) return;
+if (W.rustyJs && W.rustyJs.mount) return W.rustyJs.mount(d.body);
+const s = d.createElement("script");
+s.type = "module";
+s.setAttribute("data-rusty-js", "");
 s.textContent = loader.textContent;
 d.body.append(s);
 }

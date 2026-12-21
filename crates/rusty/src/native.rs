@@ -3,9 +3,11 @@
 //! Serves, in order:
 //! 1. `/_rusty/globals.css` from `.rusty/globals.css` (the Tailwind output),
 //! 2. `/_rusty/islands/rusty_islands-*` from `.rusty/islands/` (hashed island assets, cached forever),
-//! 3. `/AGENTS.md` from the project root,
-//! 4. files in `public/` at `/`,
-//! 5. the app's routes. Pages with `<Suspense>` sections are sent with chunked
+//! 3. `/_rusty/js/*` from `.rusty/js/` (the bundled `js/` entries; cached forever outside
+//!    `rusty dev`, where entry names carry no hash),
+//! 4. `/AGENTS.md` from the project root,
+//! 5. files in `public/` at `/`,
+//! 6. the app's routes. Pages with `<Suspense>` sections are sent with chunked
 //!    transfer encoding as they render (see [`App::handle_stream`]).
 
 use std::convert::Infallible;
@@ -280,6 +282,15 @@ impl State {
             // Content-hashed names: a new build means a new URL. Manifests are not served.
             cache = "public, max-age=31536000, immutable";
             safe_join(&self.root.join(".rusty").join("islands"), name)?
+        } else if let Some(name) = path
+            .strip_prefix(crate::JS_URL_PREFIX)
+            .filter(|n| !n.starts_with("manifest"))
+        {
+            // `rusty build` hashes every file name; `rusty dev` keeps entries as `<name>.js`.
+            if std::env::var("RUSTY_DEV").as_deref() != Ok("1") {
+                cache = "public, max-age=31536000, immutable";
+            }
+            safe_join(&self.root.join(".rusty").join("js"), name)?
         } else if path == "/AGENTS.md" {
             self.root.join("AGENTS.md")
         } else {

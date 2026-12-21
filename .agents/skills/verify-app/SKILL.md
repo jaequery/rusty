@@ -57,6 +57,7 @@ says what to check for each area:
 | Agent tooling: `/llms.txt`, `/_rusty/routes.json`, Markdown pages, `rusty doctor/routes`, coded `--json` diagnostics | [features/agent-tooling.md](features/agent-tooling.md) |
 | Islands: `#[island]`, WASM hydration, no islands JS elsewhere, mismatch errors | [features/islands.md](features/islands.md) |
 | Client navigation: layout markers, `/_rusty/nav.js`, prefetch, kept layout islands, back/forward, JS off | [features/navigation.md](features/navigation.md) |
+| JS islands and npm: `rusty add`, `js/` bundles (esbuild), `<JsIsland>`, overlay, lazy loading, Workers | [features/js-islands.md](features/js-islands.md) |
 | Cloudflare Workers build, `rusty preview`, `rusty::db` + migrations (native and D1) | [features/workers.md](features/workers.md) |
 | Templates (blog, api-sqlite), starter components, Docker (`rusty docker`, `--healthcheck`) | [features/templates.md](features/templates.md) |
 | Caching / ISR: `REVALIDATE`, `x-rusty-cache` HIT/MISS/STALE/BYPASS, `revalidate_path`/`revalidate_tag`, native and Workers | [features/caching.md](features/caching.md) |

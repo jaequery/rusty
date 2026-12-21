@@ -110,6 +110,16 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E097", "the session store failed", "for RUSTY_SESSION_STORE=db run `rusty db add-sessions` then `rusty db migrate` and enable the `db` feature; keep cookie-store sessions under about 3 KB"),
     e("RUSTY-E098", "a cookie could not be set", "use a cookie name made of letters, digits and `-_.`, no `;` in Path/Domain, `Path=/` and no Domain for `__Host-` names, and set cookies and session values in the page body, not inside <Suspense>"),
     e("RUSTY-E099", "an internal I/O error", "check file permissions in the project; report it if it persists"),
+
+    // npm packages and JS bundling (rusty add/remove, esbuild, js/).
+    e("RUSTY-E100", "no package manager (npm, pnpm or bun)", "install Node.js 22+ (it brings npm) from https://nodejs.org, or pnpm or bun; set RUSTY_PACKAGE_MANAGER to choose one"),
+    e("RUSTY-E101", "installing npm packages failed", "read the package manager's output in the message; after editing package.json by hand, run `rusty add` (or your package manager) to update the lockfile, and commit both"),
+    e("RUSTY-E102", "no esbuild binary for this platform", "set RUSTY_ESBUILD_BIN to an esbuild binary"),
+    e("RUSTY-E103", "esbuild could not be downloaded", "check the network (it downloads once from registry.npmjs.org), or set RUSTY_ESBUILD_BIN to a local esbuild binary"),
+    e("RUSTY-E104", "esbuild failed its checksum", "delete the cached download and run again; never skip the checksum"),
+    e("RUSTY-E105", "a js/ entry does not bundle", "fix the JavaScript or TypeScript error at the file and line shown; run `rusty add <package>` for a missing import"),
+    e("RUSTY-E106", "invalid js/ entry", "name entries js/<name>.{js,mjs,jsx,ts,tsx} with letters, digits, `-` or `_`, one file per name"),
+
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),
     // view! and #[component].
@@ -133,8 +143,9 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-V017", "a generic island", "islands are looked up by name in the browser: use concrete prop types"),
     e("RUSTY-V018", "an async island", "islands are synchronous: load data in the page and pass it as a prop"),
     e("RUSTY-V019", "#[island] takes no arguments", "write `#[island]` on its own"),
+    e("RUSTY-V020", "<JsIsland> misuse", "write `<JsIsland module=\"chart\" props={data} class=\"..\">fallback</JsIsland>`: `module` is required"),
     // Server Actions.
-    e("RUSTY-V020", "invalid #[action]", "put `#[action]` (or `#[action(csrf = false)]`) on a `pub async fn name(req: &Request) -> ActionResult` in page.rs"),
+    e("RUSTY-V021", "invalid #[action]", "put `#[action]` (or `#[action(csrf = false)]`) on a `pub async fn name(req: &Request) -> ActionResult` in page.rs"),
     // Islands in the browser (console).
     e("RUSTY-H001", "hydration mismatch", "render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (use effect())"),
     e("RUSTY-H002", "an island's props could not be read in the browser", "use prop types whose JSON round-trips (Serialize and Deserialize agree)"),
@@ -142,6 +153,8 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-H004", "a signal was used after its island was disposed", "keep signals inside the island that created them"),
     e("RUSTY-H005", "an island panicked", "read the panic message in the console and fix the island code"),
     e("RUSTY-H006", "a signal was written while it is being read", "read the value first (`let v = s.get();`), then `set` it, instead of writing inside `with`/`update`"),
+    e("RUSTY-H007", "a JS island module is missing or has no mount export", "check js/<module>.{js,ts} exists, exports `mount(el, props)`, and the bundle built (`rusty dev` shows errors)"),
+    e("RUSTY-H008", "a JS island's mount() or unmount() threw", "read the error in the console and fix the module in js/"),
 ];
 
 /// The index entry for `code`, if there is one.

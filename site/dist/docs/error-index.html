@@ -99,7 +99,9 @@
 <tr><td><span id="rusty-v018"></span><code>RUSTY-V018</code></td><td>an async island</td><td>islands are synchronous: load data in the page and pass it as a prop</td></tr>
 <tr><td><span id="rusty-v019"></span><code>RUSTY-V019</code></td><td>#[island] takes no arguments</td><td>write <code>#[island]</code> on its own</td></tr>
 <tr><td><span id="rusty-v020"></span><code>RUSTY-V020</code></td><td><JsIsland> misuse</td><td>write <code>&lt;JsIsland module="chart" props={data} class=".."&gt;fallback&lt;/JsIsland&gt;</code>: <code>module</code> is required</td></tr>
-<tr><td><span id="rusty-h001"></span><code>RUSTY-H001</code></td><td>hydration mismatch</td><td>render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (use effect())</td></tr>
+<tr><td><span id="rusty-v021"></span><code>RUSTY-V021</code></td><td>a list in an island has no keys</td><td>give each item a stable key: <code>for item in items.iter() { &lt;li key={item.id}&gt;..&lt;/li&gt; }</code> (a browser console warning)</td></tr>
+<tr><td><span id="rusty-v022"></span><code>RUSTY-V022</code></td><td><code>key</code> without a value</td><td>write <code>key={item.id}</code>: a value that identifies the item among its siblings</td></tr>
+<tr><td><span id="rusty-h001"></span><code>RUSTY-H001</code></td><td>hydration mismatch</td><td>render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (read those in use_effect and keep them in state)</td></tr>
 <tr><td><span id="rusty-h002"></span><code>RUSTY-H002</code></td><td>an island's props could not be read in the browser</td><td>use prop types whose JSON round-trips (Serialize and Deserialize agree)</td></tr>
 <tr><td><span id="rusty-h003"></span><code>RUSTY-H003</code></td><td>the islands WASM or an island export is missing</td><td>check the islands build finished and the island is defined in src/islands.rs</td></tr>
 <tr><td><span id="rusty-h004"></span><code>RUSTY-H004</code></td><td>a signal was used after its island was disposed</td><td>keep signals inside the island that created them</td></tr>
@@ -107,6 +109,9 @@
 <tr><td><span id="rusty-h006"></span><code>RUSTY-H006</code></td><td>a signal was written while it is being read</td><td>read the value first (<code>let v = s.get();</code>), then <code>set</code> it, instead of writing inside <code>with</code>/<code>update</code></td></tr>
 <tr><td><span id="rusty-h007"></span><code>RUSTY-H007</code></td><td>a JS island module is missing or has no mount export</td><td>check js/<module>.{js,ts} exists, exports <code>mount(el, props)</code>, and the bundle built (<code>rusty dev</code> shows errors)</td></tr>
 <tr><td><span id="rusty-h008"></span><code>RUSTY-H008</code></td><td>a JS island's mount() or unmount() threw</td><td>read the error in the console and fix the module in js/</td></tr>
+<tr><td><span id="rusty-h009"></span><code>RUSTY-H009</code></td><td>a component changed the order of its hooks</td><td>call hooks (use_state, use_effect, signal, ...) at the top of the component, the same ones in the same order on every render: never inside <code>if</code>, loops or closures</td></tr>
+<tr><td><span id="rusty-h010"></span><code>RUSTY-H010</code></td><td>a hook was called outside a component render</td><td>call hooks in the body of an #[island] or of a #[component] rendered inside one, not in event handlers, effects or server-only pages</td></tr>
+<tr><td><span id="rusty-h011"></span><code>RUSTY-H011</code></td><td>too many re-renders</td><td>set state in event handlers, not unconditionally while rendering; give use_effect dependencies that stop changing</td></tr>
 </tbody></table>
 <h2 id="reading-a-diagnostic">Reading a diagnostic</h2>
 <pre><code>[RUSTY-E070] app/page.rs:10:23: mismatched types (rustc E0308)

@@ -21,6 +21,7 @@
 <h3 id="tooling">Tooling</h3>
 <ul>
 <li><strong><code>rusty new</code>, <code>rusty dev</code>, <code>rusty build</code>, <code>rusty start</code>.</strong> Live reload, an in-browser error overlay and a C2 welcome page drawn from the real route table.</li>
+<li><strong>A faster dev loop.</strong> Markup-only <code>view!</code> edits (text, classes, static elements) are hot-patched into the running app with no <code>cargo build</code>. Every reload prints its timing (classify, build or patch, restart, first byte; <code>timing</code> in <code>--json</code>). New projects get a lean dev profile, <code>rusty dev</code> links through <code>mold -run</code> when mold is installed, and <code>rusty doctor</code> reports all three. See <a href="/docs/benchmarks#dev-loop">Benchmarks</a>.</li>
 <li><strong>Tailwind v4.</strong> The official standalone CLI, pinned and checksum-verified, run by <code>rusty dev</code> and <code>rusty build</code>.</li>
 <li><strong>Agent tooling.</strong> <code>AGENTS.md</code> in every project, <code>/llms.txt</code>, <code>/_rusty/routes.json</code>, Markdown responses for <code>Accept: text/markdown</code>, <code>rusty routes --json</code>, <code>rusty doctor --json</code> and NDJSON diagnostics from <code>rusty dev --json</code>.</li>
 <li><strong><code>rusty capture &lt;url&gt;</code>.</strong> Saves a site's look (screenshots, layout outline, design tokens, a Tailwind <code>@theme</code>) as a reference to rebuild its style, without copying its content.</li>

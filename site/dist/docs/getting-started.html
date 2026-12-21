@@ -16,7 +16,11 @@
 cd my-app
 rusty dev                                 # http://localhost:3000
 </code></pre>
-<p>The first build compiles dependencies (about a minute). After that, saving a file rebuilds in about a second and reloads the browser. The welcome page draws your real files and routes, straight from the route table.</p>
+<p>The first build compiles dependencies (about a minute). After that, saving a file reloads the browser. An edit that only changes <code>view!</code> markup (text, classes, static elements) is hot-patched into the running app in a few milliseconds, with no build. Any other edit rebuilds in a few seconds. <code>rusty dev</code> prints how long each step took:</p>
+<pre><code>rusty dev: Edited app/page.rs → hot-patched 1 template in 61 ms (classify 55 · patch 3 · first byte 2 ms)
+rusty dev: Edited app/page.rs → reloaded in 1830 ms (classify 52 · build 1700 · restart 40 · first byte 4 ms)
+</code></pre>
+<p>Markup edits inside <code>src/islands.rs</code> always rebuild, because islands are also compiled to WebAssembly. <code>rusty doctor</code> checks the settings that keep rebuilds fast: the dev profile <code>rusty new</code> writes, the linker (<code>rusty dev</code> links through <code>mold -run</code> when mold is installed) and Cranelift (nightly only, so never used). The welcome page draws your real files and routes, straight from the route table.</p>
 <h2 id="your-first-page">Your first page</h2>
 <p>Create <code>app/blog/[slug]/page.rs</code>:</p>
 <pre><code class="language-rust">use rusty::prelude::*;
@@ -46,7 +50,7 @@ AGENTS.md                 the contract for coding agents: conventions, commands,
 <h2 id="commands">Commands</h2>
 <table><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>rusty new &lt;name&gt; [--template minimal|blog|api-sqlite]</code></td><td>create a project</td></tr>
-<tr><td><code>rusty dev [--port 3000] [--json]</code></td><td>dev server with live reload and an error overlay</td></tr>
+<tr><td><code>rusty dev [--port 3000] [--json]</code></td><td>dev server with live reload, hot-patched <code>view!</code> markup and an error overlay</td></tr>
 <tr><td><code>rusty build [--json]</code></td><td>minified CSS plus a release binary</td></tr>
 <tr><td><code>rusty docker [--json]</code></td><td>print the <code>docker build</code> / <code>docker run</code> commands for the project's Dockerfile</td></tr>
 <tr><td><code>rusty start [--port 3000]</code></td><td>run the release build</td></tr>

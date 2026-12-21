@@ -49,7 +49,7 @@ fn is_current(path: &str, href: &str) -> bool {
     }
 }
 
-/// A small uppercase mono label with the accent square, as on the welcome page.
+/// A small uppercase mono label with the accent square.
 #[component]
 pub fn Label(text: String) -> View {
     view! {

@@ -6,7 +6,7 @@
 @source "../src";
 
 /* Design tokens: each becomes utilities, e.g. --color-accent → bg-accent, text-accent.
-   The welcome page and every starter component in src/components.rs use only these,
+   The page at `/` and every starter component in src/components.rs use only these,
    so changing a value here restyles the whole app. Keep the names; change the values.
    ink = page background, panel = raised surfaces, line = borders, paper = main text,
    muted/faint = secondary text, accent = links, buttons and highlights. */

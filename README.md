@@ -29,7 +29,7 @@ rusty dev                                 # http://localhost:3000
 ```
 
 The first build compiles dependencies (about a minute). After that, saving a file rebuilds in about a
-second and reloads the browser. The welcome page lists your real files and routes. Add
+second and reloads the browser. `/` is a Hello World page: edit `app/page.rs` to make it yours. Add
 `app/blog/[slug]/page.rs` and `/blog/hello` starts working:
 
 ```rust
@@ -43,7 +43,7 @@ pub async fn page(req: &Request) -> View {
 
 | Command | |
 |---|---|
-| `rusty new <name> [--template minimal\|blog\|api-sqlite]` | create a project: the welcome page (default), a Markdown blog, or a CRUD API over SQLite/D1 |
+| `rusty new <name> [--template minimal\|blog\|api-sqlite]` | create a project: a Hello World page (default), a Markdown blog, or a CRUD API over SQLite/D1 |
 | `rusty dev [--port 3000] [--json]` | dev server with live reload and an error overlay; `--json` prints NDJSON events |
 | `rusty build [--json]` | minified CSS, island WASM and a release binary; `--json` reports coded diagnostics |
 | `rusty start [--port 3000]` | run the release binary |

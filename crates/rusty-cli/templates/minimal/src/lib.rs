@@ -7,7 +7,6 @@
 /// Starter components (nav, hero, feature grid, cards, CTA band, footer).
 pub mod components;
 mod islands;
-mod welcome;
 
 // Includes the route table generated from app/ by build.rs: defines `app()` and `MANIFEST`.
 rusty::routes!();

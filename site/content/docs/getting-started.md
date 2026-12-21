@@ -26,7 +26,7 @@ cd my-app
 rusty dev                                 # http://localhost:3000
 ```
 
-The first build compiles dependencies (about a minute). After that, saving a file rebuilds in about a second and reloads the browser. The welcome page draws your real files and routes, straight from the route table.
+The first build compiles dependencies (about a minute). After that, saving a file rebuilds in about a second and reloads the browser. `/` is a plain Hello World page: edit `app/page.rs` and save to make it yours.
 
 ## Your first page
 

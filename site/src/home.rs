@@ -1,6 +1,6 @@
 //! The home page's sections. The hero diagram is this site's own route table
 //! (`req.manifest()`): the files in `site/app/` on the left, the URLs they serve on the
-//! right, joined by the glowing strands of the welcome page.
+//! right, joined by glowing strands.
 
 use rusty::prelude::*;
 use rusty::{Manifest, RouteInfo};
@@ -300,7 +300,7 @@ pub fn Features() -> View {
     }
 }
 
-/// The machine-readable entry points, as on the welcome page.
+/// The machine-readable entry points.
 #[component]
 pub fn AgentTable() -> View {
     let rows = [

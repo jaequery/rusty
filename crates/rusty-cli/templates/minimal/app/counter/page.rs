@@ -1,5 +1,5 @@
 //! Example islands from src/islands.rs. This page loads the islands WASM; pages without
-//! islands (like the welcome page) load no WASM, only the small navigation script.
+//! islands (like the one at `/`) load no WASM, only the small navigation script.
 
 use crate::islands::{Counter, Todos};
 use rusty::prelude::*;

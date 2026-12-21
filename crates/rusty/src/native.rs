@@ -84,6 +84,8 @@ pub fn run(app: App) {
         .expect("rusty: failed to start the tokio runtime");
     let result = runtime.block_on(async {
         let config = ServeConfig::from_env()?;
+        #[cfg(feature = "sessions")]
+        crate::secret::check_at_startup().map_err(std::io::Error::other)?;
         #[cfg(feature = "db")]
         migrate_on_start(&config.root)?;
         serve(app, config).await

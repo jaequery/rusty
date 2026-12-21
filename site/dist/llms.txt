@@ -34,6 +34,7 @@ Every doc is also served as Markdown: request its URL with `Accept: text/markdow
 - [Deploying](/docs/deploying): Fredrin hosting on Cloudflare Workers, the native server and Docker
 - [Agent tooling](/docs/agent-tooling): AGENTS.md, /llms.txt, /_rusty/routes.json, Markdown responses, rusty doctor --json
 - [Error index](/docs/error-index): every RUSTY-* error code with what it means and how to fix it
+- [Benchmarks](/docs/benchmarks): Rusty vs Next.js on the same five pages (req/s, latency, memory, CPU, cold start, bytes shipped) and the method
 
 ## More
 

@@ -152,8 +152,10 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-V020", "<JsIsland> misuse", "write `<JsIsland module=\"chart\" props={data} class=\"..\">fallback</JsIsland>`: `module` is required"),
     // Server Actions.
     e("RUSTY-V021", "invalid #[action]", "put `#[action]` (or `#[action(csrf = false)]`) on a `pub async fn name(req: &Request) -> ActionResult` in page.rs"),
+    e("RUSTY-V022", "a list in an island has no keys", "give each item a stable key: `for item in items.iter() { <li key={item.id}>..</li> }` (a browser console warning)"),
+    e("RUSTY-V023", "`key` without a value", "write `key={item.id}`: a value that identifies the item among its siblings"),
     // Islands in the browser (console).
-    e("RUSTY-H001", "hydration mismatch", "render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (use effect())"),
+    e("RUSTY-H001", "hydration mismatch", "render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (read those in use_effect and keep them in state)"),
     e("RUSTY-H002", "an island's props could not be read in the browser", "use prop types whose JSON round-trips (Serialize and Deserialize agree)"),
     e("RUSTY-H003", "the islands WASM or an island export is missing", "check the islands build finished and the island is defined in src/islands.rs"),
     e("RUSTY-H004", "a signal was used after its island was disposed", "keep signals inside the island that created them"),
@@ -161,6 +163,9 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-H006", "a signal was written while it is being read", "read the value first (`let v = s.get();`), then `set` it, instead of writing inside `with`/`update`"),
     e("RUSTY-H007", "a JS island module is missing or has no mount export", "check js/<module>.{js,ts} exists, exports `mount(el, props)`, and the bundle built (`rusty dev` shows errors)"),
     e("RUSTY-H008", "a JS island's mount() or unmount() threw", "read the error in the console and fix the module in js/"),
+    e("RUSTY-H009", "a component changed the order of its hooks", "call hooks (use_state, use_effect, signal, ...) at the top of the component, the same ones in the same order on every render: never inside `if`, loops or closures"),
+    e("RUSTY-H010", "a hook was called outside a component render", "call hooks in the body of an #[island] or of a #[component] rendered inside one, not in event handlers, effects or server-only pages"),
+    e("RUSTY-H011", "too many re-renders", "set state in event handlers, not unconditionally while rendering; give use_effect dependencies that stop changing"),
 ];
 
 /// The index entry for `code`, if there is one.

@@ -1,4 +1,4 @@
-//! `/`: the marketing page, in the welcome page's visual language.
+//! `/`: the marketing page.
 
 use crate::home::{AgentTable, Closing, Features, FileTree, Hero, RouteList, SiteCaption, Strands};
 use rusty::prelude::*;

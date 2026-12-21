@@ -29,6 +29,8 @@ jobs:
         run: cargo clippy -p rusty --all-targets --features db -- -D warnings
       - name: cargo clippy (Workers adapter + D1, wasm32)
         run: cargo clippy -p rusty --target wasm32-unknown-unknown --no-default-features --features workers,db -- -D warnings
+      - name: cargo clippy (Workers with images + Open Graph images, wasm32)
+        run: cargo clippy -p rusty --target wasm32-unknown-unknown --no-default-features --features workers,db,images,og -- -D warnings
       - name: cargo test
         run: cargo test --workspace
 

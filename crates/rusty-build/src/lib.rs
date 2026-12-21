@@ -390,16 +390,14 @@ fn scan_dir(
     scan: &mut Scan,
 ) -> Result<(), BuildError> {
     let middleware = dir.join("middleware.rs");
-    if !url.is_empty() || dir != root.join("app") {
-        if middleware.is_file() {
-            return Err(err(
+    if dir != root.join("app") && middleware.is_file() {
+        return Err(err(
                 "RUSTY-E100",
                 &rel_of(root, &middleware),
                 0,
                 "middleware.rs only works at the root (app/middleware.rs); move it there and \
                  limit it to this section with `pub const MATCHER: &[&str] = &[\"/section\", \"/section/*rest\"];`",
-            ));
-        }
+        ));
     }
     let mut layouts = layouts.to_vec();
     let layout = dir.join("layout.rs");

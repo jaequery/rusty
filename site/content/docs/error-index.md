@@ -1,6 +1,6 @@
 # Error index
 
-Every Rusty diagnostic starts with a stable code. `RUSTY-E0xx` codes come from routing, the CLI and the runtime; `RUSTY-V0xx` codes come from the `view!` and `#[component]` macros. A code never changes its meaning, and codes are never renumbered.
+Every Rusty diagnostic starts with a stable code. `RUSTY-E0xx` and `RUSTY-E1xx` codes come from routing, the CLI and the runtime; `RUSTY-V0xx` codes come from the `view!` and `#[component]` macros. A code never changes its meaning, and codes are never renumbered.
 
 Each code below has an anchor: `/docs/error-index#rusty-e005`. In a project, the same index sits at the end of `AGENTS.md` (`AGENTS.md#rusty-e005`). This table is generated from the CLI's own error list at build time, so it always matches the release the site was built with.
 

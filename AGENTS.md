@@ -25,6 +25,7 @@ crates/
     src/secret.rs   `RUSTY_SECRET` → `Keys`: HMAC-SHA256 signing, XChaCha20-Poly1305 encryption, rotation
     src/session.rs  `rusty::session`: `Session`, cookie store, `SessionStore` trait, `DbStore` (`rusty_sessions`)
     src/auth.rs     `rusty::auth::{hash_password, verify_password}` (Argon2id) behind the `auth` feature
+    src/middleware.rs `Next`, `IntoNext`, `Middleware` (MATCHER), rewrite target checks
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
   rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs)
@@ -53,15 +54,26 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
 ## How it fits together
 
 1. A user's `build.rs` calls `rusty_build::generate()`. It scans `app/`, reads every `page.rs`,
-   `layout.rs`, `route.rs`, `not_found.rs` and `error.rs` with `syn` (sync or async, argument count) and
+   `layout.rs`, `route.rs`, `not_found.rs`, `error.rs` and the root `middleware.rs` with `syn` (sync or async, argument count) and
    writes `$OUT_DIR/rusty_routes.rs`: `#[path]` modules for each file, a static `MANIFEST`, and one
    adapter fn per page (layouts applied) or method. A page is a `rusty::Page`: the renderer, plus a
    `metaN` fn merging every `metadata()` in its layout chain, plus its nearest `error.rs`
    (`error_pageK` wrapped in that folder's layouts, `error_sectionK` bare). `error.rs` may sit in any folder.
+   `app/middleware.rs` (root only, `RUSTY-E100` elsewhere; `RUSTY-E101` without `pub fn middleware`) becomes
+   a `middleware` adapter (`&mut Request -> BoxFuture<Result<Next>>`, via `IntoNext`) passed to
+   `App::with_middleware(Middleware::new(..).with_matcher(m::MATCHER))`; `MATCHER` must be a `pub const`
+   list of string literals in the route syntax, checked at build time (`RUSTY-E102`).
    It also bakes in the `/llms.txt` index (`rusty_build::llms_txt`, plus `app/llms.txt`) and the route
    table (`rusty_build::routes_json`), so `rusty routes --json` and `/_rusty/routes.json` are identical.
 2. `rusty::routes!()` includes that file. `app()` returns a `rusty::App`.
-3. `App::handle(Request) -> Response` matches routes (static > `:param` > `*catch_all`), renders pages
+3. `App::handle(Request) -> Response` serves the framework files (`/llms.txt`, `/_rusty/*`), then runs the
+   middleware when it `applies` (never for `/_rusty/*`; else no matcher or a matching pattern), then
+   matches routes. Middleware runs once per request before the page cache: `Redirect`/`Respond` return
+   early; `Rewrite` validates the target (`RUSTY-E103`) and changes `req.path`/query before matching (it
+   does not run again, so no loops); `Err` → `error.rs`/`not_found.rs`; panic → 500. Headers from
+   `Request::set_response_header` (in `RequestState.headers`) and cookies are added by `apply_head` to
+   every outcome and are never part of a stored cache entry; a session loaded or cookie set by middleware
+   still makes `render_cacheable` refuse to store (BYPASS). `App::handle` (static > `:param` > `*catch_all`), renders pages
    and layouts, calls API handlers, and renders `not_found.rs` / `error.rs`. It catches panics. It is
    runtime-agnostic: no tokio, no hyper, so the Workers adapter gets everything below for free. It injects
    the merged `Metadata` before `</head>` (`crates/rusty/src/metadata.rs`). It also serves `/llms.txt`,
@@ -209,8 +221,9 @@ utilities, and fill it with the person's own content.
   `x-rusty-cache` values, `revalidate_path`/`revalidate_tag`/`cached`/`fetch`), the cookie and session API
   (`Cookie`, `Request::cookie/set_cookie/signed_cookie/encrypted_cookie/session`, `Response::set_cookie`,
   `rusty::session`, the `__Host-rusty-session` cookie and `rusty_sessions` table, `RUSTY_SECRET` format)
-  and `rusty::auth`. Change them deliberately and update both AGENTS.md files.
-- Error messages start with a stable code: `RUSTY-E0xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
+  and `rusty::auth`, and middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
+  the `middleware` key of `/_rusty/routes.json`). Change them deliberately and update both AGENTS.md files.
+- Error messages start with a stable code: `RUSTY-E0xx`/`RUSTY-E1xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
   and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).
   Never renumber an existing code; add new ones. Every code must be in `crates/rusty-build/src/errors.rs`
   (title + hint) and have a `#### RUSTY-…` entry in the template AGENTS.md error index (a test checks it).
@@ -253,7 +266,10 @@ utilities, and fill it with the person's own content.
   `tests/cookies.rs` (`app/cookies/`, `app/session/`, `app/api/cookies/`: parsing, several `Set-Cookie`
   through `handle` and `handle_stream`, signed tampering, rotation, the SQLite session store, cache
   BYPASS) and `tests/cookie_session.rs` (the encrypted cookie store). It also covers `/llms.txt` (with `app/llms.txt`),
-  `/_rusty/routes.json` and `Accept: text/markdown`, and client navigation (`nav_*`: layout boundary markers,
+  `/_rusty/routes.json` and `Accept: text/markdown`, middleware in its own binary (`tests/middleware.rs`,
+  `app/middleware.rs`, `app/mw/`, `app/admin/`, `app/login/`, `app/api/login/`: continue with headers and
+  cookies, redirect, rewrite, respond, matcher, the session-gated `/admin`, the page cache, streaming,
+  framework files skipped), and client navigation (`nav_*`: layout boundary markers,
   the script on every page and `/_rusty/nav.js`, buffered `x-rusty-nav` requests with their `<head>`).
 - `crates/rusty/src/nav.rs`: boundary hashing and script injection. The client runtime is checked in a real
   browser: `.claude/skills/verify-app/features/navigation.md`.

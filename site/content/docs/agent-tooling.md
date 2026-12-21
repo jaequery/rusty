@@ -16,7 +16,7 @@ Rusty is built for AI coding agents first. Every app explains itself in files an
 
 ## The route table
 
-`kind` is `page`, `route` (API) or `layout`; `layouts` is the chain that wraps the entry, outermost first:
+`kind` is `page`, `route` (API) or `layout`; `layouts` is the chain that wraps the entry, outermost first. `middleware` is `null`, or `{"file": "app/middleware.rs", "matcher": [..] or null, "async": bool}`:
 
 ```json
 {
@@ -27,7 +27,8 @@ Rusty is built for AI coding agents first. Every app explains itself in files an
     { "path": "/api/hello", "kind": "route", "methods": ["GET"], "params": [], "file": "app/api/hello/route.rs", "layouts": [], "async": true }
   ],
   "not_found": null,
-  "error": null
+  "error": null,
+  "middleware": null
 }
 ```
 

@@ -20,7 +20,7 @@ const fn e(code: &'static str, title: &'static str, hint: &'static str) -> Error
     ErrorInfo { code, title, hint }
 }
 
-/// Every code Rusty emits. `RUSTY-E0xx`: routing, the CLI and the runtime.
+/// Every code Rusty emits. `RUSTY-E0xx`/`RUSTY-E1xx`: routing, the CLI and the runtime.
 /// `RUSTY-V0xx`: the `view!`, `#[component]` and `#[island]` macros.
 /// `RUSTY-H0xx`: islands in the browser (logged to the browser console).
 pub const ERRORS: &[ErrorInfo] = &[

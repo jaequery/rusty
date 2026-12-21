@@ -89,7 +89,9 @@ pub(crate) fn kind(content_type: Option<&str>, body_empty: bool) -> Result<Kind>
                 .map(|(_, v)| v.trim().trim_matches('"').to_string())
                 .ok_or_else(|| malformed("multipart/form-data without a boundary"))?;
             if boundary.is_empty() || boundary.len() > 70 {
-                return Err(malformed("the multipart boundary must be 1 to 70 characters"));
+                return Err(malformed(
+                    "the multipart boundary must be 1 to 70 characters",
+                ));
             }
             Ok(Kind::Multipart(boundary))
         }
@@ -136,15 +138,13 @@ fn decode_component(s: &[u8]) -> Result<String> {
     while i < s.len() {
         match s[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 2 < s.len() => {
-                match (hex(s[i + 1]), hex(s[i + 2])) {
-                    (Some(h), Some(l)) => {
-                        out.push(h << 4 | l);
-                        i += 2;
-                    }
-                    _ => out.push(b'%'),
+            b'%' if i + 2 < s.len() => match (hex(s[i + 1]), hex(s[i + 2])) {
+                (Some(h), Some(l)) => {
+                    out.push(h << 4 | l);
+                    i += 2;
                 }
-            }
+                _ => out.push(b'%'),
+            },
             b => out.push(b),
         }
         i += 1;
@@ -363,7 +363,10 @@ pub(crate) fn parse_multipart(body: &[u8], boundary: &str, max_file: usize) -> R
             return Ok(out);
         }
         // Transport padding (spaces, tabs) may follow a delimiter.
-        let pad = rest.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+        let pad = rest
+            .iter()
+            .take_while(|&&b| b == b' ' || b == b'\t')
+            .count();
         if !rest[pad..].starts_with(b"\r\n") {
             return Err(malformed("the multipart body is cut off or malformed"));
         }
@@ -392,7 +395,10 @@ pub(crate) fn parse_multipart(body: &[u8], boundary: &str, max_file: usize) -> R
             };
             if key.trim().eq_ignore_ascii_case("content-disposition") {
                 let params = header_params(value);
-                name = params.iter().find(|(k, _)| k == "name").map(|(_, v)| v.clone());
+                name = params
+                    .iter()
+                    .find(|(k, _)| k == "name")
+                    .map(|(_, v)| v.clone());
                 filename = params
                     .iter()
                     .find(|(k, _)| k == "filename*")
@@ -433,8 +439,9 @@ pub(crate) fn parse_multipart(body: &[u8], boundary: &str, max_file: usize) -> R
                 });
             }
             None => {
-                let text = String::from_utf8(content.to_vec())
-                    .map_err(|_| malformed(format!("field `{}` is not UTF-8", name.escape_debug())))?;
+                let text = String::from_utf8(content.to_vec()).map_err(|_| {
+                    malformed(format!("field `{}` is not UTF-8", name.escape_debug()))
+                })?;
                 out.fields.push((name, text));
             }
         }
@@ -549,9 +556,8 @@ pub fn from_pairs<T: DeserializeOwned>(pairs: &[(String, String)]) -> Result<T> 
             None => grouped.push((k.clone(), vec![v.clone()])),
         }
     }
-    T::deserialize(FormDe(grouped)).map_err(|e| {
-        Error::bad_request(format!("[RUSTY-E015] the form does not match: {e}"))
-    })
+    T::deserialize(FormDe(grouped))
+        .map_err(|e| Error::bad_request(format!("[RUSTY-E015] the form does not match: {e}")))
 }
 
 type DeError = de::value::Error;
@@ -561,14 +567,20 @@ struct FormDe(Vec<(String, Vec<String>)>);
 impl<'de> de::Deserializer<'de> for FormDe {
     type Error = DeError;
 
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, DeError> {
+    fn deserialize_any<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, DeError> {
         visitor.visit_map(FormMap {
             iter: self.0.into_iter(),
             value: None,
         })
     }
 
-    fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, DeError> {
+    fn deserialize_unit<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, DeError> {
         visitor.visit_unit()
     }
 
@@ -624,8 +636,9 @@ impl Values {
 
     fn parse<T: std::str::FromStr>(&self, what: &str) -> std::result::Result<T, DeError> {
         let s = self.first().trim();
-        s.parse()
-            .map_err(|_| <DeError as de::Error>::custom(format!("expected {what}, got `{}`", s.escape_debug())))
+        s.parse().map_err(|_| {
+            <DeError as de::Error>::custom(format!("expected {what}, got `{}`", s.escape_debug()))
+        })
     }
 }
 
@@ -640,7 +653,10 @@ macro_rules! parse_num {
 impl<'de> de::Deserializer<'de> for Values {
     type Error = DeError;
 
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, DeError> {
+    fn deserialize_any<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, DeError> {
         if self.0.len() > 1 {
             self.deserialize_seq(visitor)
         } else {
@@ -648,7 +664,10 @@ impl<'de> de::Deserializer<'de> for Values {
         }
     }
 
-    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, DeError> {
+    fn deserialize_bool<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, DeError> {
         // A checkbox sends `on` (or its `value`) when checked and nothing when not.
         match self.first().trim().to_ascii_lowercase().as_str() {
             "on" | "true" | "1" | "yes" => visitor.visit_bool(true),
@@ -676,16 +695,25 @@ impl<'de> de::Deserializer<'de> for Values {
         deserialize_char => visit_char, "one character";
     }
 
-    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, DeError> {
+    fn deserialize_str<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, DeError> {
         self.deserialize_string(visitor)
     }
 
-    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, DeError> {
+    fn deserialize_string<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, DeError> {
         // A repeated name read as one string: the first value (like `FormData.get`).
         visitor.visit_string(self.0.into_iter().next().unwrap_or_default())
     }
 
-    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, DeError> {
+    fn deserialize_option<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, DeError> {
         if self.0.iter().all(|v| v.is_empty()) {
             visitor.visit_none()
         } else {
@@ -693,7 +721,10 @@ impl<'de> de::Deserializer<'de> for Values {
         }
     }
 
-    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, DeError> {
+    fn deserialize_seq<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, DeError> {
         visitor.visit_seq(de::value::SeqDeserializer::new(
             self.0.into_iter().map(|v| Values(vec![v])),
         ))
@@ -721,12 +752,19 @@ impl<'de> de::Deserializer<'de> for Values {
         _variants: &'static [&'static str],
         visitor: V,
     ) -> std::result::Result<V::Value, DeError> {
-        let value: de::value::StringDeserializer<DeError> =
-            self.0.into_iter().next().unwrap_or_default().into_deserializer();
+        let value: de::value::StringDeserializer<DeError> = self
+            .0
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+            .into_deserializer();
         value.deserialize_enum(_name, _variants, visitor)
     }
 
-    fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> std::result::Result<V::Value, DeError> {
+    fn deserialize_unit<V: Visitor<'de>>(
+        self,
+        visitor: V,
+    ) -> std::result::Result<V::Value, DeError> {
         visitor.visit_unit()
     }
 
@@ -1004,7 +1042,10 @@ impl Request {
         if matches!(self.method(), crate::Method::Get | crate::Method::Head) {
             return parse_urlencoded(self.query().as_bytes());
         }
-        match kind(self.header_untracked("content-type"), self.body().is_empty())? {
+        match kind(
+            self.header_untracked("content-type"),
+            self.body().is_empty(),
+        )? {
             Kind::Urlencoded => parse_urlencoded(self.body()),
             Kind::Multipart(boundary) => {
                 Ok(parse_multipart(self.body(), &boundary, max_file_size())?.fields)
@@ -1071,13 +1112,17 @@ mod tests {
                 count: None
             }
         );
-        let item: Item = from_pairs(&parse_urlencoded(b"title=x&tags=one&count=3").unwrap()).unwrap();
+        let item: Item =
+            from_pairs(&parse_urlencoded(b"title=x&tags=one&count=3").unwrap()).unwrap();
         assert!(!item.done);
         assert_eq!(item.tags, ["one"]);
         assert_eq!(item.count, Some(3));
         let err = from_pairs::<Item>(&parse_urlencoded(b"title=x&count=abc").unwrap()).unwrap_err();
         assert!(err.message().contains("field `count`"), "{}", err.message());
-        assert!(from_pairs::<Item>(&[]).unwrap_err().message().contains("title"));
+        assert!(from_pairs::<Item>(&[])
+            .unwrap_err()
+            .message()
+            .contains("title"));
         assert!(parse_urlencoded(b"a=%FF").is_err());
         assert_eq!(parse_urlencoded(b"a=100%&b=%2").unwrap()[0].1, "100%");
     }
@@ -1094,8 +1139,18 @@ mod tests {
         assert_eq!(f.extension(), Some("png"));
         assert_eq!(f.len(), 10);
         assert_eq!(parse_multipart(body, "XyZ", 4).unwrap_err().status(), 413);
-        assert_eq!(parse_multipart(&body[..60], "XyZ", 1024).unwrap_err().status(), 400);
-        assert_eq!(parse_multipart(b"nothing", "XyZ", 1024).unwrap_err().status(), 400);
+        assert_eq!(
+            parse_multipart(&body[..60], "XyZ", 1024)
+                .unwrap_err()
+                .status(),
+            400
+        );
+        assert_eq!(
+            parse_multipart(b"nothing", "XyZ", 1024)
+                .unwrap_err()
+                .status(),
+            400
+        );
     }
 
     #[test]
@@ -1108,9 +1163,23 @@ mod tests {
 
     #[test]
     fn content_types() {
-        assert!(matches!(kind(Some("multipart/form-data; boundary=\"ab\""), false), Ok(Kind::Multipart(b)) if b == "ab"));
+        assert!(
+            matches!(kind(Some("multipart/form-data; boundary=\"ab\""), false), Ok(Kind::Multipart(b)) if b == "ab")
+        );
         assert!(matches!(kind(None, true), Ok(Kind::Urlencoded)));
-        assert_eq!(kind(Some("application/json"), false).err().unwrap().status(), 415);
-        assert_eq!(kind(Some("multipart/form-data"), false).err().unwrap().status(), 400);
+        assert_eq!(
+            kind(Some("application/json"), false)
+                .err()
+                .unwrap()
+                .status(),
+            415
+        );
+        assert_eq!(
+            kind(Some("multipart/form-data"), false)
+                .err()
+                .unwrap()
+                .status(),
+            400
+        );
     }
 }

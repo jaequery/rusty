@@ -121,7 +121,10 @@ fn check_action_args(attr: proc_macro2::TokenStream) -> syn::Result<()> {
     let meta: syn::MetaNameValue = syn::parse2(attr).map_err(|_| bad())?;
     let is_bool = matches!(
         &meta.value,
-        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(_), .. })
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Bool(_),
+            ..
+        })
     );
     if !meta.path.is_ident("csrf") || !is_bool {
         return Err(syn::Error::new_spanned(

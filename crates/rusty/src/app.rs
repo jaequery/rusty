@@ -737,10 +737,16 @@ impl App {
             Err(panic) => Err(Error::internal(panic_message(&panic))),
         };
         match result {
-            Ok(ActionResult::Redirect(location)) => (
-                StreamResponse::full(Response::new(303).header("location", location)),
-                false,
-            ),
+            Ok(ActionResult::Redirect(location)) => {
+                // `fetch` cannot follow a redirect to another origin: the client navigation
+                // runtime gets the location in a header and goes there itself.
+                let response = if crate::nav::is_nav(&req) && !is_local_path(&location) {
+                    Response::new(204).header("x-rusty-location", location)
+                } else {
+                    Response::new(303).header("location", location)
+                };
+                (StreamResponse::full(response), false)
+            }
             Ok(ActionResult::Response(response)) => (StreamResponse::full(response), false),
             Ok(ActionResult::Render { status, mut data }) => {
                 if !data.ok {
@@ -751,9 +757,7 @@ impl App {
                     };
                     data.values = fields
                         .into_iter()
-                        .filter(|(k, _)| {
-                            k != crate::csrf::FIELD && k != crate::form::ACTION_FIELD
-                        })
+                        .filter(|(k, _)| k != crate::csrf::FIELD && k != crate::form::ACTION_FIELD)
                         .collect();
                 }
                 req.action = Some(std::sync::Arc::new(data));
@@ -1118,6 +1122,14 @@ async fn negotiate(response: StreamResponse, markdown: bool) -> StreamResponse {
         full.header("content-type", "text/markdown; charset=utf-8")
             .body(md),
     )
+}
+
+/// Whether `location` is a path on this site (`/x`, `?q`), not `//host` or a URL.
+fn is_local_path(location: &str) -> bool {
+    match location.strip_prefix('/') {
+        Some(rest) => !rest.starts_with('/') && !rest.starts_with('\\'),
+        None => location.starts_with('?'),
+    }
 }
 
 /// The action named by the query: `?/create` (SvelteKit style) gives `create`.

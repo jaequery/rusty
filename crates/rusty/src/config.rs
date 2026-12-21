@@ -34,7 +34,9 @@ pub(crate) fn size_var(name: &str, default: usize) -> usize {
 fn parse_size(raw: &str) -> Option<usize> {
     let s = raw.trim().to_ascii_lowercase();
     let digits = s.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = s[digits.len()..].trim_end_matches('b').trim_end_matches('i');
+    let unit = s[digits.len()..]
+        .trim_end_matches('b')
+        .trim_end_matches('i');
     let n: usize = digits.trim().parse().ok()?;
     let mul: usize = match unit {
         "" => 1,

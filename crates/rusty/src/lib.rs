@@ -68,15 +68,13 @@ pub mod native;
 pub mod workers;
 
 pub use app::{
-    Action, ActionFn, ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest,
-    MetadataFn, Page, PageFn, RouteInfo, RouteKind,
+    Action, ActionFn, ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest, MetadataFn,
+    Page, PageFn, RouteInfo, RouteKind,
 };
 pub use cookie::{Cookie, SameSite};
 pub use dev::{dev_status, DevStatus};
 pub use error::{Error, Result};
-pub use form::{
-    ActionData, ActionResult, FieldErrors, FilePart, IntoActionResult, Multipart,
-};
+pub use form::{ActionData, ActionResult, FieldErrors, FilePart, IntoActionResult, Multipart};
 pub use http::{IntoResponse, Json, Method, Request, Response};
 pub use island::{Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use markdown::html_to_markdown;

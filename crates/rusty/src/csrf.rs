@@ -476,7 +476,14 @@ mod tests {
             let html = format!("<form method=post action=\"{external}\"></form>");
             assert_eq!(inject(&html, IN, &hosts()), None, "{external}");
         }
-        for local in ["", "?/create", "/items", "items/new", "https://EXAMPLE.com/x", "http://example.com:443/"] {
+        for local in [
+            "",
+            "?/create",
+            "/items",
+            "items/new",
+            "https://EXAMPLE.com/x",
+            "http://example.com:443/",
+        ] {
             let html = format!("<form method=post action=\"{local}\"></form>");
             assert!(inject(&html, IN, &hosts()).is_some(), "{local}");
         }

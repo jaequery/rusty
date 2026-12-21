@@ -801,12 +801,76 @@ fn render_js_island(c: &Component) -> TokenStream {
     }
 }
 
+/// `<Image src="/hero.jpg" alt="…" width=1200 height=600 sizes="100vw" priority />`:
+/// `src` and `alt` are required (`alt=""` for a decorative image), the rest optional.
+fn render_image(c: &Component) -> TokenStream {
+    let span = c.path.span();
+    let mut src = None;
+    let mut alt = None;
+    let mut calls = Vec::new();
+    for prop in &c.props {
+        let value = match &prop.value {
+            Some(AttrValue::Expr(expr, s)) => quote_spanned! {*s=> #expr },
+            Some(AttrValue::Lit(lit)) => lit.to_token_stream(),
+            // A bare boolean prop: `priority`.
+            None if matches!(prop.name.as_str(), "priority" | "placeholder") => {
+                quote_spanned! {prop.span=> true }
+            }
+            None => {
+                let msg = format!(
+                    "[RUSTY-V030] `{}` needs a value: {}={{..}}",
+                    prop.name, prop.name
+                );
+                return quote_spanned! {prop.span=> ::core::compile_error!(#msg); };
+            }
+        };
+        match prop.name.as_str() {
+            "src" => src = Some(value),
+            "alt" => alt = Some(value),
+            "width" | "height" | "sizes" | "priority" | "quality" | "class" | "placeholder" => {
+                let method = Ident::new(&prop.name, prop.span);
+                calls.push(quote_spanned! {prop.span=> .#method(#value) });
+            }
+            other => {
+                let msg = format!(
+                    "[RUSTY-V030] <Image> takes `src`, `alt`, `width`, `height`, `sizes`, `priority`, `quality`, `class` and `placeholder`, found `{other}`"
+                );
+                return quote_spanned! {prop.span=> ::core::compile_error!(#msg); };
+            }
+        }
+    }
+    let Some(src) = src else {
+        return quote_spanned! {span=>
+            ::core::compile_error!("[RUSTY-V030] <Image> needs `src`: a file in public/ (src=\"/hero.jpg\") or an allowed https:// URL");
+        };
+    };
+    let Some(alt) = alt else {
+        return quote_spanned! {span=>
+            ::core::compile_error!("[RUSTY-V030] <Image> needs `alt`: a text that describes the image for screen readers and search engines (alt=\"\" only for a decorative image)");
+        };
+    };
+    if c.children.is_some() {
+        return quote_spanned! {span=>
+            ::core::compile_error!("[RUSTY-V030] <Image> has no children: write <Image src=\"..\" alt=\"..\" />");
+        };
+    }
+    quote_spanned! {span=>
+        ::rusty::__private::push(
+            &mut __rusty_buf,
+            ::rusty::Component::render(::rusty::Image::new(#src, #alt) #(#calls)*),
+        );
+    }
+}
+
 fn render_component(c: &Component) -> TokenStream {
     if path_string(&c.path) == "Suspense" {
         return render_suspense(c);
     }
     if path_string(&c.path) == "JsIsland" {
         return render_js_island(c);
+    }
+    if path_string(&c.path) == "Image" {
+        return render_image(c);
     }
     let path = &c.path;
     let span = path.span();

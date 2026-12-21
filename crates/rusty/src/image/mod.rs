@@ -269,6 +269,13 @@ fn encode(s: &str) -> String {
 ///   `srcset` lists every allowed width; without, the 1x and 2x copies of `width`.
 /// * `priority`: for the largest image above the fold (eager, `fetchpriority="high"`).
 /// * `quality` (1–100, default 75), `class`, `placeholder=false` (no blurred preview).
+///
+/// Without `alt` it does not compile (`RUSTY-V030`):
+///
+/// ```compile_fail
+/// use rusty::prelude::*;
+/// let _ = view! { <Image src="/hero.jpg" width=1200 /> };
+/// ```
 #[derive(Clone, Debug)]
 pub struct Image {
     src: String,

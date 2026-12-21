@@ -13,6 +13,7 @@ The first version of Rusty, built in the open.
 - **Streaming SSR.** `<Suspense>` sends the shell first and each section when it is ready, in order without JavaScript and out of order with it. Bots and Markdown requests get the whole page.
 - **Cloudflare Workers.** `rusty build --target workers` compiles the same app to WebAssembly with workers-rs; `rusty preview --target workers` runs it under `wrangler dev` with a local D1 database.
 - **Caching (ISR).** `pub const REVALIDATE` in `page.rs` serves a stored copy and refreshes it in the background (`x-rusty-cache: HIT|MISS|STALE|BYPASS`), natively and on Workers; `revalidate_path`/`revalidate_tag` and a data cache. See [Caching](/docs/caching).
+- **JS islands and npm packages.** `rusty add <pkg>` installs browser packages with npm, pnpm or bun; every `js/<name>.ts` is bundled by a pinned, checksum-verified esbuild and mounted with `<JsIsland module="name" props={..}>` when it scrolls into view. Pages without one ship no JavaScript. See [JS islands](/docs/js-islands).
 - **`rusty::db`.** One async SQL API over SQLite natively and D1 on Workers, with `rusty db migrate` and plain SQL migrations recorded in `d1_migrations`.
 
 ### Tooling

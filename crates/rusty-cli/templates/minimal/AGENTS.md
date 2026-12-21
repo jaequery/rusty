@@ -9,12 +9,14 @@ from the `{{template}}` template (see [Templates](#templates)).
 
 | Command | What it does |
 |---|---|
-| `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `public/`, `content/`, `migrations/` and CSS, rebuilds and reloads the browser. Compile errors appear in the terminal and in the browser. |
+| `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `js/`, `public/`, `content/`, `migrations/`, `package.json` and CSS, rebuilds (or re-bundles `js/`) and reloads the browser. Compile errors appear in the terminal and in the browser. |
 | `rusty dev --json` | The same, printing one JSON event per line on stdout: `ready`, `change`, `build` (`ok`, `ms`, or `diagnostics`), `css`, `stopping`. |
-| `rusty build [--json]` | Minified CSS, the islands' WASM (see Islands) and `cargo build --release`. `--json` prints `{"ok","binary","diagnostics"}` on stdout. |
+| `rusty build [--json]` | Minified CSS, the `js/` bundles (see JS islands), the islands' WASM (see Islands) and `cargo build --release`. `--json` prints `{"ok","binary","diagnostics"}` on stdout. |
 | `rusty start` | Runs the release build (`--port N`). Run it from the project root. |
 | `rusty routes [--json]` | The route table: every page, API route and layout with its methods, params and file. `--json` is exactly what `/_rusty/routes.json` serves. |
-| `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
+| `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, the esbuild binary and package manager (checks `esbuild` and `packages`), `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
+| `rusty add <pkg>[@version]...` | Adds browser npm packages to `package.json` and the lockfile with npm, pnpm or bun (whichever lockfile the project has, else the first installed). Import them from `js/`. See "JS islands and npm packages". |
+| `rusty remove <pkg>...` | Removes them again. |
 | `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
 | `rusty build --target workers` | Builds the app as a Cloudflare Worker (wasm32) into `.rusty/workers/`, and writes `wrangler.jsonc` if it is missing. See "Cloudflare Workers". |
 | `rusty preview --target workers` | Builds the Worker, applies `migrations/` to a local D1 database, then runs `wrangler dev` (default port 8787, `--port N`). Edits under `app/`, `src/` and `public/` rebuild it. |
@@ -35,6 +37,9 @@ app/                      routes (one folder per URL segment)
   globals.css             Tailwind v4 input (@import "tailwindcss" + @theme tokens)
   api/hello/route.rs      GET /api/hello (JSON)
   counter/page.rs         GET /counter: an example page with an island
+  chart/page.rs           GET /chart: an example page with a JS island (minimal template)
+js/chart.ts               a JS island entry: draws a chart with Chart.js from npm (minimal template)
+package.json              browser npm packages (`rusty add`); commit it with package-lock.json
 src/lib.rs                the app: declares modules and includes the route table
 src/main.rs               native entry point (`rusty::run(<crate>::app())`); rarely edited
 src/components.rs         starter components: Nav, Hero, Button, FeatureGrid, Card, CtaBand, Footer
@@ -46,7 +51,8 @@ migrations/               plain SQL migrations (0001_init.sql, ...), when the ap
 content/posts/            Markdown posts (blog template)
 Dockerfile                multi-stage image for the native server; .dockerignore beside it
 wrangler.jsonc            Cloudflare Workers config, written by `rusty build --target workers`
-.rusty/                   generated (compiled CSS, island WASM, Worker build, SQLite file); git-ignored
+.rusty/                   generated (compiled CSS, JS bundles, island WASM, Worker build, SQLite file); git-ignored
+node_modules/             installed npm packages; git-ignored
 ```
 
 Put shared code (components, data access, helpers) in `src/` modules declared in `src/lib.rs` and import
@@ -594,6 +600,79 @@ binaryen's `wasm-opt` is installed, and prints the WASM size. Assets go to `.rus
 content hashes in their names, and are served at `/_rusty/islands/`. Without the wasm32 target,
 `rusty dev` warns and serves islands as plain HTML.
 
+## JS islands and npm packages
+
+For browser libraries from npm (charts, maps, editors, date pickers, animation), write a **JS island**:
+a JavaScript or TypeScript module in `js/` that the server-rendered page mounts on an element. The
+server stays Rust: npm packages run only in the browser.
+
+```sh
+rusty add chart.js          # or chart.js@4.6.3; runs npm/pnpm/bun, updates package.json + the lockfile
+```
+
+```ts
+// js/chart.ts: every js/<name>.{js,mjs,jsx,ts,tsx} is an entry, mounted as module="<name>"
+import { Chart, BarController, BarElement, CategoryScale, LinearScale } from "chart.js";
+Chart.register(BarController, BarElement, CategoryScale, LinearScale);
+
+export function mount(el: HTMLElement, props: { labels: string[]; values: number[] }) {
+  const canvas = document.createElement("canvas");
+  el.replaceChildren(canvas);                      // replaces the server-rendered fallback
+  const chart = new Chart(canvas, { type: "bar", data: { labels: props.labels, datasets: [{ data: props.values }] } });
+  return () => chart.destroy();                    // optional cleanup, run on unmount
+}
+```
+
+```rust
+// app/chart/page.rs
+use rusty::prelude::*;
+
+#[derive(rusty::serde::Serialize)]
+#[serde(crate = "rusty::serde")]
+struct ChartProps { labels: Vec<String>, values: Vec<u32> }
+
+pub fn page() -> View {
+    let props = ChartProps { labels: vec!["Mon".into(), "Tue".into()], values: vec![3, 5] };
+    view! {
+        <JsIsland module="chart" props={props} class="h-64">
+            <p>"Loading the chart…"</p>
+        </JsIsland>
+    }
+}
+```
+
+- `<JsIsland module="name" props={value} class="..">fallback</JsIsland>` renders
+  `<rusty-js data-module="name" data-props="{json}" class=".." style="display:block">fallback</rusty-js>`.
+  `module` is required; `props` (any `Serialize` value, default `null`) and `class` are optional. Props
+  are serialized with serde and attribute-escaped like island props. Outside `view!`:
+  `JsIsland::new("chart", &props).class("h-64").children(view! { .. })`.
+- **Only pages that render a `<JsIsland>` load JavaScript:** one small loader before `</body>`. When an
+  element comes within 200 px of the viewport, the loader imports its module from `/_rusty/js/` and calls
+  `mount(el, props)`. If the module imports CSS (`import "leaflet/dist/leaflet.css"`), its stylesheet is
+  added first.
+- **Module contract:** `export function mount(el, props)` (required); it may return a cleanup function.
+  `export function unmount(el)` is optional. For client-side navigation, `window.rustyJs.unmount(root)`
+  calls `unmount`/the cleanup of every island mounted under `root`, and `window.rustyJs.mount(root)`
+  mounts the islands in new content.
+- Files in `js/` whose name starts with `_` (`js/_shared.ts`) are shared modules, not entries. Entry
+  names use letters, digits, `-` and `_` (`RUSTY-E106` otherwise).
+- **Bundling** uses a pinned esbuild ({{esbuild_version}}), downloaded once into the user cache and SHA-256
+  checked before it runs (no Node.js needed to bundle). `rusty dev` bundles on every change in `js/`,
+  `package.json` or the lockfile and reloads the page (the app keeps running); errors show in the
+  browser overlay as `RUSTY-E105` with the file and line. `rusty build` writes minified, content-hashed
+  bundles (shared code in `chunks/`) to `.rusty/js/` with `manifest.json`, served at `/_rusty/js/` by the
+  native server, Workers and the Docker image.
+- **Packages:** `package.json` and the lockfile (`package-lock.json`, `pnpm-lock.yaml` or `bun.lock`) are
+  committed. Builds install exactly what the lockfile says (`npm ci`, `pnpm install --frozen-lockfile`,
+  `bun install --frozen-lockfile`) when `node_modules/` is missing or older than the lockfile. Without a
+  package manager, `rusty add` and builds stop with `RUSTY-E100`. Rusty never contacts the npm registry
+  itself and passes no extra flags: install scripts run only as your package manager's defaults allow
+  (`npm` runs them; `pnpm` 10+ and `bun` block untrusted ones).
+- **Debugging:** open the page in a browser and watch the console for `RUSTY-H007` (module missing, not
+  bundled, or no `mount` export) and `RUSTY-H008` (`mount` threw). `curl` shows only the server HTML.
+- A JS island and an `#[island]` are independent: use `#[island]` for Rust state and reactivity, a JS
+  island for npm libraries.
+
 ## Conventions
 
 - Start every route file with `use rusty::prelude::*;`.
@@ -656,6 +735,10 @@ The most common:
 | `RUSTY-E051` | the `wasm32-unknown-unknown` target is missing (islands are not interactive) |
 | `RUSTY-E053` | wasm-bindgen could not be downloaded (set `RUSTY_WASM_BINDGEN_BIN`) |
 | `RUSTY-E056` | `src/islands.rs` does not compile for the browser |
+| `RUSTY-E100` | no package manager (npm, pnpm or bun) for `rusty add` or the `js/` packages |
+| `RUSTY-E105` | a `js/` entry does not bundle (esbuild error at the file and line) |
+| `RUSTY-V020` | `<JsIsland>` misuse: no `module`, or a prop other than `module`, `props`, `class` |
+| `RUSTY-H007` | a JS island's module is missing, not bundled, or has no `mount` export (browser console) |
 | `RUSTY-H001` | hydration mismatch (browser console): server and browser HTML differ |
 | `RUSTY-H002` | an island's props could not be read back in the browser |
 
@@ -683,6 +766,9 @@ docker run --rm -p 3000:3000 {{name}}        # add -v {{name}}-data:/app/data wh
   checkout: `rusty docker` adds `--build-context rusty-src=<checkout> --build-arg RUSTY_SRC=<checkout>`.
 - `rusty docker --json` prints `{"image","build","run","rusty_src"}`.
 
+- JS islands are bundled in the image: an `esbuild` stage (the pinned version, SHA-256 checked) and a
+  `js` stage (`node:22-bookworm-slim`) that installs from the committed lockfile (`npm ci`) and bundles
+  `js/` like `rusty build`, before the app is compiled.
 - Islands are not compiled to WebAssembly in the image yet: pages render, and `#[island]` components
   stay static HTML there (as they do when the wasm32 toolchain is missing). Use `rusty build` + `rusty start`
   or Workers for interactive islands.
@@ -696,7 +782,7 @@ with the design tokens, `src/components.rs`, `public/` with the fonts, this file
 
 | Template | What it adds |
 |---|---|
-| `minimal` (default) | the welcome page (`src/welcome.rs`, real data from the route table), `app/api/hello/route.rs` and an example island (`src/islands.rs`, `/counter`) |
+| `minimal` (default) | the welcome page (`src/welcome.rs`, real data from the route table), `app/api/hello/route.rs`, an example island (`src/islands.rs`, `/counter`) and an example JS island (`js/chart.ts` with Chart.js from npm, `/chart`, `package.json` + `package-lock.json`) |
 | `blog` | Markdown posts in `content/posts/*.md`, the index at `/`, posts at `/blog/[slug]` with per-post metadata |
 | `api-sqlite` | `migrations/0001_init.sql`, CRUD routes in `app/api/items/`, a page at `/` listing the rows, `rusty::db` on |
 
@@ -742,7 +828,9 @@ A missing or empty `title` is `400`. To add a column, add `migrations/0002_<name
 | `RUSTY_CACHE_DISK` | the app binary | also store cached pages and data in this directory |
 | `RUSTY_MIGRATE` | the app binary | `0` skips applying `migrations/` at start (apps using `rusty::db`) |
 | `RUSTY_HEALTHCHECK_PATH` | `<app binary> --healthcheck` | the path the health check requests (default `/`) |
-| `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind binary is cached (default: the user cache directory) |
+| `RUSTY_ESBUILD_BIN` | `rusty` | use this esbuild binary instead of downloading the pinned one (not checksum-verified) |
+| `RUSTY_PACKAGE_MANAGER` | `rusty` | `npm`, `pnpm` or `bun`: the package manager for `rusty add` and `js/` installs (default: from the lockfile, else the first installed) |
+| `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind, esbuild and wasm-bindgen binaries are cached (default: the user cache directory) |
 | `RUSTY_TAILWIND_BIN` | `rusty` | use this Tailwind binary instead of downloading one |
 | `RUSTY_WASM_BINDGEN_BIN` | `rusty` | use this wasm-bindgen binary (same version as the `rusty` crate's) instead of downloading one |
 | `RUSTY_WASM_OPT_BIN` | `rusty build` | the `wasm-opt` to run (default: `wasm-opt` on `PATH`, skipped if missing) |
@@ -1009,6 +1097,34 @@ No Dockerfile in the project. Fix: copy Dockerfile and .dockerignore from a fres
 
 An internal I/O error. Fix: check file permissions in the project; report it if it persists.
 
+#### RUSTY-E100
+
+No package manager (npm, pnpm or bun). Fix: install Node.js 22+ (it brings npm) from https://nodejs.org, or pnpm or bun; set RUSTY_PACKAGE_MANAGER to choose one.
+
+#### RUSTY-E101
+
+Installing npm packages failed. Fix: read the package manager's output in the message; after editing package.json by hand, run `rusty add` (or your package manager) to update the lockfile, and commit both.
+
+#### RUSTY-E102
+
+No esbuild binary for this platform. Fix: set RUSTY_ESBUILD_BIN to an esbuild binary.
+
+#### RUSTY-E103
+
+Esbuild could not be downloaded. Fix: check the network (it downloads once from registry.npmjs.org), or set RUSTY_ESBUILD_BIN to a local esbuild binary.
+
+#### RUSTY-E104
+
+Esbuild failed its checksum. Fix: delete the cached download and run again; never skip the checksum.
+
+#### RUSTY-E105
+
+A js/ entry does not bundle. Fix: fix the JavaScript or TypeScript error at the file and line shown; run `rusty add <package>` for a missing import.
+
+#### RUSTY-E106
+
+Invalid js/ entry. Fix: name entries js/<name>.{js,mjs,jsx,ts,tsx} with letters, digits, `-` or `_`, one file per name.
+
 #### RUSTY-E500
 
 A page or handler failed at runtime. Fix: read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures.
@@ -1089,6 +1205,10 @@ An async island. Fix: islands are synchronous: load data in the page and pass it
 
 #[island] takes no arguments. Fix: write `#[island]` on its own.
 
+#### RUSTY-V020
+
+<JsIsland> misuse. Fix: write `<JsIsland module="chart" props={data} class="..">fallback</JsIsland>`: `module` is required.
+
 #### RUSTY-H001
 
 Hydration mismatch. Fix: render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (use effect()).
@@ -1112,3 +1232,11 @@ An island panicked. Fix: read the panic message in the console and fix the islan
 #### RUSTY-H006
 
 A signal was written while it is being read. Fix: read the value first (`let v = s.get();`), then `set` it, instead of writing inside `with`/`update`.
+
+#### RUSTY-H007
+
+A JS island module is missing or has no mount export. Fix: check js/<module>.{js,ts} exists, exports `mount(el, props)`, and the bundle built (`rusty dev` shows errors).
+
+#### RUSTY-H008
+
+A JS island's mount() or unmount() threw. Fix: read the error in the console and fix the module in js/.

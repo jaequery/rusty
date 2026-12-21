@@ -15,6 +15,7 @@ mod new;
 mod npm;
 mod project;
 mod routes;
+mod speed;
 mod tailwind;
 mod workers;
 

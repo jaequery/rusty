@@ -15,5 +15,13 @@ crate-type = ["cdylib", "rlib"]
 [build-dependencies]
 {{rusty_build_dep}}
 
+# Faster `rusty dev` rebuilds: line tables are enough for panic locations and backtraces,
+# and dependencies (compiled once) need no debug info. `rusty doctor` checks this.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # A standalone project, even when created inside another Cargo workspace.
 [workspace]

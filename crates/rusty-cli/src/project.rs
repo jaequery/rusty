@@ -56,7 +56,16 @@ pub fn package_name(root: &Path) -> Option<String> {
 /// `islands` is passed to `rusty-build` as `RUSTY_ISLANDS` (`<js> <wasm>`, empty for none),
 /// `js` as `RUSTY_JS` (`name=file.js[,file.css] ...`, empty for none).
 pub fn cargo_build(root: &Path, release: bool, islands: &str, js: &str) -> Result<BuildOutput> {
-    let mut cmd = cargo_command();
+    // With mold installed, link the app through `mold -run` (see `speed.rs`).
+    let mut cmd = match crate::speed::mold() {
+        Some(mold) => {
+            let mut cmd = Command::new(mold);
+            cmd.arg("-run")
+                .arg(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+            cmd
+        }
+        None => cargo_command(),
+    };
     cmd.current_dir(root)
         .env("RUSTY_ISLANDS", islands)
         .env("RUSTY_JS", js);

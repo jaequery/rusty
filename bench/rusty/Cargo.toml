@@ -17,5 +17,12 @@ rusty-build = { path = "../../crates/rusty-build" }
 # Not a member of the repository's workspace: built on its own by bench/run.sh.
 [workspace]
 
+# The dev profile `rusty new` writes (bench/devloop.mjs times `rusty dev` on this app).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 # Release defaults, as `rusty build` produces them for any app.

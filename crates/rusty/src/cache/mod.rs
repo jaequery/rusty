@@ -105,7 +105,8 @@ impl Policy {
     }
 }
 
-/// Drops every cached copy of the page at `path` (all queries, HTML and Markdown):
+/// Drops every cached copy of the page at `path` (all queries, HTML and Markdown, and
+/// every locale: `/fr/about` and `/about` are the same page):
 /// the next request renders it again. Call it from a route handler after a write:
 /// `rusty::cache::revalidate_path("/blog/hello").await;`
 pub async fn revalidate_path(path: &str) {
@@ -322,12 +323,21 @@ pub(crate) enum Hit {
 /// The cache key of a page request: variant, path and query.
 pub(crate) fn page_key(req: &Request, markdown: bool) -> String {
     let variant = if markdown { "md" } else { "html" };
-    format!("page:{variant}:{}?{}", req.path(), req.query())
+    match req.locale {
+        // One copy per locale: `/about` in French (from the cookie) is not `/about` in English.
+        Some(locale) => format!("page:{variant}:{locale}:{}?{}", req.path(), req.query()),
+        None => format!("page:{variant}:{}?{}", req.path(), req.query()),
+    }
 }
 
 /// The implicit tag of every cached page at `path` (what [`revalidate_path`] drops).
 fn path_tag(path: &str) -> String {
     let path = path.split(['?', '#']).next().unwrap_or("/");
+    // `/fr/about` and `/about` are the same page in two locales: one tag drops both.
+    let path = match crate::i18n::config() {
+        Some(config) => config.split(path).1,
+        None => path,
+    };
     let trimmed = path.trim_end_matches('/');
     let path = if trimmed.is_empty() { "/" } else { trimmed };
     let path = if path.starts_with('/') {
@@ -366,6 +376,11 @@ pub(crate) fn now_us() -> Option<u64> {
 pub(crate) async fn lookup(key: &str) -> Option<Hit> {
     let now = now_us()?;
     let entry = get(key).await?;
+    // Under `rusty dev`, a hot-patched template drops every page rendered before it.
+    if entry.created <= crate::hot::epoch_us() {
+        remove(key).await;
+        return None;
+    }
     // A revalidation drops what was rendered before it, and what started in the same
     // microsecond (at worst one extra render).
     for tag in &entry.tags {
@@ -544,6 +559,40 @@ mod backend {
     pub(super) async fn tag_set(_tag: &str, _time: u64) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// Runs blocking `f` on its own thread; the future resolves with its result (`None`
+/// if it panicked). Keeps the core free of any async runtime.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)] // used by `fetch` and the image optimizer
+pub(crate) async fn on_thread<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    use std::sync::{Arc, Mutex};
+    use std::task::{Poll, Waker};
+
+    type Slot<T> = Arc<Mutex<(Option<Option<T>>, Option<Waker>)>>;
+    let slot: Slot<T> = Arc::new(Mutex::new((None, None)));
+    let theirs = slot.clone();
+    std::thread::spawn(move || {
+        let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
+        let mut s = theirs.lock().unwrap_or_else(|e| e.into_inner());
+        s.0 = Some(value);
+        if let Some(w) = s.1.take() {
+            w.wake();
+        }
+    });
+    futures_util::future::poll_fn(move |cx| {
+        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        match s.0.take() {
+            Some(value) => Poll::Ready(value),
+            None => {
+                s.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    })
+    .await
 }
 
 #[cfg(test)]

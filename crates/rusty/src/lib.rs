@@ -16,6 +16,9 @@
 //!   after the shell; see [`App::handle_stream`].
 //! * `page.rs` may export `REVALIDATE` / `DYNAMIC` to cache its HTML, ISR-style;
 //!   [`cache`] also has on-demand revalidation and a data cache.
+//! * A dynamic `page.rs` may export `generate_static_params()` returning [`Params`]: `rusty
+//!   build` prerenders those pages into the cache, and `rusty build --static` writes the
+//!   whole app as plain files (see `export`).
 //! * `#[island]` components are server-rendered and hydrate in the browser from WASM. Inside
 //!   an island, components work like React components: hooks ([`use_state`], [`use_effect`],
 //!   [`use_memo`], [`use_ref`], [`use_reducer`]), `on:event` handlers, re-renders on state
@@ -31,8 +34,19 @@
 //!   with feature `sessions` (default) [`Cookie::signed`] / [`Cookie::encrypted`] use
 //!   `RUSTY_SECRET`, and [`Request::session`] gives a [`session::Session`].
 //!   Feature `auth` adds Argon2id password hashing in `auth`.
+//! * Typed links: the generated `routes` module (`routes::blog::slug("hi")`) and
+//!   [`href!`] check every internal link against `app/` at compile time; see [`Href`].
+//! * Locales (`[i18n]` in `rusty.toml`): every page under `/{locale}/…`, [`Request::locale`],
+//!   compile-time checked messages with [`t!`] and automatic `hreflang`; see [`i18n`].
+//! * [`Image`] (`<Image src alt width height sizes priority>`) renders responsive, lazy
+//!   images with a blurred preview, resized by `/_rusty/image` or at build time; an
+//!   `opengraph_image.rs` draws a route's Open Graph image from `view!` SVG; see [`image`].
 //! * `app/middleware.rs` runs before route matching for auth gates, redirects, rewrites
 //!   and response headers; see [`Next`].
+//!
+//! * Feature `test` adds [`test`](mod@test): send requests to the app in process (cookie
+//!   jar, CSRF, redirects), assert on the response with CSS selectors, snapshot its HTML
+//!   (`assert_snapshot!`) and give each test a fresh database.
 //!
 //! The core of this crate is runtime-agnostic. The `native` feature (on by default)
 //! adds the tokio + hyper server in `native`; the `workers` feature adds the
@@ -50,9 +64,15 @@ pub mod cookie;
 pub mod csrf;
 mod dev;
 mod error;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod export;
 mod fiber;
 pub mod form;
+mod hot;
+mod href;
 mod http;
+pub mod i18n;
+pub mod image;
 mod island;
 mod js;
 mod markdown;
@@ -66,6 +86,8 @@ mod secret;
 #[cfg(feature = "sessions")]
 pub mod session;
 mod stream;
+#[cfg(all(feature = "test", not(target_arch = "wasm32")))]
+pub mod test;
 mod view;
 
 #[cfg(feature = "db")]
@@ -76,8 +98,8 @@ pub mod native;
 pub mod workers;
 
 pub use app::{
-    Action, ActionFn, ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest, MetadataFn,
-    Page, PageFn, RouteInfo, RouteKind,
+    Action, ActionFn, ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, IntoStaticParams,
+    Manifest, MetadataFn, Page, PageFn, Params, RouteInfo, RouteKind, StaticParamsFn,
 };
 pub use cookie::{Cookie, SameSite};
 pub use dev::{dev_status, DevStatus};
@@ -87,7 +109,10 @@ pub use fiber::{
     Ref, SetState,
 };
 pub use form::{ActionData, ActionResult, FieldErrors, FilePart, IntoActionResult, Multipart};
+pub use href::{encode_segment, FromRequest, Href};
 pub use http::{IntoResponse, Json, Method, Request, Response};
+pub use i18n::I18n;
+pub use image::Image;
 pub use island::{log, Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
 pub use markdown::html_to_markdown;
@@ -95,7 +120,7 @@ pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
 pub use middleware::{IntoNext, Middleware, MiddlewareFn, Next};
 pub use nav::{NAV_HEADER, NAV_SCRIPT_PATH};
 pub use reactive::{effect, memo, signal, untrack, Memo, Signal};
-pub use rusty_macros::{action, component, island, view};
+pub use rusty_macros::{action, component, href, island, t, view};
 pub use stream::{suspense, wants_buffered, BodyStream, StreamResponse, JS_COOKIE};
 pub use view::{escape, raw, AttrValue, Component, IntoView, View};
 
@@ -110,11 +135,11 @@ pub use native::run;
 /// Everything a page, layout, component or route handler usually needs.
 pub mod prelude {
     pub use crate::{
-        action, component, effect, island, json, memo, raw, signal, suspense, use_effect, use_memo,
-        use_reducer, use_ref, use_state, view, ActionData, ActionResult, Component, Cookie, Error,
-        Event, FieldErrors, FilePart, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata,
-        Method, Mount, Multipart, Next, OpenGraph, Ref, Request, Response, Result, SameSite,
-        SetState, Signal, Twitter, View,
+        action, component, effect, href, island, json, memo, raw, signal, suspense, t, use_effect,
+        use_memo, use_reducer, use_ref, use_state, view, ActionData, ActionResult, Component,
+        Cookie, Error, Event, FieldErrors, FilePart, Href, Icon, Image, IntoResponse, IntoView,
+        JsIsland, Json, Memo, Metadata, Method, Mount, Multipart, Next, OpenGraph, Params, Ref,
+        Request, Response, Result, SameSite, SetState, Signal, Twitter, View,
     };
 }
 
@@ -136,8 +161,43 @@ macro_rules! routes {
     };
 }
 
+/// Compares a response (or HTML) with its snapshot in `tests/snapshots/` (feature `test`).
+///
+/// `assert_snapshot!(res)` names the file after the test file and fn
+/// (`tests/snapshots/app__home_page.snap.html`); `assert_snapshot!("name", res)` names it.
+/// The HTML is normalized (one tag per line; CSRF tokens, hashed asset names, layout hashes
+/// and the build id masked). A missing snapshot is written (under `CI` it fails instead);
+/// a different one fails with `RUSTY-E141` and a diff. `RUSTY_UPDATE_SNAPSHOTS=1` accepts
+/// the new output. See [`test`](crate::test).
+#[cfg(all(feature = "test", not(target_arch = "wasm32")))]
+#[macro_export]
+macro_rules! assert_snapshot {
+    ($name:expr, $value:expr $(,)?) => {{
+        fn __rusty_snapshot_anchor() {}
+        $crate::test::snapshot::assert(
+            env!("CARGO_MANIFEST_DIR"),
+            file!(),
+            Some($name),
+            $crate::test::snapshot::type_name_of(__rusty_snapshot_anchor),
+            &$value,
+        )
+    }};
+    ($value:expr $(,)?) => {{
+        fn __rusty_snapshot_anchor() {}
+        $crate::test::snapshot::assert(
+            env!("CARGO_MANIFEST_DIR"),
+            file!(),
+            None,
+            $crate::test::snapshot::type_name_of(__rusty_snapshot_anchor),
+            &$value,
+        )
+    }};
+}
+
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::hot::template;
+    pub use crate::href::private as href;
     #[cfg(feature = "hydrate")]
     pub use crate::island::hydrate_island;
     #[cfg(not(feature = "hydrate"))]
@@ -147,6 +207,11 @@ pub mod __private {
         unkeyed_list, Island, Probe, ProbeClone, ProbeNone,
     };
     pub use crate::nav::{layout_close, layout_open};
+
+    /// Used by `t!`.
+    pub mod i18n {
+        pub use crate::i18n::{locale_or, plural, Plural};
+    }
     pub use crate::view::{attr, push};
 
     /// `Ok::<View, Error>`: the result of a `<Suspense>` body in `view!`.

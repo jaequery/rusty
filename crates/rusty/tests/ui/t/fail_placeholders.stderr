@@ -1,0 +1,11 @@
+error: [RUSTY-E154] message `home.greeting` uses `{name}` in messages/en.toml:3, but t! does not pass it: write `t!("home.greeting", name = …)`
+ --> tests/ui/t/fail_placeholders.rs:5:16
+  |
+5 |     let _ = t!("home.greeting");
+  |                ^^^^^^^^^^^^^^^
+
+error: [RUSTY-E154] message `home.title` has no placeholder `{who}` in any locale (it has no placeholders); remove the argument or add `{who}` to the messages
+ --> tests/ui/t/fail_placeholders.rs:7:30
+  |
+7 |     let _ = t!("home.title", who = 1);
+  |                              ^^^

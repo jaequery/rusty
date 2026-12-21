@@ -3,6 +3,14 @@
 use crate::content::{doc, headings, neighbours};
 use rusty::prelude::*;
 
+/// Every doc: `rusty build --static` writes one file per slug.
+pub fn generate_static_params() -> Vec<Params> {
+    crate::content::DOCS
+        .iter()
+        .map(|d| Params::from([("slug", d.slug)]))
+        .collect()
+}
+
 pub fn metadata(req: &Request) -> Result<Metadata> {
     let doc = doc(req.param("slug").unwrap_or_default()).ok_or_else(Error::not_found)?;
     Ok(crate::seo::page_metadata(req, doc.title, doc.description, "docs.jpg"))

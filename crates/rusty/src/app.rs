@@ -41,6 +41,76 @@ pub type ErrorPageFn = for<'a> fn(&'a Request, &'a Error) -> BoxFuture<'a, Resul
 pub type MetadataFn = for<'a> fn(&'a Request) -> BoxFuture<'a, Result<Metadata>>;
 /// A Server Action from `page.rs` (see [`crate::form`]).
 pub type ActionFn = for<'a> fn(&'a Request) -> BoxFuture<'a, Result<ActionResult>>;
+/// A dynamic page's `generate_static_params()` (generated from `page.rs`).
+pub type StaticParamsFn = fn() -> BoxFuture<'static, Result<Vec<Params>>>;
+
+/// One set of values for a dynamic route's segments, returned by a page's
+/// `generate_static_params()`: `Params::from([("slug", "hello-world")])`. A catch-all
+/// segment (`[...rest]`) takes the whole rest of the path: `("rest", "guides/intro")`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Params(Vec<(String, String)>);
+
+impl Params {
+    /// No values yet.
+    pub fn new() -> Self {
+        Params(Vec::new())
+    }
+
+    /// Sets `name` to `value` (replacing an earlier value of `name`).
+    pub fn set(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        let (name, value) = (name.into(), value.into());
+        match self.0.iter_mut().find(|(k, _)| *k == name) {
+            Some(slot) => slot.1 = value,
+            None => self.0.push((name, value)),
+        }
+        self
+    }
+
+    /// The value of `name`.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Every `(name, value)`, in the order they were set.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+}
+
+impl<K: Into<String>, V: Into<String>> FromIterator<(K, V)> for Params {
+    fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
+        iter.into_iter()
+            .fold(Params::new(), |params, (k, v)| params.set(k, v))
+    }
+}
+
+impl<K: Into<String>, V: Into<String>, const N: usize> From<[(K, V); N]> for Params {
+    fn from(pairs: [(K, V); N]) -> Self {
+        pairs.into_iter().collect()
+    }
+}
+
+/// What `generate_static_params()` may return: `Vec<Params>` (or anything that converts
+/// into `Params`), or a `Result` of it.
+pub trait IntoStaticParams {
+    /// Converts into `Result<Vec<Params>>`.
+    fn into_static_params(self) -> Result<Vec<Params>>;
+}
+
+impl<P: Into<Params>> IntoStaticParams for Vec<P> {
+    fn into_static_params(self) -> Result<Vec<Params>> {
+        Ok(self.into_iter().map(Into::into).collect())
+    }
+}
+
+impl<P: Into<Params>, E: Into<Error>> IntoStaticParams for std::result::Result<Vec<P>, E> {
+    fn into_static_params(self) -> Result<Vec<Params>> {
+        self.map_err(Into::into)?.into_static_params()
+    }
+}
 
 /// One Server Action of a page: `action` (name `""`, a plain `POST`) or an `#[action]`
 /// fn (`POST ?/name`, or a `_action=name` field).
@@ -70,6 +140,9 @@ pub struct Page {
     pub cache: Option<cache::Policy>,
     /// The Server Actions in `page.rs`: the page answers `POST` when there are any.
     pub actions: &'static [Action],
+    /// `generate_static_params()` from a dynamic `page.rs`: the param sets prerendered by
+    /// `rusty build` and written by `rusty build --static`.
+    pub static_params: Option<StaticParamsFn>,
 }
 
 impl Page {
@@ -82,7 +155,14 @@ impl Page {
             section_error: None,
             cache: None,
             actions: &[],
+            static_params: None,
         }
+    }
+
+    /// Sets `generate_static_params()`.
+    pub const fn with_static_params(mut self, params: StaticParamsFn) -> Self {
+        self.static_params = Some(params);
+        self
     }
 
     /// Sets the Server Actions.
@@ -164,6 +244,9 @@ pub struct RouteInfo {
     pub layouts: &'static [&'static str],
     /// Whether the page or handler is `async`.
     pub is_async: bool,
+    /// Whether the page exports `generate_static_params()`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub static_params: bool,
 }
 
 /// Everything `rusty-build` discovered: routes, app files and public files.
@@ -278,6 +361,7 @@ pub struct App {
     llms_txt: Option<&'static str>,
     routes_json: Option<&'static str>,
     middleware: Option<Middleware>,
+    i18n: Option<&'static crate::i18n::I18n>,
 }
 
 impl App {
@@ -316,7 +400,22 @@ impl App {
             llms_txt: None,
             routes_json: None,
             middleware: None,
+            i18n: None,
         }
+    }
+
+    /// Serves every page in each of `config`'s locales (`/fr/about`) and detects the
+    /// locale of unprefixed URLs. Set by the generated `app()` from `[i18n]` in
+    /// `rusty.toml`; see [`crate::i18n`].
+    pub fn with_i18n(mut self, config: &'static crate::i18n::I18n) -> Self {
+        crate::i18n::install(config);
+        self.i18n = Some(config);
+        self
+    }
+
+    /// The app's locales, if it has any.
+    pub fn i18n(&self) -> Option<&'static crate::i18n::I18n> {
+        self.i18n
     }
 
     /// Serves `text` at `/llms.txt`. The generated `app()` sets the index built from
@@ -383,6 +482,14 @@ impl App {
         self.islands.as_ref()
     }
 
+    /// Registers what the build knows about the images in `public/` (intrinsic sizes,
+    /// blurred previews and pre-generated variants), for [`Image`](crate::Image). The
+    /// generated `app()` calls it with the table from `.rusty/images/manifest.json`.
+    pub fn with_images(self, images: &'static [crate::image::ImageInfo]) -> Self {
+        crate::image::register(images);
+        self
+    }
+
     /// Serves JS islands with these bundled modules (from `js/`, built into `.rusty/js/`):
     /// pages whose HTML contains a `<rusty-js>` get the JS island loader; other pages get no
     /// JavaScript. Set by the generated `app()`.
@@ -408,6 +515,25 @@ impl App {
         self.manifest
     }
 
+    /// The handler of `manifest().routes[i]`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn handler(&self, i: usize) -> &Handler {
+        &self.handlers[i]
+    }
+
+    /// Whether client navigation is on (pages load `/_rusty/nav.js`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn spa_enabled(&self) -> bool {
+        self.spa
+    }
+
+    /// The `not_found.rs` page (or the built-in one) for `req`, as a 404 response.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn not_found_page(&self, mut req: Request) -> Response {
+        req.manifest = Some(self.manifest);
+        self.render_not_found(&req).await
+    }
+
     /// Finds the route for `path`, returning its index and decoded params.
     pub fn match_route(&self, path: &str) -> Option<(&'static RouteInfo, Vec<(String, String)>)> {
         let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
@@ -430,7 +556,27 @@ impl App {
         self.respond(req, true).await
     }
 
-    async fn respond(&self, mut req: Request, allow_stream: bool) -> StreamResponse {
+    async fn respond(&self, req: Request, allow_stream: bool) -> StreamResponse {
+        self.respond_with(req, allow_stream, true).await.0
+    }
+
+    /// Answers `req` buffered, for `rusty build` (`crate::export`): no form tokens, and
+    /// what the request state recorded: how the answer depends on the visitor, if it does,
+    /// and whether it read the `Host` header.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn respond_static(&self, req: Request) -> (Response, Option<String>, bool) {
+        let (response, state) = self.respond_with(req, false, false).await;
+        let response = response.collect().await;
+        let state = lock_state(&state);
+        (response, state.reads.clone(), state.read_host)
+    }
+
+    async fn respond_with(
+        &self,
+        mut req: Request,
+        allow_stream: bool,
+        form_tokens: bool,
+    ) -> (StreamResponse, SharedState) {
         req.manifest = Some(self.manifest);
         // A fresh cookie jar and session slot for this request (never one carried in
         // by a reused `Request`).
@@ -446,44 +592,81 @@ impl App {
                 req.path(),
                 req.body().len()
             );
-            return StreamResponse::full(crate::form::body_too_large(max_body));
+            return (
+                StreamResponse::full(crate::form::body_too_large(max_body)),
+                state,
+            );
+        }
+        // `rusty dev`'s template patches: before middleware and routing.
+        if let Some(response) = crate::hot::endpoint(&req) {
+            return (StreamResponse::full(response), state);
         }
         let csrf = crate::csrf::context(&req);
+        self.resolve_locale(&mut req);
         if matches!(req.method(), Method::Get | Method::Head) {
-            if let Some(response) = self.agent_file(&req) {
-                return StreamResponse::full(if is_head {
+            let image = if req.path() == crate::image::IMAGE_PATH {
+                Some(crate::image::serve(&req).await)
+            } else {
+                None
+            };
+            if let Some(response) = image.or_else(|| self.agent_file(&req)) {
+                let response = if is_head {
                     response.body(Vec::new())
                 } else {
                     response
-                });
+                };
+                return (StreamResponse::full(response), state);
             }
         }
+        if let Some(redirect) = self.locale_redirect(&req) {
+            return (StreamResponse::full(redirect), state);
+        }
         let markdown = wants_markdown(&req);
-        let response = match self.run_middleware(&mut req).await {
+        let locale = req.active_locale();
+        let early = crate::i18n::WithLocale::new(locale, self.run_middleware(&mut req)).await;
+        {
+            // Name middleware as the reader, for `rusty build --static`.
+            let mut s = lock_state(&state);
+            if let Some(what) = s.reads.take() {
+                s.reads = Some(format!("app/middleware.rs {what}"));
+            }
+        }
+        let response = match early {
             Some(early) => early,
-            None => self.route(req, allow_stream).await,
+            None => {
+                // Middleware may have rewritten the path into another locale.
+                let locale = req.active_locale();
+                crate::i18n::WithLocale::new(locale, self.route(req, allow_stream)).await
+            }
         };
         let response = apply_head(&state, response).await;
         // The form token goes in after the page cache: a stored page never holds one.
-        let response = if is_head || markdown {
+        let response = if is_head || markdown || !form_tokens {
             response
         } else {
             crate::csrf::apply(csrf, response)
         };
         if !is_head {
-            return response;
+            return (response, state);
         }
         let (head, body) = response.into_parts();
-        match body {
+        let response = match body {
             // Pages answer HEAD buffered (and empty) themselves.
             Some(body) => StreamResponse::streaming(head, body),
             None => StreamResponse::full(head.body(Vec::new())),
-        }
+        };
+        (response, state)
     }
 
     /// Matches `req` to a route and answers it (after middleware).
     async fn route(&self, mut req: Request, allow_stream: bool) -> StreamResponse {
         let markdown = wants_markdown(&req);
+        // An unprefixed page's locale comes from the cookie or `Accept-Language`.
+        let vary = if self.i18n.is_some() && !req.locale_in_path {
+            "Accept, Cookie, Accept-Language"
+        } else {
+            "Accept"
+        };
         let mut is_page = false;
         let segments: Vec<String> = req
             .path()
@@ -533,6 +716,11 @@ impl App {
                         }
                         _ => StreamResponse::full(method_not_allowed("GET, HEAD")),
                     },
+                    // API routes are not localized: `/fr/api/x` is not `/api/x`.
+                    Handler::Api(_) if req.locale_in_path => {
+                        is_page = true;
+                        StreamResponse::full(self.render_not_found(&req).await)
+                    }
                     Handler::Api(methods) => {
                         StreamResponse::full(self.call_api(methods, info, req).await)
                     }
@@ -540,7 +728,7 @@ impl App {
             }
         };
         if is_page {
-            negotiate(response, markdown).await
+            negotiate(response, markdown, vary).await
         } else {
             response
         }
@@ -608,6 +796,17 @@ impl App {
 
     /// `/llms.txt`, `/_rusty/routes.json` and `/_rusty/nav.js`.
     fn agent_file(&self, req: &Request) -> Option<Response> {
+        if req.locale_in_path {
+            // `/fr/llms.txt`: the index with French links.
+            return match (req.path(), self.i18n, req.locale) {
+                ("/llms.txt", Some(config), Some(locale)) => self.llms_txt.map(|text| {
+                    Response::new(200)
+                        .header("content-type", "text/plain; charset=utf-8")
+                        .body(crate::i18n::localize_llms_txt(config, text, locale))
+                }),
+                _ => None,
+            };
+        }
         match req.path() {
             crate::nav::NAV_SCRIPT_PATH => Some(crate::nav::serve(req)),
             "/llms.txt" => self.llms_txt.map(|text| {
@@ -623,6 +822,62 @@ impl App {
             }),
             _ => None,
         }
+    }
+
+    /// Sets `req.locale`: from a leading locale segment (which is taken off the path), else
+    /// detected from the `rusty-locale` cookie and `Accept-Language`.
+    fn resolve_locale(&self, req: &mut Request) {
+        req.locale = None;
+        req.locale_in_path = false;
+        req.i18n = self.i18n;
+        let Some(config) = self.i18n else {
+            return;
+        };
+        if req.path().starts_with("/_rusty/") {
+            req.locale = Some(config.default_locale());
+            return;
+        }
+        let (from_path, rest) = config.split(req.path());
+        match from_path {
+            Some(locale) => {
+                let rest = rest.to_string();
+                req.rewrite(&rest, None);
+                req.locale = Some(locale);
+                req.locale_in_path = true;
+            }
+            None => req.locale = Some(config.detect(req)),
+        }
+    }
+
+    /// With `prefix_default = true`, an unprefixed page URL (`/`, `/about`) redirects
+    /// (`307`) to the detected locale (`/fr`, `/fr/about`). API routes and framework
+    /// files are never redirected.
+    fn locale_redirect(&self, req: &Request) -> Option<Response> {
+        let config = self.i18n.filter(|c| c.prefixes_default())?;
+        if req.locale_in_path
+            || !matches!(req.method(), Method::Get | Method::Head)
+            || req.path().starts_with("/_rusty/")
+        {
+            return None;
+        }
+        if self
+            .match_route(req.path())
+            .is_some_and(|(info, _)| info.kind == RouteKind::Api)
+        {
+            return None;
+        }
+        let locale = req.locale.unwrap_or(config.default_locale());
+        let mut location = config.localize(req.path(), locale);
+        if !req.query().is_empty() {
+            location.push('?');
+            location.push_str(req.query());
+        }
+        Some(
+            Response::new(307)
+                .header("location", location)
+                .header("vary", "Cookie, Accept-Language")
+                .header("cache-control", "private, no-cache"),
+        )
     }
 
     async fn render_page(
@@ -979,6 +1234,7 @@ impl App {
 /// Renders a page's shell with `reg` as its `<Suspense>` registry: the page in its
 /// layouts, the merged metadata in `<head>`, and the doctype. A panic becomes a 500.
 async fn render_shell(page: Page, req: &Request, reg: &SharedRegistry) -> Result<String> {
+    stream::set_locale(reg, req.active_locale());
     let render = async {
         let metadata = async {
             match page.metadata {
@@ -997,13 +1253,32 @@ async fn render_shell(page: Page, req: &Request, reg: &SharedRegistry) -> Result
         Err(panic) => return Err(Error::internal(panic_message(&panic))),
     };
     let mut html = view.into_string();
+    let og_locale_set = metadata
+        .as_ref()
+        .and_then(|m| m.open_graph.as_ref())
+        .is_some_and(|og| og.locale.is_some());
     if let Some(metadata) = metadata {
         let tags = metadata.render();
         let has_title = metadata.title.is_some() || metadata.absolute_title.is_some();
         inject_head(&mut html, &tags, has_title);
     }
+    localize_document(&mut html, req, og_locale_set);
     add_doctype(&mut html);
     Ok(html)
+}
+
+/// For an app with locales: `<html lang>`, and the `hreflang` / `og:locale` tags of a
+/// whole document (a fragment without `<html>` is left alone).
+fn localize_document(html: &mut String, req: &Request, og_locale_set: bool) {
+    let Some((config, locale)) = req.active_locale() else {
+        return;
+    };
+    if !html.contains("<html") {
+        return;
+    }
+    crate::i18n::set_html_lang(html, locale);
+    let tags = crate::i18n::head_tags(config, locale, req.path(), req.query(), og_locale_set);
+    inject_head(html, &tags, false);
 }
 
 /// Resolves every `<Suspense>` section of `html` in place.
@@ -1055,7 +1330,7 @@ async fn render_cacheable(r: CacheRenderer, req: &Request, markdown: bool) -> Re
         r.scripts.inject(&mut html);
         Response::html(html)
     };
-    let response = negotiate(StreamResponse::full(response), markdown)
+    let response = negotiate(StreamResponse::full(response), markdown, "Accept")
         .await
         .collect()
         .await;
@@ -1224,9 +1499,9 @@ fn wants_markdown(req: &Request) -> bool {
 /// Adds `Vary: Accept` to a page response and converts its HTML to Markdown when asked.
 /// Markdown requests are always rendered buffered (`stream::wants_buffered`), so a
 /// streaming body only reaches here for HTML; it is collected first just in case.
-async fn negotiate(response: StreamResponse, markdown: bool) -> StreamResponse {
+async fn negotiate(response: StreamResponse, markdown: bool, vary: &str) -> StreamResponse {
     let (head, body) = response.into_parts();
-    let head = head.header("vary", "Accept");
+    let head = head.header("vary", vary);
     let is_html = head
         .header_value("content-type")
         .is_some_and(|t| t.starts_with("text/html"));
@@ -1290,6 +1565,9 @@ fn add_doctype(html: &mut String) {
 impl App {
     fn html_response(&self, status: u16, view: View) -> Response {
         let mut html = view.into_string();
+        if let (Some(_), Some(locale)) = (self.i18n, crate::i18n::current_locale()) {
+            crate::i18n::set_html_lang(&mut html, locale);
+        }
         add_doctype(&mut html);
         self.scripts().inject(&mut html);
         Response::html(html).status(status)

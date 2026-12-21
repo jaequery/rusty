@@ -15,5 +15,19 @@ crate-type = ["cdylib", "rlib"]
 [build-dependencies]
 {{rusty_build_dep}}
 
+# Faster `rusty dev` rebuilds: line tables are enough for panic locations and backtraces,
+# and dependencies (compiled once) need no debug info. `rusty doctor` checks this.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# `rusty test` runs tests/ with rusty::test (in-process requests, assertions, snapshots).
+[dev-dependencies]
+{{rusty_test_dep}}
+tokio = { version = "1", features = ["macros", "rt"] }
+
 # A standalone project, even when created inside another Cargo workspace.
 [workspace]
+{{dev_profile}}

@@ -53,7 +53,7 @@ fn failed(url: &str, detail: impl std::fmt::Display) -> Error {
 #[cfg(not(target_arch = "wasm32"))]
 async fn get(url: &str) -> Result<Fetched> {
     let owned = url.to_string();
-    let result = on_thread(move || -> std::result::Result<Fetched, String> {
+    let result = super::on_thread(move || -> std::result::Result<Fetched, String> {
         let mut response = ureq::get(&owned)
             .config()
             .timeout_global(Some(std::time::Duration::from_secs(30)))
@@ -82,37 +82,6 @@ async fn get(url: &str) -> Result<Fetched> {
         Some(Err(e)) => Err(failed(url, e)),
         None => Err(failed(url, "the request thread panicked")),
     }
-}
-
-/// Runs blocking `f` on its own thread; the future resolves with its result (`None`
-/// if it panicked). Keeps the core free of any async runtime.
-#[cfg(not(target_arch = "wasm32"))]
-async fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    use std::sync::{Arc, Mutex};
-    use std::task::{Poll, Waker};
-
-    type Slot<T> = Arc<Mutex<(Option<Option<T>>, Option<Waker>)>>;
-    let slot: Slot<T> = Arc::new(Mutex::new((None, None)));
-    let theirs = slot.clone();
-    std::thread::spawn(move || {
-        let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
-        let mut s = theirs.lock().unwrap_or_else(|e| e.into_inner());
-        s.0 = Some(value);
-        if let Some(w) = s.1.take() {
-            w.wake();
-        }
-    });
-    futures_util::future::poll_fn(move |cx| {
-        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-        match s.0.take() {
-            Some(value) => Poll::Ready(value),
-            None => {
-                s.1 = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        }
-    })
-    .await
 }
 
 #[cfg(target_arch = "wasm32")]

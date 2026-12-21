@@ -33,6 +33,14 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub mod errors;
+pub mod i18n;
+mod typed;
+#[doc(hidden)]
+pub mod view;
+
+pub use typed::{
+    lint_links, path_is_served, route_names, route_table, routes_module, LinkLint, RouteName,
+};
 
 /// HTTP methods a `route.rs` may export.
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -132,6 +140,26 @@ pub struct Route {
     pub cache: CacheConsts,
     /// For pages: the Server Actions it exports (`action`, `#[action]` fns).
     pub actions: Vec<ActionSig>,
+    /// For pages: generated params structs (`SlugParams`) taken by `page`/`metadata`, with
+    /// their line (checked against the route: `RUSTY-E133`).
+    pub params_types: Vec<(String, usize)>,
+    /// For dynamic pages: `generate_static_params()`, if it exports one.
+    pub static_params: Option<FnSig>,
+    /// For pages: the URL pattern of the nearest `opengraph_image.rs` at or above the
+    /// page's folder (`/blog/:slug/opengraph-image`), whose image goes in its metadata.
+    pub og_image: Option<String>,
+    /// For the route of an `opengraph_image.rs`: what it exports.
+    pub og: Option<OgFile>,
+}
+
+/// What an `opengraph_image.rs` exports: `pub fn image(req: &Request) -> View` (sync or
+/// async) and optionally `pub const SIZE: (u32, u32)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OgFile {
+    /// The `image` function.
+    pub sig: FnSig,
+    /// Whether it exports `SIZE`.
+    pub size: bool,
 }
 
 /// A Server Action in `page.rs`: `pub async fn action(req: &Request)` (the default) or an
@@ -223,6 +251,98 @@ pub struct Scan {
     pub islands: Option<(String, String)>,
     /// Bundled JS entries in `.rusty/js/`, by name: `(name, js file, css file)`.
     pub js: Vec<(String, String, Option<String>)>,
+    /// `[i18n]` from `rusty.toml`, if the app has locales.
+    pub i18n: Option<i18n::Config>,
+    /// What `.rusty/images/manifest.json` records about the images in `public/`.
+    pub images: Vec<ImageEntry>,
+}
+
+/// One image of `.rusty/images/manifest.json` (written by `rusty dev` and `rusty build`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImageEntry {
+    /// Its URL: `/hero.jpg`.
+    pub src: String,
+    /// Intrinsic width.
+    pub width: u32,
+    /// Intrinsic height.
+    pub height: u32,
+    /// The blurred preview (`data:` URL) or `""`.
+    pub blur: String,
+    /// The content hash.
+    pub hash: String,
+    /// Pre-generated copies: `(width, format, file name in .rusty/images/)`.
+    pub variants: Vec<(u32, String, String)>,
+}
+
+/// The images recorded in `.rusty/images/manifest.json` (or the file `RUSTY_IMAGES` names),
+/// limited to files that are in `public/`.
+pub fn image_entries(root: &Path, public: &[String]) -> Vec<ImageEntry> {
+    println!("cargo:rerun-if-env-changed=RUSTY_IMAGES");
+    let manifest = match std::env::var("RUSTY_IMAGES") {
+        Ok(path) if !path.is_empty() => PathBuf::from(path),
+        _ => root.join(".rusty").join("images").join("manifest.json"),
+    };
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return Vec::new();
+    };
+    parse_image_manifest(&text, public)
+}
+
+/// Parses `.rusty/images/manifest.json`, keeping the images whose file is in `public`
+/// (`public/hero.jpg`), sorted by URL.
+pub fn parse_image_manifest(text: &str, public: &[String]) -> Vec<ImageEntry> {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let Some(images) = json["images"].as_object() else {
+        return out;
+    };
+    for (src, info) in images {
+        let in_public = public
+            .iter()
+            .any(|p| p.strip_prefix("public") == Some(src.as_str()));
+        let (Some(width), Some(height)) = (info["width"].as_u64(), info["height"].as_u64()) else {
+            continue;
+        };
+        if !in_public || !src.starts_with('/') {
+            continue;
+        }
+        let variants = info["variants"]
+            .as_array()
+            .map(|vs| {
+                vs.iter()
+                    .filter_map(|v| {
+                        let file = v["file"].as_str()?;
+                        let safe = !file.is_empty()
+                            && file
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+                        let format = v["format"].as_str()?;
+                        let known = matches!(format, "avif" | "webp" | "jpeg" | "png");
+                        (safe && known).then(|| {
+                            (
+                                v["width"].as_u64().unwrap_or(0) as u32,
+                                format.to_string(),
+                                file.to_string(),
+                            )
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(ImageEntry {
+            src: src.clone(),
+            width: width as u32,
+            height: height as u32,
+            blur: info["blur"].as_str().unwrap_or("").to_string(),
+            hash: info["hash"].as_str().unwrap_or("").to_string(),
+            variants,
+        });
+    }
+    out.sort_by(|a, b| a.src.cmp(&b.src));
+    out
 }
 
 /// The bundled JS entries (`(name, js, css)` file names in `.rusty/js/`), if `rusty dev` or
@@ -308,6 +428,8 @@ pub fn generate() {
         PathBuf::from(std::env::var("OUT_DIR").expect("rusty-build: run from build.rs (OUT_DIR)"));
     println!("cargo:rerun-if-changed=app");
     println!("cargo:rerun-if-changed=public");
+    println!("cargo:rerun-if-changed={}", i18n::CONFIG_FILE);
+    println!("cargo:rerun-if-changed={}", i18n::MESSAGES_DIR);
     let scanned = scan(&root).map(|mut scan| {
         if let Ok(name) = std::env::var("CARGO_PKG_NAME") {
             scan.name = name;
@@ -315,10 +437,20 @@ pub fn generate() {
         scan.description = std::env::var("CARGO_PKG_DESCRIPTION").unwrap_or_default();
         scan.islands = island_assets(&root);
         scan.js = js_entries(&root);
+        scan.images = image_entries(&root, &scan.public);
         scan
     });
-    match scanned.map(|scan| codegen(&scan)) {
-        Ok(code) => {
+    match scanned.map(|scan| (codegen(&scan), route_table(&scan))) {
+        Ok((code, table)) => {
+            // The route table `href!` reads while this crate compiles.
+            let table_file = out.join("rusty_routes.txt");
+            if let Err(e) = std::fs::write(&table_file, table) {
+                eprintln!(
+                    "error: [RUSTY-E099] cannot write {}: {e}",
+                    table_file.display()
+                );
+                std::process::exit(1);
+            }
             let target = out.join("rusty_routes.rs");
             if let Err(e) = std::fs::write(&target, code) {
                 eprintln!("error: [RUSTY-E099] cannot write {}: {e}", target.display());
@@ -368,7 +500,7 @@ pub fn scan(root: &Path) -> Result<Scan, BuildError> {
     }
     scan.files.sort();
     scan.public.sort();
-    scan_dir(root, &app, &[], &[], None, &mut scan)?;
+    scan_dir(root, &app, &[], &[], None, None, &mut scan)?;
 
     // Root-only special files.
     let abs = app.join("not_found.rs");
@@ -420,6 +552,13 @@ pub fn scan(root: &Path) -> Result<Scan, BuildError> {
     }
     scan.routes
         .sort_by(|a, b| a.path.cmp(&b.path).then(a.file.cmp(&b.file)));
+    typed::check_params_types(&scan)?;
+    scan.i18n = i18n::load_config(root)?;
+    if let Some(config) = &scan.i18n {
+        i18n::check_routes(config, &scan.routes)?;
+        // Checked here so a broken catalog fails the build even before a `t!` reads it.
+        i18n::load_catalogs(config)?;
+    }
     Ok(scan)
 }
 
@@ -454,6 +593,7 @@ fn scan_dir(
     url: &[String],
     layouts: &[String],
     error: Option<&str>,
+    og: Option<&str>,
     scan: &mut Scan,
 ) -> Result<(), BuildError> {
     let middleware = dir.join("middleware.rs");
@@ -523,9 +663,61 @@ fn scan_dir(
     let path = url_path(url);
     let params = url_params(url);
 
+    let mut og = og.map(str::to_string);
+    let og_file = dir.join("opengraph_image.rs");
+    if og_file.is_file() {
+        let rel = rel_of(root, &og_file);
+        if url.last().is_some_and(|s| s.starts_with('*')) {
+            return Err(err(
+                "RUSTY-E167",
+                &rel,
+                0,
+                "opengraph_image.rs cannot be in a catch-all folder `[...name]`: its URL would follow the catch-all; put it in the folder above",
+            ));
+        }
+        let sig = match find_fn(&og_file, &rel, "image", &[0, 1])? {
+            Some(sig) => sig,
+            None if parses(&og_file) => {
+                return Err(err(
+                    "RUSTY-E166",
+                    &rel,
+                    1,
+                    "missing `pub fn image(req: &Request) -> View` returning the SVG markup of the image",
+                ));
+            }
+            None => FnSig {
+                is_async: false,
+                args: 0,
+            },
+        };
+        let size = find_const(&og_file, &rel, "SIZE")?;
+        let mut og_url = url.to_vec();
+        og_url.push("opengraph-image".into());
+        let og_path = url_path(&og_url);
+        scan.routes.push(Route {
+            path: og_path.clone(),
+            kind: Kind::Api,
+            file: rel,
+            abs: og_file.clone(),
+            params: params.clone(),
+            layouts: Vec::new(),
+            page: None,
+            methods: vec![("GET".into(), sig.clone())],
+            metadata: None,
+            error: None,
+            cache: CacheConsts::default(),
+            actions: Vec::new(),
+            static_params: None,
+            og_image: None,
+            og: Some(OgFile { sig, size }),
+            params_types: Vec::new(),
+        });
+        og = Some(og_path);
+    }
+
     if page.is_file() {
         let rel = rel_of(root, &page);
-        let sig = find_fn(&page, &rel, "page", &[0, 1])?;
+        let sig = find_fn(&page, &rel, "page", &[0, 1, 2])?;
         let sig = match sig {
             Some(s) => s,
             None if parses(&page) => {
@@ -547,6 +739,8 @@ fn scan_dir(
             dynamic: find_const(&page, &rel, "DYNAMIC")?,
         };
         let actions = find_actions(&page, &rel)?;
+        let params_types = find_params_types(&page)?;
+        let static_params = find_static_params(&page, &rel, !params.is_empty())?;
         scan.routes.push(Route {
             path: path.clone(),
             kind: Kind::Page,
@@ -560,6 +754,10 @@ fn scan_dir(
             error: error.clone(),
             cache,
             actions,
+            params_types,
+            static_params,
+            og_image: og.clone(),
+            og: None,
         });
     }
     if route.is_file() {
@@ -578,6 +776,14 @@ fn scan_dir(
                 "route.rs exports no handlers: add `pub async fn GET(req: Request) -> Response` (or POST, PUT, PATCH, DELETE)",
             ));
         }
+        if let Some(line) = fn_line(&route, "generate_static_params") {
+            return Err(err(
+                "RUSTY-E120",
+                &rel,
+                line,
+                "`generate_static_params` belongs in a dynamic page.rs; route.rs URLs are not prerendered",
+            ));
+        }
         scan.routes.push(Route {
             path,
             kind: Kind::Api,
@@ -591,6 +797,10 @@ fn scan_dir(
             error: None,
             cache: CacheConsts::default(),
             actions: Vec::new(),
+            params_types: Vec::new(),
+            static_params: None,
+            og_image: None,
+            og: None,
         });
     }
 
@@ -645,7 +855,15 @@ fn scan_dir(
             }
             next.push(name);
         }
-        scan_dir(root, &sub, &next, &layouts, error.as_deref(), scan)?;
+        scan_dir(
+            root,
+            &sub,
+            &next,
+            &layouts,
+            error.as_deref(),
+            og.as_deref(),
+            scan,
+        )?;
     }
     Ok(())
 }
@@ -723,7 +941,7 @@ fn find_fn(
                 "page" if rel.ends_with("error.rs") => {
                     "`page(err: &Error)` or `page(req: &Request, err: &Error)`"
                 }
-                "page" => "`page()` or `page(req: &Request)`",
+                "page" => "`page()`, `page(req: &Request)`, `page(params: routes::…::XParams)` or `page(req: &Request, params: routes::…::XParams)`",
                 "layout" => "`layout(children: View)` or `layout(req: &Request, children: View)`",
                 "metadata" => "`metadata()` or `metadata(req: &Request)`",
                 "middleware" => "`middleware(req: &Request)`",
@@ -739,6 +957,106 @@ fn find_fn(
         return Ok(Some(FnSig {
             is_async: f.sig.asyncness.is_some(),
             args,
+        }));
+    }
+    Ok(None)
+}
+
+/// The generated params structs (`…Params`, by their last path segment) that `page` and
+/// `metadata` take, with the line of each. A file that does not parse has none.
+fn find_params_types(path: &Path) -> Result<Vec<(String, usize)>, BuildError> {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return Ok(Vec::new());
+    };
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in file.items {
+        let syn::Item::Fn(f) = item else { continue };
+        if f.sig.ident != "page" && f.sig.ident != "metadata" {
+            continue;
+        }
+        for input in &f.sig.inputs {
+            let syn::FnArg::Typed(t) = input else {
+                continue;
+            };
+            let syn::Type::Path(tp) = &*t.ty else {
+                continue;
+            };
+            let Some(last) = tp.path.segments.last() else {
+                continue;
+            };
+            let name = last.ident.to_string();
+            // Only paths through the generated module count: `routes::…::XParams`,
+            // `crate::routes::…`, or a bare `XParams` imported from it.
+            let through_routes =
+                tp.path.segments.iter().any(|s| s.ident == "routes") || tp.path.segments.len() == 1;
+            if name.ends_with("Params") && name.len() > "Params".len() && through_routes {
+                out.push((name, last.ident.span().start().line));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The line of a top-level `fn <name>` in `path`, if it has one (and parses).
+fn fn_line(path: &Path, name: &str) -> Option<usize> {
+    let src = std::fs::read_to_string(path).ok()?;
+    let file = syn::parse_file(&src).ok()?;
+    file.items.iter().find_map(|item| match item {
+        syn::Item::Fn(f) if f.sig.ident == name => Some(f.sig.ident.span().start().line),
+        _ => None,
+    })
+}
+
+/// `pub [async] fn generate_static_params() -> Vec<Params>` in a `page.rs`. It must be
+/// public, take no arguments and sit in a dynamic route (`RUSTY-E120`).
+fn find_static_params(path: &Path, rel: &str, dynamic: bool) -> Result<Option<FnSig>, BuildError> {
+    const NAME: &str = "generate_static_params";
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| err("RUSTY-E099", rel, 0, format!("cannot read: {e}")))?;
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(None);
+    };
+    for item in file.items {
+        let (ident, found) = match &item {
+            syn::Item::Fn(f) => (&f.sig.ident, None),
+            syn::Item::Const(c) => (&c.ident, Some("a const")),
+            syn::Item::Static(st) => (&st.ident, Some("a static")),
+            _ => continue,
+        };
+        if ident != NAME {
+            continue;
+        }
+        let line = ident.span().start().line;
+        let bad = |message: String| Err(err("RUSTY-E120", rel, line, message));
+        if let Some(kind) = found {
+            return bad(format!(
+                "`{NAME}` must be a function (found {kind}): write `pub fn {NAME}() -> Vec<rusty::Params>`"
+            ));
+        }
+        let syn::Item::Fn(f) = &item else { continue };
+        if !matches!(f.vis, syn::Visibility::Public(_)) {
+            return bad(format!("`fn {NAME}` must be public: write `pub fn {NAME}`"));
+        }
+        if !f.sig.inputs.is_empty() {
+            return bad(format!(
+                "`{NAME}` takes {} argument(s); it takes none: `pub fn {NAME}() -> Vec<rusty::Params>`",
+                f.sig.inputs.len()
+            ));
+        }
+        if !f.sig.generics.params.is_empty() {
+            return bad(format!("`{NAME}` cannot be generic"));
+        }
+        if !dynamic {
+            return bad(format!(
+                "`{NAME}` lists the params of a dynamic route (`[slug]`, `[...rest]`); this page has none, so remove it"
+            ));
+        }
+        return Ok(Some(FnSig {
+            is_async: f.sig.asyncness.is_some(),
+            args: 0,
         }));
     }
     Ok(None)
@@ -857,6 +1175,7 @@ fn find_const(path: &Path, rel: &str, name: &str) -> Result<bool, BuildError> {
     };
     let example = match name {
         "REVALIDATE" => "`pub const REVALIDATE: Option<u64> = Some(60);`",
+        "SIZE" => "`pub const SIZE: (u32, u32) = (1200, 630);`",
         _ => "`pub const DYNAMIC: rusty::cache::Dynamic = rusty::cache::Dynamic::ForceStatic;`",
     };
     for item in file.items {
@@ -1040,6 +1359,9 @@ pub fn routes_json(scan: &Scan) -> String {
             "layouts": route.layouts,
             "async": is_async,
         });
+        if route.static_params.is_some() {
+            entry["static_params"] = json!(true);
+        }
         if !route.actions.is_empty() {
             // The fn names; `action` is a plain POST, the others `POST ?/<name>`.
             entry["actions"] = json!(route.actions.iter().map(|a| &a.func).collect::<Vec<_>>());
@@ -1052,7 +1374,7 @@ pub fn routes_json(scan: &Scan) -> String {
             .map(|_| Value::String(format!("app/{name}")))
             .unwrap_or(Value::Null)
     };
-    let table = json!({
+    let mut table = json!({
         "app": scan.name,
         "routes": entries.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
         "not_found": special(&scan.not_found, "not_found.rs"),
@@ -1063,6 +1385,13 @@ pub fn routes_json(scan: &Scan) -> String {
             "async": m.sig.is_async,
         })),
     });
+    if let Some(config) = &scan.i18n {
+        table["i18n"] = json!({
+            "locales": config.locales,
+            "default_locale": config.default_locale,
+            "prefix_default": config.prefix_default,
+        });
+    }
     serde_json::to_string_pretty(&table).unwrap_or_default() + "\n"
 }
 
@@ -1118,6 +1447,26 @@ pub fn llms_txt(scan: &Scan) -> String {
             let _ = writeln!(out, "- `{} {}`: {}", methods.join(", "), r.path, r.file);
         }
     }
+    if let Some(config) = &scan.i18n {
+        out.push_str("\n## Locales\n\n");
+        for l in &config.locales {
+            let prefix = if *l == config.default_locale && !config.prefix_default {
+                "/".to_string()
+            } else {
+                format!("/{l}/")
+            };
+            let default = if *l == config.default_locale {
+                " (default)"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "- `{l}`{default}: every page under `{prefix}`; this index with its links: [{}llms.txt]({}llms.txt)",
+                prefix, prefix
+            );
+        }
+    }
     if let Some(extra) = scan.llms_extra.as_deref().filter(|e| !e.trim().is_empty()) {
         out.push('\n');
         out.push_str(extra.trim_end());
@@ -1135,6 +1484,17 @@ fn call(module: &str, func: &str, sig: &FnSig, args: &[&str]) -> String {
     // `args` holds the full argument list; take the last `sig.args` of them.
     let used = &args[args.len() - sig.args.min(args.len())..];
     let mut s = format!("{module}::{func}({})", used.join(", "));
+    if sig.is_async {
+        s.push_str(".await");
+    }
+    s
+}
+
+/// A call whose arguments are built with `rusty::FromRequest` (`&Request` or a generated
+/// params struct), so `page(req: &Request)` and `page(params: SlugParams)` both work.
+fn call_from_req(module: &str, func: &str, sig: &FnSig) -> String {
+    let args = vec!["::rusty::FromRequest::from_request(req)?"; sig.args];
+    let mut s = format!("{module}::{func}({})", args.join(", "));
     if sig.is_async {
         s.push_str(".await");
     }
@@ -1187,7 +1547,7 @@ pub fn codegen(scan: &Scan) -> String {
         };
         let _ = writeln!(
             infos,
-            "        ::rusty::RouteInfo {{ path: {:?}, kind: ::rusty::RouteKind::{}, file: {:?}, methods: {}, params: {}, layouts: {}, is_async: {} }},",
+            "        ::rusty::RouteInfo {{ path: {:?}, kind: ::rusty::RouteKind::{}, file: {:?}, methods: {}, params: {}, layouts: {}, is_async: {}, static_params: {} }},",
             route.path,
             if route.kind == Kind::Page { "Page" } else { "Api" },
             route.file,
@@ -1195,6 +1555,7 @@ pub fn codegen(scan: &Scan) -> String {
             str_list(&route.params),
             str_list(&route.layouts),
             is_async,
+            route.static_params.is_some(),
         );
         match route.kind {
             Kind::Page => {
@@ -1207,7 +1568,7 @@ pub fn codegen(scan: &Scan) -> String {
                 let _ = writeln!(
                     fns,
                     "            let view = ::rusty::IntoPage::into_page({})?;",
-                    call(&module, "page", &sig, &["req"])
+                    call_from_req(&module, "page", &sig)
                 );
                 for layout in route.layouts.iter().rev() {
                     let (lsig, labs) = &scan.layouts[layout];
@@ -1220,7 +1581,7 @@ pub fn codegen(scan: &Scan) -> String {
                 );
                 let mut page = format!("::rusty::Page::new(page{i})");
                 // The metadata chain: layouts outermost first, then the page.
-                let mut chain: Vec<(String, &FnSig)> = route
+                let chain: Vec<(String, &FnSig)> = route
                     .layouts
                     .iter()
                     .filter_map(|l| {
@@ -1228,10 +1589,8 @@ pub fn codegen(scan: &Scan) -> String {
                         Some((module_for(&scan.layouts[l].1), sig))
                     })
                     .collect();
-                if let Some(sig) = &route.metadata {
-                    chain.push((module.clone(), sig));
-                }
-                if !chain.is_empty() {
+                let page_meta = route.metadata.as_ref().map(|sig| (module.clone(), sig));
+                if !chain.is_empty() || page_meta.is_some() || route.og_image.is_some() {
                     let _ = writeln!(fns, "    fn meta{i}<'a>(req: &'a ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::Metadata>> {{");
                     let _ = writeln!(fns, "        ::std::boxed::Box::pin(async move {{");
                     let _ = writeln!(fns, "            let meta = ::rusty::Metadata::default();");
@@ -1240,6 +1599,19 @@ pub fn codegen(scan: &Scan) -> String {
                             fns,
                             "            let meta = meta.merge(::rusty::IntoMetadata::into_metadata({})?);",
                             call(m, "metadata", sig, &["req"])
+                        );
+                    }
+                    if let Some((m, sig)) = &page_meta {
+                        let _ = writeln!(
+                            fns,
+                            "            let meta = meta.merge(::rusty::IntoMetadata::into_metadata({})?);",
+                            call_from_req(m, "metadata", sig)
+                        );
+                    }
+                    if let Some(og) = &route.og_image {
+                        let _ = writeln!(
+                            fns,
+                            "            let meta = ::rusty::image::og_metadata(meta, {og:?}, req);"
                         );
                     }
                     let _ = writeln!(
@@ -1252,7 +1624,23 @@ pub fn codegen(scan: &Scan) -> String {
                     let k = error_index(err);
                     let _ = write!(page, ".with_error(error_page{k}, error_section{k})");
                 }
-                if route.cache.revalidate || route.cache.dynamic {
+                if let Some(sig) = &route.static_params {
+                    let _ = writeln!(fns, "    fn static_params{i}() -> ::rusty::BoxFuture<'static, ::rusty::Result<::std::vec::Vec<::rusty::Params>>> {{");
+                    let _ = writeln!(
+                        fns,
+                        "        ::std::boxed::Box::pin(async move {{ ::rusty::IntoStaticParams::into_static_params({}) }})\n    }}",
+                        call(&module, "generate_static_params", sig, &[])
+                    );
+                    let _ = write!(page, ".with_static_params(static_params{i})");
+                }
+                if route.static_params.is_some() && !route.cache.revalidate && !route.cache.dynamic
+                {
+                    // Listed params make the page static: cached until revalidated.
+                    let _ = write!(
+                        page,
+                        ".with_cache(::rusty::cache::Policy::new(::std::option::Option::None, ::rusty::cache::Dynamic::ForceStatic))"
+                    );
+                } else if route.cache.revalidate || route.cache.dynamic {
                     let revalidate = if route.cache.revalidate {
                         format!("{module}::REVALIDATE")
                     } else {
@@ -1291,6 +1679,24 @@ pub fn codegen(scan: &Scan) -> String {
                     let _ = write!(page, ".with_actions(&ACTIONS{i})");
                 }
                 let _ = writeln!(handlers, "            ::rusty::Handler::Page({page}),");
+            }
+            Kind::Api if route.og.is_some() => {
+                let og = route.og.as_ref().expect("checked");
+                let size = if og.size {
+                    format!("{module}::SIZE")
+                } else {
+                    "::rusty::image::OG_SIZE".into()
+                };
+                let _ = writeln!(fns, "    fn api{i}_get(req: ::rusty::Request) -> ::rusty::BoxFuture<'static, ::rusty::Response> {{");
+                let _ = writeln!(
+                    fns,
+                    "        ::std::boxed::Box::pin(async move {{\n            let view = ::rusty::IntoPage::into_page({});\n            ::rusty::image::og_image_response(&req, view, {size}).await\n        }})\n    }}",
+                    call(&module, "image", &og.sig, &["&req"])
+                );
+                let _ = writeln!(
+                    handlers,
+                    "            ::rusty::Handler::Api(::std::vec![(::rusty::Method::Get, api{i}_get as ::rusty::ApiFn)]),"
+                );
             }
             Kind::Api => {
                 let mut entries = Vec::new();
@@ -1401,6 +1807,14 @@ pub fn codegen(scan: &Scan) -> String {
         );
     }
 
+    if let Some(config) = &scan.i18n {
+        let _ = write!(
+            extra,
+            ".with_i18n({{ static I18N: ::rusty::I18n = {}; &I18N }})",
+            config.codegen()
+        );
+    }
+
     if let Some((js, wasm)) = &scan.islands {
         let _ = write!(
             extra,
@@ -1408,6 +1822,39 @@ pub fn codegen(scan: &Scan) -> String {
             format!("/_rusty/islands/{js}"),
             format!("/_rusty/islands/{wasm}")
         );
+    }
+
+    if !scan.images.is_empty() {
+        let _ = write!(extra, ".with_images(&[");
+        for image in &scan.images {
+            let variants: Vec<String> = image
+                .variants
+                .iter()
+                .map(|(w, format, file)| {
+                    let format = match format.as_str() {
+                        "avif" => "Avif",
+                        "webp" => "Webp",
+                        "png" => "Png",
+                        _ => "Jpeg",
+                    };
+                    format!(
+                        "::rusty::image::Variant {{ width: {w}, format: ::rusty::image::Format::{format}, url: {:?} }}",
+                        format!("/_rusty/images/{file}")
+                    )
+                })
+                .collect();
+            let _ = write!(
+                extra,
+                "::rusty::image::ImageInfo {{ src: {:?}, width: {}, height: {}, blur: {:?}, hash: {:?}, variants: &[{}] }}, ",
+                image.src,
+                image.width,
+                image.height,
+                image.blur,
+                image.hash,
+                variants.join(", ")
+            );
+        }
+        let _ = write!(extra, "])");
     }
 
     if !scan.js.is_empty() {
@@ -1461,6 +1908,7 @@ pub fn codegen(scan: &Scan) -> String {
     out.push_str(&handlers);
     let _ = writeln!(out, "        ]){extra}\n    }}\n}}");
     out.push_str("#[allow(unused_imports)]\npub use __rusty_app::{app, MANIFEST};\n");
+    out.push_str(&routes_module(scan));
     // On Cloudflare Workers (`rusty build --target workers`), `rusty::workers`
     // calls this to build the app: the Worker needs no hand-written entry point.
     out.push_str(
@@ -1496,6 +1944,73 @@ mod tests {
     }
 
     const PAGE: &str = "pub fn page() -> View { todo!() }";
+
+    #[test]
+    fn opengraph_images_become_routes_and_metadata() {
+        let t = TempApp::new("og");
+        t.file("app/page.rs", PAGE)
+            .file("app/blog/[slug]/page.rs", PAGE)
+            .file("app/blog/opengraph_image.rs", "pub const SIZE: (u32, u32) = (800, 400);\npub async fn image(req: &Request) -> View { todo!() }");
+        let found = scan(&t.0).unwrap();
+        let paths: Vec<&str> = found.routes.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, ["/", "/blog/:slug", "/blog/opengraph-image"]);
+        let og = &found.routes[2];
+        assert_eq!(
+            (og.kind, og.file.as_str()),
+            (Kind::Api, "app/blog/opengraph_image.rs")
+        );
+        assert_eq!(og.og.as_ref().map(|o| o.size), Some(true));
+        assert_eq!(
+            found.routes[1].og_image.as_deref(),
+            Some("/blog/opengraph-image")
+        );
+        assert_eq!(found.routes[0].og_image, None);
+        let code = codegen(&found);
+        assert!(
+            code.contains("::rusty::image::og_metadata(meta, \"/blog/opengraph-image\", req)"),
+            "{code}"
+        );
+        assert!(
+            code.contains("::rusty::image::og_image_response(&req, view, m"),
+            "{code}"
+        );
+        assert!(code.contains("::SIZE).await"), "{code}");
+        assert!(code.contains("::image(&req).await"), "{code}");
+
+        let t = TempApp::new("og-bad");
+        t.file("app/opengraph_image.rs", "pub fn other() {}");
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E166");
+        let t = TempApp::new("og-catch-all");
+        t.file(
+            "app/docs/[...rest]/opengraph_image.rs",
+            "pub fn image() -> View { todo!() }",
+        );
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E167");
+    }
+
+    #[test]
+    fn image_manifest_becomes_the_image_table() {
+        let manifest = r#"{"images": {
+            "/hero.jpg": {"width": 800, "height": 400, "blur": "data:x", "hash": "abc",
+                "variants": [{"width": 640, "format": "avif", "file": "hero.abc.640.avif"},
+                             {"width": 640, "format": "exe", "file": "x"},
+                             {"width": 640, "format": "png", "file": "../escape.png"}]},
+            "/gone.jpg": {"width": 1, "height": 1}
+        }}"#;
+        let images = parse_image_manifest(manifest, &["public/hero.jpg".to_string()]);
+        assert_eq!(images.len(), 1);
+        assert_eq!(
+            images[0].variants,
+            vec![(640, "avif".to_string(), "hero.abc.640.avif".to_string())]
+        );
+        let scan = Scan {
+            images,
+            ..Scan::default()
+        };
+        let code = codegen(&scan);
+        assert!(code.contains(".with_images(&[::rusty::image::ImageInfo { src: \"/hero.jpg\", width: 800, height: 400, blur: \"data:x\", hash: \"abc\", variants: &[::rusty::image::Variant { width: 640, format: ::rusty::image::Format::Avif, url: \"/_rusty/images/hero.abc.640.avif\" }] }, ])"), "{code}");
+        assert!(parse_image_manifest("not json", &[]).is_empty());
+    }
 
     #[test]
     fn maps_files_to_routes() {
@@ -1551,7 +2066,38 @@ mod tests {
 
         let code = codegen(&scan);
         assert!(code.contains("m0::page()"), "{code}");
-        assert!(code.contains("::page(req).await"), "{code}");
+        assert!(
+            code.contains("::page(::rusty::FromRequest::from_request(req)?).await"),
+            "{code}"
+        );
+        // The typed links.
+        assert!(code.contains("pub mod routes {"), "{code}");
+        assert!(code.contains("pub fn home() -> ::rusty::Href"), "{code}");
+        assert!(code.contains("pub fn about() -> ::rusty::Href"), "{code}");
+        assert!(
+            code.contains("pub fn slug(slug: impl ::std::fmt::Display)"),
+            "{code}"
+        );
+        assert!(code.contains("pub struct SlugParams"), "{code}");
+        assert!(code.contains("pub fn rest(rest: impl ::std::iter::IntoIterator<Item = impl ::std::fmt::Display>)"), "{code}");
+        assert_eq!(
+            route_table(&scan),
+            "page /\npage /about\nroute /api/hello\npage /blog/:slug\npage /docs/*rest\n"
+        );
+        let names: Vec<String> = route_names(&scan.routes)
+            .iter()
+            .map(RouteName::func_path)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "routes::home",
+                "routes::about",
+                "routes::api::hello",
+                "routes::blog::slug",
+                "routes::docs::rest"
+            ]
+        );
         assert!(code.contains("::layout(req, view).await"), "{code}");
         assert!(code.contains("::GET().await"), "{code}");
         assert!(code.contains("::rusty::Method::Post"), "{code}");
@@ -1603,9 +2149,87 @@ mod tests {
         let t = TempApp::new("arity");
         t.file(
             "app/page.rs",
-            "pub fn page(a: u8, b: u8) -> View { todo!() }",
+            "pub fn page(a: u8, b: u8, c: u8) -> View { todo!() }",
         );
         assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E009");
+    }
+
+    #[test]
+    fn checks_params_structs() {
+        let t = TempApp::new("params");
+        t.file(
+            "app/blog/[slug]/page.rs",
+            "pub fn page(p: crate::routes::blog::SlugParams) -> View { todo!() }",
+        )
+        .file(
+            "app/docs/[...rest]/page.rs",
+            "pub fn page(req: &Request, p: routes::blog::SlugParams) -> View { todo!() }",
+        );
+        let e = scan(&t.0).unwrap_err();
+        assert_eq!((e.code, e.line), ("RUSTY-E133", 1));
+        assert!(e.message.contains("crate::routes::docs::RestParams"), "{e}");
+
+        let t = TempApp::new("params-ok");
+        t.file(
+            "app/blog/[slug]/page.rs",
+            "pub fn page(p: SlugParams) -> View { todo!() }\npub fn metadata(p: crate::routes::blog::SlugParams) -> Metadata { todo!() }",
+        );
+        let scan = scan(&t.0).unwrap();
+        let code = codegen(&scan);
+        assert!(
+            code.contains("into_metadata(m0::metadata(::rusty::FromRequest::from_request(req)?))"),
+            "{code}"
+        );
+    }
+
+    #[test]
+    fn finds_generate_static_params() {
+        let t = TempApp::new("static-params");
+        t.file("app/page.rs", PAGE).file(
+            "app/blog/[slug]/page.rs",
+            "pub async fn generate_static_params() -> Vec<Params> { todo!() }\npub fn page() -> View { todo!() }",
+        );
+        let s = scan(&t.0).unwrap();
+        let blog = s.routes.iter().find(|r| r.path == "/blog/:slug").unwrap();
+        assert_eq!(
+            blog.static_params,
+            Some(FnSig {
+                is_async: true,
+                args: 0
+            })
+        );
+        assert!(routes_json(&s).contains("\"static_params\": true"));
+        let code = codegen(&s);
+        assert!(code.contains(".with_static_params(static_params"));
+        assert!(code.contains("Dynamic::ForceStatic"));
+
+        let bad = |name: &str, rel: &str, body: &str| {
+            let t = TempApp::new(name);
+            t.file("app/page.rs", PAGE).file(rel, body);
+            let e = scan(&t.0).unwrap_err();
+            assert_eq!(e.code, "RUSTY-E120", "{name}: {e}");
+        };
+        let page = "\npub fn page() -> View { todo!() }";
+        bad(
+            "sp-private",
+            "app/[id]/page.rs",
+            &format!("fn generate_static_params() -> Vec<Params> {{ todo!() }}{page}"),
+        );
+        bad(
+            "sp-args",
+            "app/[id]/page.rs",
+            &format!("pub fn generate_static_params(n: u8) -> Vec<Params> {{ todo!() }}{page}"),
+        );
+        bad(
+            "sp-static-page",
+            "app/about/page.rs",
+            &format!("pub fn generate_static_params() -> Vec<Params> {{ todo!() }}{page}"),
+        );
+        bad(
+            "sp-route",
+            "app/api/[id]/route.rs",
+            "pub fn generate_static_params() -> Vec<Params> { todo!() }\npub fn GET() -> Response { todo!() }",
+        );
     }
 
     #[test]

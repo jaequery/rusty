@@ -1,0 +1,7 @@
+page /
+page /about
+page /blog
+page /blog/:slug
+page /docs/*rest
+page /x/y
+route /api/items/:id

@@ -35,7 +35,7 @@ macro_rules! doc {
 /// Every docs page, in reading order.
 pub const DOCS: &[Doc] = &[
     doc!("getting-started", "Start", "Getting started", "Install the rusty CLI, create an app, run it and make your first page."),
-    doc!("routing", "Core", "Routing", "File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, 404 and error pages."),
+    doc!("routing", "Core", "Routing", "File-based routing: pages, layouts, dynamic and catch-all segments, groups, API routes, typed links checked at compile time (href!), 404 and error pages."),
     doc!("view", "Core", "view! and components", "The view! macro: quoted text, expressions, attributes, control flow, escaping and #[component]."),
     doc!("data-loading", "Core", "Data loading", "Async pages and layouts, reading the request, errors with ?, and API handlers."),
     doc!("metadata", "Core", "Metadata", "Titles, descriptions, canonical URLs and Open Graph and Twitter tags merged through the layout chain."),
@@ -43,12 +43,16 @@ pub const DOCS: &[Doc] = &[
     doc!("caching", "Core", "Caching", "ISR-style page caching with REVALIDATE, on-demand revalidation and a data cache, native and on Workers."),
     doc!("cookies-and-sessions", "Core", "Cookies and sessions", "Cookies with secure defaults, signed and encrypted cookies, sessions in a cookie or the database, and Argon2id password hashing."),
     doc!("middleware", "Core", "Middleware", "app/middleware.rs runs before routes: auth gates, redirects, rewrites and response headers, with a MATCHER."),
+    doc!("i18n", "Core", "Internationalization", "Locales in rusty.toml: every page under /{locale}/, locale detection, compile-time checked t! messages with plurals, and hreflang."),
     doc!("forms", "Core", "Forms and Server Actions", "Server Actions in page.rs: form and multipart parsing, uploads, field errors, 303 redirects, cross-site protection and no-reload submits."),
     doc!("navigation", "Core", "Navigation", "Client navigation by default: links swap pages in place, shared layouts and islands keep their state, prefetch on hover."),
     doc!("islands", "Core", "Islands", "Interactive components compiled to WebAssembly and hydrated in the browser."),
     doc!("js-islands", "Core", "JS islands and npm", "Browser npm packages with rusty add, bundled by a pinned esbuild and mounted with <JsIsland>."),
+    doc!("images", "Build", "Images", "<Image> with srcset, lazy loading and blurred previews, the /_rusty/image optimizer (AVIF, WebP), copies at build time and Open Graph images from view!."),
     doc!("styling", "Build", "Styling with Tailwind", "Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoint and matching a site's look."),
     doc!("database", "Build", "Database", "rusty::db: one async API over SQLite natively and Cloudflare D1 on Workers, with plain SQL migrations."),
+    doc!("testing", "Build", "Testing", "rusty::test: in-process requests with a cookie jar and CSRF, assertions, CSS selectors, snapshots, a fresh database per test, and rusty test."),
+    doc!("static-export", "Build", "Static generation", "generate_static_params, prerendering at build time and rusty build --static: the whole app as plain files for any static host."),
     doc!("deploying", "Build", "Deploying", "Ship to Fredrin hosting on Cloudflare Workers, or run the native server in Docker."),
     doc!("agent-tooling", "Agents", "Agent tooling", "AGENTS.md, /llms.txt, /_rusty/routes.json, Markdown responses, rusty doctor --json and coded diagnostics."),
     doc!("error-index", "Agents", "Error index", "Every RUSTY-* error code with what it means and how to fix it."),
@@ -67,6 +71,9 @@ const ERROR_TABLE: &str = include_str!(concat!(env!("OUT_DIR"), "/error_table.md
 /// The latest benchmark tables, written by `bench/run.sh` (bench/harness.mjs).
 const BENCH_RESULTS: &str = include_str!("../../bench/results/latest.md");
 
+/// The latest dev-loop timings, written by `bench/devloop.mjs`.
+const DEVLOOP_RESULTS: &str = include_str!("../../bench/results/devloop.md");
+
 /// The doc at `/docs/<slug>`.
 pub fn doc(slug: &str) -> Option<&'static Doc> {
     DOCS.iter().find(|d| d.slug == slug)
@@ -82,13 +89,15 @@ pub fn neighbours(slug: &str) -> (Option<&'static Doc>, Option<&'static Doc>) {
 
 impl Doc {
     /// The page body as HTML. `<!-- error-table -->` in the source becomes the table of
-    /// every error code, `<!-- bench-results -->` the latest benchmark tables.
+    /// every error code, `<!-- bench-results -->` the latest benchmark tables and
+    /// `<!-- devloop-results -->` the dev-loop timings.
     pub fn html(&self) -> String {
         markdown_to_html(
             &self
                 .source
                 .replace("<!-- error-table -->", ERROR_TABLE)
-                .replace("<!-- bench-results -->", BENCH_RESULTS),
+                .replace("<!-- bench-results -->", BENCH_RESULTS)
+                .replace("<!-- devloop-results -->", DEVLOOP_RESULTS),
         )
     }
 }
@@ -206,6 +215,14 @@ pub const TEMPLATES: &[Template] = &[
         summary: "Route handlers plus a page backed by SQLite through rusty::db: SQLite natively, D1 on Workers, with migrations.",
         files: &["app/api/items/route.rs", "app/api/items/[id]/route.rs", "app/page.rs", "src/items.rs", "migrations/0001_init.sql"],
         features: &["rusty::db", "Migrations", "D1"],
+        available: true,
+    },
+    Template {
+        name: "i18n",
+        command: "rusty new my-site --template i18n",
+        summary: "English at / and French at /fr: locales in rusty.toml, messages read with a compile-time checked t!, hreflang tags and a language switcher.",
+        files: &["rusty.toml", "messages/en.toml", "messages/fr.toml", "app/layout.rs", "app/page.rs", "app/about/page.rs"],
+        features: &["Locales", "t! messages", "hreflang"],
         available: true,
     },
 ];

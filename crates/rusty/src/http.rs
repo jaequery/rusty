@@ -76,6 +76,12 @@ pub struct Request {
     pub(crate) state: SharedState,
     /// What the action that answered this request hands to the re-rendered page.
     pub(crate) action: Option<std::sync::Arc<crate::form::ActionData>>,
+    /// The active locale (see [`Request::locale`]), set by `App` when the app has locales.
+    pub(crate) locale: Option<&'static str>,
+    /// Whether the locale came from the path (`/fr/about`), not from detection.
+    pub(crate) locale_in_path: bool,
+    /// The app's locales, when it has any.
+    pub(crate) i18n: Option<&'static crate::i18n::I18n>,
 }
 
 /// What a request collects while it is answered: cookies set from pages and
@@ -88,6 +94,11 @@ pub(crate) struct RequestState {
     pub(crate) headers: Vec<(String, String)>,
     /// The response head was built: later cookies and session changes are dropped.
     pub(crate) sent: bool,
+    /// The first way the answer depended on the visitor (read headers or cookies, set a
+    /// cookie, used the session): such a page cannot be written by `rusty build --static`.
+    pub(crate) reads: Option<String>,
+    /// It read the `Host` header (fine for a static export, which sets it; not for the cache).
+    pub(crate) read_host: bool,
     #[cfg(feature = "sessions")]
     pub(crate) session: Option<crate::session::State>,
 }
@@ -98,6 +109,7 @@ impl fmt::Debug for RequestState {
             .field("set_cookies", &self.set_cookies)
             .field("headers", &self.headers)
             .field("sent", &self.sent)
+            .field("reads", &self.reads)
             .finish_non_exhaustive()
     }
 }
@@ -130,6 +142,9 @@ impl Request {
             background: None,
             state: SharedState::default(),
             action: None,
+            locale: None,
+            locale_in_path: false,
+            i18n: None,
         }
     }
 
@@ -179,13 +194,28 @@ impl Request {
     /// cache does not store it (`x-rusty-cache: BYPASS`).
     pub fn header(&self, name: &str) -> Option<&str> {
         crate::stream::note(|n| n.uncacheable = true);
+        // `rusty build --static` sends the `--host` it was given: reading it is fine there.
+        if name.eq_ignore_ascii_case("host") {
+            lock_state(&self.state).read_host = true;
+        } else {
+            self.note_read(|| format!("reads the `{}` header", name.to_ascii_lowercase()));
+        }
         self.header_untracked(name)
+    }
+
+    /// Records the first way this answer depends on the visitor (see `RequestState::reads`).
+    pub(crate) fn note_read(&self, what: impl FnOnce() -> String) {
+        let mut state = lock_state(&self.state);
+        if state.reads.is_none() {
+            state.reads = Some(what());
+        }
     }
 
     /// All headers. Reading them while a page renders makes that response personal
     /// (never cached), like [`Request::header`].
     pub fn headers(&self) -> &[(String, String)] {
         crate::stream::note(|n| n.uncacheable = true);
+        self.note_read(|| "reads the request headers".into());
         &self.headers
     }
 
@@ -209,6 +239,7 @@ impl Request {
     /// response personal: the page cache does not store it.
     pub fn cookies(&self) -> Vec<(String, String)> {
         crate::stream::note(|n| n.uncacheable = true);
+        self.note_read(|| "reads cookies".into());
         self.cookies_untracked()
     }
 
@@ -217,6 +248,7 @@ impl Request {
     /// Makes a page render personal (never cached), like [`Request::header`].
     pub fn cookie(&self, name: &str) -> Option<String> {
         crate::stream::note(|n| n.uncacheable = true);
+        self.note_read(|| format!("reads the cookie `{name}`"));
         self.cookie_untracked(name)
     }
 
@@ -270,6 +302,7 @@ impl Request {
     /// (`RUSTY-E098` is logged). Set it in the page body instead.
     pub fn set_cookie(&self, cookie: Cookie) {
         crate::stream::note(|n| n.uncacheable = true);
+        self.note_read(|| format!("sets the cookie `{}`", cookie.name()));
         let mut state = lock_state(&self.state);
         if state.sent {
             eprintln!(
@@ -375,6 +408,24 @@ impl Request {
     /// [`Request::form`] and [`Request::multipart`].
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|e| Error::bad_request(e.to_string()))
+    }
+
+    /// The active locale, for an app with `[i18n]` in `rusty.toml`: the one in the path
+    /// (`/fr/about`), else the `rusty-locale` cookie, else the best `Accept-Language` match,
+    /// else the default locale. [`Request::path`] is the path without the locale prefix.
+    ///
+    /// Reading it never makes a page personal: the page cache keeps one copy per locale.
+    /// Without locales it is `"en"`.
+    pub fn locale(&self) -> &'static str {
+        self.locale
+            .or_else(crate::i18n::current_locale)
+            .or_else(|| crate::i18n::config().map(|c| c.default_locale()))
+            .unwrap_or("en")
+    }
+
+    /// The app's locales and this request's locale, when the app has locales.
+    pub(crate) fn active_locale(&self) -> Option<crate::i18n::Active> {
+        Some((self.i18n?, self.locale?))
     }
 
     /// The app's route table and files, as generated at build time.

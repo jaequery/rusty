@@ -88,3 +88,7 @@ With the `fetch` feature (`rusty = { ..., features = ["fetch"] }`), `rusty::cach
 - **Native:** memory, least recently used out first (`RUSTY_CACHE_MAX_ENTRIES`, default 1000; `RUSTY_CACHE_MAX_BYTES`, default 64 MiB). Set `RUSTY_CACHE_DISK=.rusty/cache` to also keep it on disk, in a folder per build. The disk store is not size-bounded. `rusty dev` restarts the app on every change, which empties the memory.
 - **Cloudflare Workers:** the isolate's memory plus the Cache API. A stale page is refreshed inside `waitUntil`. Stored pages belong to one build, so a deploy starts empty. Revalidation times go to the Cache API, or to KV when you bind a namespace as `RUSTY_CACHE` in `wrangler.jsonc` (shared by every location). Where the Cache API is unavailable, each isolate caches in memory only.
 - `RUSTY_CACHE=off` turns all caching off.
+
+## Fill it at build time
+
+`rusty build` prerenders every cached page into `.rusty/cache`, and `rusty start` serves from it, so the first request is a `HIT`. Dynamic pages list their params with `generate_static_params()`. See [Static generation](/docs/static-export), which also covers `rusty build --static` for hosting the app as plain files.

@@ -7,8 +7,11 @@
 //! Use them through the `rusty` crate (`use rusty::prelude::*;`), not directly.
 
 mod component;
+mod href;
 mod island;
-mod view;
+mod t;
+
+use rusty_build::view;
 
 use proc_macro::TokenStream;
 
@@ -31,7 +34,7 @@ use proc_macro::TokenStream;
 #[proc_macro]
 pub fn view(input: TokenStream) -> TokenStream {
     match syn::parse::<view::Nodes>(input) {
-        Ok(nodes) => view::expand(&nodes).into(),
+        Ok(nodes) => view::expand(&nodes, template_key().as_deref()).into(),
         Err(err) => {
             // A block, so several errors still form one valid expression.
             let errors = err.to_compile_error();
@@ -40,11 +43,64 @@ pub fn view(input: TokenStream) -> TokenStream {
     }
 }
 
+/// The hot-patch key of this `view!` call: the invoking file (canonical) and where the
+/// invocation ends. `None` when the compiler gives no source file (then debug builds get
+/// the plain code and the call is never hot-patched).
+fn template_key() -> Option<String> {
+    let span = proc_macro2::Span::call_site();
+    let file = span.local_file()?;
+    let file = std::fs::canonicalize(&file).unwrap_or(file);
+    let end = span.end();
+    if end.line == 0 {
+        return None;
+    }
+    Some(view::template_key(&file, end.line, end.column))
+}
+
 /// Turns `fn Card(title: String, children: View) -> View` into a component used as
 /// `<Card title="Hi">"body"</Card>` inside `view!`.
 ///
 /// Every argument becomes a prop. Props are converted with `Into`, so a `String`
 /// prop accepts a `&str` literal. A `children: View` argument receives the nested markup.
+/// A link to a route of this app, checked at compile time against `app/`.
+///
+/// ```ignore
+/// href!("/about")
+/// href!("/blog/[slug]", slug = post.slug)          // a value for each `[param]`
+/// href!("/docs/[...rest]", rest = &["guide", "intro"])
+/// href!("/search", query = [("q", term)])          // and `fragment = "results"`
+/// href!("/blog/hello#comments")                    // a concrete path works too
+/// href!("/about", locale = "fr")                   // another locale (`[i18n]` in rusty.toml)
+/// ```
+///
+/// A page link keeps the current request's locale (`/fr/about` on a French page).
+///
+/// Expands to a [`rusty::Href`]; every value is percent-encoded. An unknown route is
+/// `RUSTY-E130` (with the nearest route), a missing or unknown parameter `RUSTY-E131`,
+/// anything else `RUSTY-E132`. The route table comes from `rusty_build::generate()` in the
+/// app's build.rs.
+#[proc_macro]
+pub fn href(input: TokenStream) -> TokenStream {
+    href::expand(input.into()).into()
+}
+
+/// A translated message from `messages/{locale}.toml`, in the current request's locale.
+///
+/// ```ignore
+/// t!("home.title")
+/// t!("home.greeting", name = user.name)     // fills `{name}`
+/// t!("cart.items", count = items.len())     // picks `one`/`other`/... by the locale's plural rules
+/// ```
+///
+/// Checked at compile time against every locale in `rusty.toml`: an unknown key is
+/// `RUSTY-E152`, a key missing from a locale `RUSTY-E153`, a placeholder without an argument
+/// (or an argument no locale uses) `RUSTY-E154`, a plural message without `count`
+/// `RUSTY-E155`. Expands to a `String`; `view!` escapes it like any text.
+#[proc_macro]
+pub fn t(input: TokenStream) -> TokenStream {
+    t::expand(input.into()).into()
+}
+
 #[proc_macro_attribute]
 pub fn component(attr: TokenStream, item: TokenStream) -> TokenStream {
     if !attr.is_empty() {

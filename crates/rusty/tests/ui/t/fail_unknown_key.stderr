@@ -1,0 +1,11 @@
+error: [RUSTY-E152] no message `home.titel` in messages/; did you mean `home.title`?
+ --> tests/ui/t/fail_unknown_key.rs:4:16
+  |
+4 |     let _ = t!("home.titel");
+  |                ^^^^^^^^^^^^
+
+error: [RUSTY-E152] `home` is a group of messages in messages/en.toml, not a message: name one of `home.greeting`, `home.items`, `home.only_en`, `home.title`
+ --> tests/ui/t/fail_unknown_key.rs:5:16
+  |
+5 |     let _ = t!("home");
+  |                ^^^^^^

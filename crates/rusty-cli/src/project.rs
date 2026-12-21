@@ -55,12 +55,60 @@ pub fn package_name(root: &Path) -> Option<String> {
 ///
 /// `islands` is passed to `rusty-build` as `RUSTY_ISLANDS` (`<js> <wasm>`, empty for none),
 /// `js` as `RUSTY_JS` (`name=file.js[,file.css] ...`, empty for none).
+///
+/// First the images in `public/` are recorded in `.rusty/images/` (with resized copies for
+/// a `release` build, see [`crate::images`]); the manifest reaches `rusty-build` in
+/// `RUSTY_IMAGES`.
 pub fn cargo_build(root: &Path, release: bool, islands: &str, js: &str) -> Result<BuildOutput> {
-    let mut cmd = cargo_command();
+    let images = prepare_images(root, release);
+    // With mold installed, link the app through `mold -run` (see `speed.rs`).
+    let mut cmd = match crate::speed::mold() {
+        Some(mold) => {
+            let mut cmd = Command::new(mold);
+            cmd.arg("-run")
+                .arg(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+            cmd
+        }
+        None => cargo_command(),
+    };
     cmd.current_dir(root)
         .env("RUSTY_ISLANDS", islands)
-        .env("RUSTY_JS", js);
+        .env("RUSTY_JS", js)
+        .env("RUSTY_IMAGES", images);
     cargo(cmd, root, "build", release, true, "bin", &[])
+}
+
+/// Runs [`crate::images::prepare`] and prints what it did (on stderr: `--json` keeps stdout
+/// for events). Returns the manifest path for `RUSTY_IMAGES` (empty when it failed).
+pub fn prepare_images(root: &Path, variants: bool) -> String {
+    let started = std::time::Instant::now();
+    match crate::images::prepare(root, variants) {
+        Ok(done) => {
+            for warning in &done.warnings {
+                eprintln!("rusty: {warning}");
+            }
+            if done.generated > 0 {
+                eprintln!(
+                    "rusty: resized {} image{} in public/ → {}/ ({} files, {:.1}s; originals {} KiB, AVIF at full size {} KiB)",
+                    done.images,
+                    if done.images == 1 { "" } else { "s" },
+                    crate::images::DIR,
+                    done.generated,
+                    started.elapsed().as_secs_f32(),
+                    done.original_bytes / 1024,
+                    done.avif_bytes / 1024,
+                );
+            }
+            done.manifest.to_string_lossy().into_owned()
+        }
+        Err(e) => {
+            eprintln!(
+                "rusty: [RUSTY-E168] cannot write {}: {e}",
+                crate::images::DIR
+            );
+            String::new()
+        }
+    }
 }
 
 /// `cargo build` of a `kind` artifact (`bin` or `cdylib`) with `extra` arguments, echoing
@@ -73,6 +121,12 @@ pub fn cargo_build_with(
     extra: &[&str],
 ) -> Result<BuildOutput> {
     cargo(cmd, root, "build", release, true, kind, extra)
+}
+
+/// `cargo test --no-run` with `extra` arguments, echoing compiler output: builds the tests
+/// for `rusty test`. Success has no diagnostics.
+pub fn cargo_test_build(cmd: Command, root: &Path, extra: &[&str]) -> Result<BuildOutput> {
+    cargo(cmd, root, "test", false, true, "test", extra)
 }
 
 /// `cargo` (or `$CARGO`).
@@ -201,7 +255,8 @@ fn cargo(
     let status = child.wait().map_err(|e| e.to_string())?;
     let captured = stderr_thread.join().unwrap_or_default();
     if status.success() {
-        if subcommand == "check" {
+        // `check` and `test --no-run` produce no app binary to hand back.
+        if subcommand == "check" || subcommand == "test" {
             return Ok(BuildOutput {
                 binary: None,
                 errors: String::new(),

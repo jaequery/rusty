@@ -5,9 +5,10 @@
 //! 2. `/_rusty/islands/rusty_islands-*` from `.rusty/islands/` (hashed island assets, cached forever),
 //! 3. `/_rusty/js/*` from `.rusty/js/` (the bundled `js/` entries; cached forever outside
 //!    `rusty dev`, where entry names carry no hash),
-//! 4. `/AGENTS.md` from the project root,
-//! 5. files in `public/` at `/`,
-//! 6. the app's routes. Pages with `<Suspense>` sections are sent with chunked
+//! 4. `/_rusty/images/*` from `.rusty/images/` (the image copies `rusty build` wrote, cached forever),
+//! 5. `/AGENTS.md` from the project root,
+//! 6. files in `public/` at `/`,
+//! 7. the app's routes (and `/_rusty/image`, the image optimizer). Pages with `<Suspense>` sections are sent with chunked
 //!    transfer encoding as they render (see [`App::handle_stream`]).
 
 use std::convert::Infallible;
@@ -78,8 +79,11 @@ impl ServeConfig {
 /// Runs `app` on the native server until Ctrl-C. Configured from the environment
 /// (see [`ServeConfig::from_env`]). Exits the process with status 1 if the server cannot start.
 pub fn run(app: App) {
-    if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
-        std::process::exit(healthcheck());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--healthcheck") => std::process::exit(healthcheck()),
+        Some("--prerender") | Some("--export") => std::process::exit(build_step(app, &args)),
+        _ => {}
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -96,6 +100,59 @@ pub fn run(app: App) {
     if let Err(err) = result {
         eprintln!("rusty: {err}");
         std::process::exit(1);
+    }
+}
+
+/// `<app binary> --prerender` and `<app binary> --export <dir> [--trailing-slash] [--host
+/// <host>]`, run by `rusty build` and `rusty build --static` (see [`crate::export`]). Prints
+/// one JSON report on stdout (`{"ok": bool, ...}`) and returns the exit code.
+fn build_step(app: App, args: &[String]) -> i32 {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("rusty: cannot start the tokio runtime: {e}");
+            return 1;
+        }
+    };
+    let root = match std::env::var("RUSTY_ROOT") {
+        Ok(r) => PathBuf::from(r),
+        Err(_) => std::env::current_dir().unwrap_or_default(),
+    };
+    #[cfg(feature = "db")]
+    if let Err(e) = migrate_on_start(&root) {
+        eprintln!("rusty: {e}");
+        return 1;
+    }
+    let report = runtime.block_on(async {
+        if args[0] == "--prerender" {
+            let done = crate::export::prerender(&app).await;
+            serde_json::json!({ "ok": true, "prerender": done })
+        } else {
+            let mut opts = crate::export::Options::new(&root);
+            let mut out = None;
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--trailing-slash" => opts.trailing_slash = true,
+                    "--host" => opts.host = rest.next().cloned().unwrap_or(opts.host),
+                    dir => out = Some(PathBuf::from(dir)),
+                }
+            }
+            let out = out.unwrap_or_else(|| root.join("dist"));
+            match crate::export::export(&app, &opts, &out).await {
+                Ok(report) => serde_json::json!({ "ok": true, "export": report }),
+                Err(problems) => serde_json::json!({ "ok": false, "problems": problems }),
+            }
+        }
+    });
+    println!("{report}");
+    if report["ok"] == true {
+        0
+    } else {
+        1
     }
 }
 
@@ -291,6 +348,13 @@ impl State {
                 cache = "public, max-age=31536000, immutable";
             }
             safe_join(&self.root.join(".rusty").join("js"), name)?
+        } else if let Some(name) = path
+            .strip_prefix(crate::image::IMAGES_URL_PREFIX)
+            .filter(|n| !n.starts_with("manifest"))
+        {
+            // The resized copies `rusty build` wrote: content-hashed names.
+            cache = "public, max-age=31536000, immutable";
+            safe_join(&self.root.join(".rusty").join("images"), name)?
         } else if path == "/AGENTS.md" {
             self.root.join("AGENTS.md")
         } else {

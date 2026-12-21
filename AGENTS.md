@@ -14,6 +14,7 @@ change framework behaviour, update that file too.
 crates/
   rusty/            runtime: View, escaping, Request/Response, App router, Manifest, error pages
     src/markdown.rs HTML → Markdown for `Accept: text/markdown`
+    src/hot.rs      dev-only template table for hot-patched `view!` markup, `POST /_rusty/dev/templates`
     src/native.rs   tokio + hyper server behind the `native` feature (default on; non-wasm32 only)
     src/workers.rs  Cloudflare Workers adapter behind the `workers` feature (wasm32 only)
     src/reactive.rs signals, memos, effects (thread-local arena, owners)
@@ -24,6 +25,9 @@ crates/
     src/nav.rs      client navigation: layout boundary markers, script injection, `/_rusty/nav.js`
     src/nav.js      the client navigation runtime (plain JS, served comment-stripped)
     src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
+    src/href.rs     `Href` (typed links: encoding, AttrValue/IntoView, `.locale()`), `FromRequest` (page args)
+    src/i18n.rs     `I18n` (locales from rusty.toml), prefix split/localize, detection (path → `rusty-locale`
+                    cookie → Accept-Language → default), the current-locale scope, plural rules, hreflang tags
     src/form.rs     forms: urlencoded/multipart parsing, body/file limits, `ActionResult`, `ActionData`,
                     `FieldErrors`, view helpers (`value`, `invalid`, `field_error`)
     src/csrf.rs     Server Action CSRF: Origin/Sec-Fetch-Site checks, signed `__Host-rusty-csrf` token,
@@ -34,28 +38,56 @@ crates/
     src/session.rs  `rusty::session`: `Session`, cookie store, `SessionStore` trait, `DbStore` (`rusty_sessions`)
     src/auth.rs     `rusty::auth::{hash_password, verify_password}` (Argon2id) behind the `auth` feature
     src/middleware.rs `Next`, `IntoNext`, `Middleware` (MATCHER), rewrite target checks
+    src/test/       `rusty::test` behind the `test` feature (native only): `TestApp` client (cookie jar, CSRF via
+                    `csrf::test_token`, redirects), `TestResponse` assertions, html.rs (tree + CSS selectors on the
+                    markdown tokenizer), snapshot.rs (`assert_snapshot!`, masking, diff); `test::db()` uses
+                    `db::testing` (a per-thread in-memory SQLite that `rusty::db::db()` returns)
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
-  rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs)
+    src/export.rs   `rusty::export` (not wasm32): `prerender` into the page cache, `render`/`export` static files
+    src/image/      `rusty::image`: `<Image>` (mod.rs: srcset/sizes, blur, `<picture>` of build copies, the
+                    `ImageInfo` table), serve.rs (`/_rusty/image` checks, remote allowlist, cache; Workers:
+                    Cloudflare Image Resizing or 307 to the original; OG response + `og_metadata`),
+                    codec.rs (feature `images`, native: decode/resize/AVIF/WebP/JPEG/PNG, `probe`, `variants`),
+                    og.rs (feature `og`: SVG → PNG with resvg + bundled Inter in crates/rusty/fonts/)
+  rusty-macros/     proc macros: view! (lowering in rusty-build/src/view.rs), #[component] (src/component.rs),
+                    #[island] (src/island.rs), href! (src/href.rs: reads the route table, RUSTY-E130..E132,
+                    `locale =`), t! (src/t.rs: reads rusty.toml + messages/*.toml through rusty-build, RUSTY-E151..E157)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
+    src/view.rs     the view! parser and lowering (shared by the macro and `rusty dev`), template keys,
+                    `diff` (which edits are literal-only)
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
-  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers],
-                    start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove
+    src/typed.rs    typed routes: the generated `routes` module, `rusty_routes.txt`, RUSTY-E133, the link lint
+    src/i18n.rs     `[i18n]` in rusty.toml (RUSTY-E150), messages/<locale>.toml catalogs (E151), app/<locale>/ (E156);
+                    shared with rusty-macros (`find_config` walks up, or `RUSTY_I18N_ROOT`)
+  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers|--static],
+                    start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove,
+                    test
+    src/hot.rs      `rusty dev` hot patches: source snapshots per build, `plan` (patches or why it rebuilds)
+    src/speed.rs    build speed: dev profile check, `mold -run`, Cranelift detection (`rusty doctor`)
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
+    src/test.rs     `rusty test [--json]`: `cargo test --no-run` (coded build errors), then `cargo test`; parses
+                    libtest output into diagnostics (`RUSTY-E140`, or the code the panic starts with)
     src/docker.rs   `rusty docker [--json]`: prints docker build/run for the generated Dockerfile
     src/esbuild.rs  the pinned esbuild (npm registry tarball, SHA-256 per platform, per-user cache)
     src/js.rs       bundles js/ entries into .rusty/js/ (+ manifest.json), parses esbuild errors (E105)
+    src/images.rs   `.rusty/images/`: sizes + blurred previews (dev, manifest.dev.json) and AVIF/WebP/JPEG
+                    copies (builds, manifest.json) of public/ images; `RUSTY_IMAGES` for rusty-build (E158)
     src/npm.rs      `rusty add` / `rusty remove`, lockfile-frozen installs; npm, pnpm or bun (E100, E101)
     templates/minimal/   the base starter project (every template starts from it), embedded by build.rs:
                          Hello World page, src/components.rs (starter components), Dockerfile, .dockerignore,
-                         the JS island demo (js/chart.ts, /chart, package.json + package-lock.json)
+                         the JS island demo (js/chart.ts, /chart, package.json + package-lock.json),
+                         the image demo (public/images/hero.jpg, /images) and app/opengraph_image.rs
     templates/blog/      overlay: content/posts/*.md, src/posts.rs, src/markdown.rs, /blog/[slug]
     templates/api-sqlite/  overlay: migrations/0001_init.sql, src/items.rs, app/api/items/ CRUD
+    templates/i18n/      overlay: rusty.toml (en, fr), messages/*.toml, app/ pages using t!, a language switcher
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
-scripts/check-templates.sh   CI: `rusty new` every template, build, serve, GET / = 200 plus per-template checks
-scripts/export-site.sh       exports site/ to static files in site/dist/ (committed): what Fredrin hosting serves
+scripts/check-templates.sh   CI: `rusty new` every template, build, `rusty test --json` (its tests/app.rs), serve,
+                             GET / = 200 plus per-template checks (i18n: `/` English, `/fr` French, the switcher
+                             links, cookie/Accept-Language)
+scripts/export-site.sh       `rusty build --static` of site/ into site/dist/ (committed): what Fredrin hosting serves
 bench/              Rusty vs Next.js on the same five pages (bench/rusty: own [workspace]; bench/next: pinned
                     Next.js); bench/run.sh → bench/results/latest.{json,md}, shown on /docs/benchmarks.
                     Manual only (`bench` workflow is workflow_dispatch); see bench/README.md
@@ -80,6 +112,15 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    list of string literals in the route syntax, checked at build time (`RUSTY-E112`).
    It also bakes in the `/llms.txt` index (`rusty_build::llms_txt`, plus `app/llms.txt`) and the route
    table (`rusty_build::routes_json`), so `rusty routes --json` and `/_rusty/routes.json` are identical.
+   Typed routes (`crates/rusty-build/src/typed.rs`): the same file ends with `pub mod routes` (one link fn
+   per page/API route, `home` for `/`, statics as modules, `[param]` → `impl Display`, `[...rest]` →
+   `impl IntoIterator`; a `XParams` struct per dynamic route implementing `rusty::FromRequest`), and
+   `generate` writes `$OUT_DIR/rusty_routes.txt` (`page|route <pattern>` per line). The `href!` proc macro
+   reads that table while the app compiles (through cargo's `OUT_DIR`, or `RUSTY_ROUTES_TABLE` for crates
+   without the build script, e.g. trybuild tests) and reports `RUSTY-E130` (no route, nearest suggested),
+   `RUSTY-E131` (missing/unknown param) and `RUSTY-E132`. Page and page-`metadata` arguments are built with
+   `rusty::FromRequest::from_request(req)?` (`&Request` or the route's params struct; another route's struct
+   is `RUSTY-E133` at build time). `rusty doctor` runs `rusty_build::lint_links` (`RUSTY-E134`, a warning).
 2. `rusty::routes!()` includes that file. `app()` returns a `rusty::App`.
 3. `App::handle(Request) -> Response` serves the framework files (`/llms.txt`, `/_rusty/*`), then runs the
    middleware when it `applies` (never for `/_rusty/*`; else no matcher or a matching pattern), then
@@ -134,6 +175,19 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    `RUSTY_DEV*` environment variables so pages can show what changed (`rusty::dev_status()`).
    Compiler errors become coded diagnostics (`RUSTY-E070` + file:line, `RUSTY-V0xx` from `view!`,
    routing codes from the build script); `--json` prints them as NDJSON events.
+   Hot patches (`crates/rusty-cli/src/hot.rs`, `crates/rusty/src/hot.rs`):
+   - In debug builds `view!` emits its static strings as an array read through
+     `__private::template(key, hash, &[..])`. The key is the canonical file plus the line and 0-based
+     column where the invocation ends (`Span::call_site().end()`, the same position `proc_macro2` gives
+     the CLI). Release builds get the plain code under `cfg(not(debug_assertions))`.
+   - Before each cargo build `rusty dev` snapshots `app/**.rs` and `src/**.rs` (not islands). An edit
+     batch made only of such files goes through `rusty_build::view::diff`. Tokens outside `view!` must
+     be identical, and each changed call must lower to the same code (statics as indices). The result
+     is posted with `RUSTY_DEV_TOKEN` and the CLI version.
+   - The app applies a patch only to defaults with the named hash (else `RUSTY-E115`, logged once).
+     It then bumps an epoch that drops older page-cache entries and updates `dev_status()`.
+   - Every other change rebuilds, and the reason is printed (`hot_skipped`). Each reload reports
+     `timing` (classify/build/patch/restart/first byte).
 6. `rusty doctor [--json]` (read-only: toolchain, Tailwind checksum, layout, `rusty_build::scan` for
    conflicts, `cargo check`) and `rusty routes [--json]` reuse the same scan and diagnostics.
 7. Islands: `#[island]` components live in the app's `src/islands.rs`. The same source is compiled
@@ -270,6 +324,82 @@ utilities, and fill it with the person's own content.
    - `nav.js` sends same-origin POST forms with `fetch` (`post()`): `aria-busy`/`data-pending`, redirects as
      soft navigations, re-renders swapped in place keeping scroll and focusing `[aria-invalid="true"]`.
 
+16. Static generation (`crates/rusty/src/export.rs`, `crates/rusty-cli/src/build.rs`):
+   - `rusty-build` finds `pub [async] fn generate_static_params()` in a dynamic `page.rs` (`find_static_params`;
+     `RUSTY-E120` when private, with arguments, in a static page or in `route.rs`) and generates
+     `static_paramsN` (`IntoStaticParams`: `Vec<Params>` or `Result<..>`) passed to `Page::with_static_params`.
+     Without `REVALIDATE`/`DYNAMIC` such a page also gets `Policy(None, ForceStatic)`. `RouteInfo.static_params`
+     and routes.json `"static_params": true` (only when set) record it.
+   - `rusty::run` answers `--prerender` and `--export <dir> [--trailing-slash] [--host h]` (one JSON line on
+     stdout, then exit) instead of serving. `rusty build` runs `--prerender` with `RUSTY_CACHE_DISK=.rusty/cache`
+     (cleared first; a set `RUSTY_CACHE_DISK` wins) and `PORT=0`; `rusty start` sets the same dir. A binary that
+     prints `rusty: ready on` (its main ignores the flag) is killed; prerender problems are warnings.
+   - Both go through `App::respond_static` (buffered, no CSRF token injection) and read
+     `RequestState.reads`, the first visitor-dependent thing the request did (`Request::header` except `host`,
+     `headers`, `cookie(s)`, `set_cookie`, `session`), prefixed `app/middleware.rs` when middleware did it.
+   - `export::render` renders every target in memory (`Site { pages, files, problems }`; `Content::Copy` for
+     `public/`, `.rusty/{globals.css,islands,js}` and `AGENTS.md`, written last like the native server's
+     precedence); `export::export` writes only when there is no problem (`RUSTY-E121` structural or a
+     visitor read, `RUSTY-E122` bad param sets, `RUSTY-E123` non-200, `RUSTY-E124` unsafe or unwritable `--out`).
+
+17. Test kit (`crates/rusty/src/test/`, feature `test`, `cfg(not(wasm32))`; `crates/rusty-cli/src/test.rs`):
+   - `rusty::test::app(app())` → `TestApp`; requests (`TestRequest`, `IntoFuture`) go through
+     `App::handle_stream(..).collect()` with `Host: localhost`, the jar's cookies, and for unsafe methods a CSRF
+     token minted by `csrf::test_token` (a real signed cookie + masked token; the `_rusty_csrf` field for
+     `.form`, `x-rusty-csrf` otherwise). It sets `RUSTY_SECRET` to `TEST_SECRET` when the process has none.
+     No async runtime inside: tests use `#[tokio::test]`.
+   - Assertion failures panic with `RUSTY-E142` (`#[track_caller]`, so the location is the test's line),
+     bad selectors `RUSTY-E143`, snapshots `RUSTY-E141`. `assert_snapshot!` names files
+     `tests/snapshots/<test file>__<fn>.snap.html` from the type name of a fn item defined in the macro.
+   - `test::db()` pushes an in-memory SQLite (migrations applied) on a thread-local stack in `db::testing`;
+     `db::db()` checks it first. Dropping the `TestDb` pops it.
+   - Templates ship `tests/app.rs` and get `{{rusty_test_dep}}` (`rusty` with `features = ["test"]`) plus
+     `tokio` under `[dev-dependencies]`.
+18. Internationalization (`crates/rusty/src/i18n.rs`, `crates/rusty-build/src/i18n.rs`, `crates/rusty-macros/src/t.rs`):
+   - `rusty-build` reads `[i18n]` from `rusty.toml` (`Scan.i18n`), checks it and every `messages/<locale>.toml`
+     (when `messages/` exists) and generates `.with_i18n(&I18n::new(..))`; routes.json gains an `i18n` key and
+     `/llms.txt` a Locales section.
+   - `App::respond_with` → `resolve_locale`: a leading locale segment is taken off `req.path` (`req.locale`,
+     `req.locale_in_path`), else `I18n::detect` (untracked cookie/header reads). `locale_redirect` answers `307`
+     for unprefixed GET/HEAD non-API URLs when `prefix_default`. Middleware and routing run inside
+     `i18n::WithLocale` (a thread-local `(config, locale)`); `render_shell` puts it in the `Registry` so `Scoped`
+     sets it for the shell, `<Suspense>` sections and background refreshes. Localized API URLs are 404s.
+   - Pages: `localize_document` sets `<html lang>` and injects `hreflang`/`og:locale`; unprefixed pages send
+     `Vary: Accept, Cookie, Accept-Language`. Page cache key `page:{html|md}:{locale}:{path}?{query}`;
+     `path_tag` strips the prefix. `export::urls` expands page targets per locale.
+   - Links: generated page link fns and `href!` call `finish_page` (current locale); `href!(.., locale = "fr")`
+     → `finish_page_in` (checked, `RUSTY-E157`); `Href::locale`.
+   - `t!` expands to a `match` on `i18n::locale_or(default)` holding every locale's `format!`, plural forms via
+     `i18n::plural`, and `include_bytes!` of the catalogs so edits rebuild. Under `hydrate` the current locale is
+     `<html lang>`.
+19. Images (`crates/rusty/src/image/`, `crates/rusty-cli/src/images.rs`):
+   - `view!` special-cases `<Image src alt ..>` into `rusty::Image::new(src, alt).width(..)..` (`RUSTY-V030`
+     without `src`/`alt`). It looks `src` up in the table the generated `app()` registers with
+     `App::with_images` (a process-wide `OnceLock`): intrinsic size, blur (8 px PNG data URL), content hash,
+     variants. With variants at the default quality it renders `<picture>` (AVIF, WebP `<source>`s, JPEG/PNG
+     `<img>`) of `/_rusty/images/<stem>.<hash8>.<w>.<ext>`; otherwise an `<img>` whose `srcset` points at
+     `/_rusty/image?url=&w=&q=&v=` (Next.js width rules: `sizes` → every allowed width, else 1x/2x).
+   - `App::respond_with` answers `GET/HEAD /_rusty/image` before `agent_file` and middleware
+     (`image::serve`). The query is checked on every target (`RUSTY-E160`: allowed width, 1–100 quality,
+     `public/` path without `..`/`//`/`/_rusty/`, or a remote URL matching `RUSTY_IMAGE_REMOTE_PATTERNS`).
+     Natively with feature `images` the bytes are read (or fetched with ureq, no redirects) and encoded on a
+     thread of their own (`cache::on_thread`), at most `RUSTY_IMAGE_CONCURRENCY` at once (`RUSTY-E163`),
+     with byte/pixel caps (`RUSTY-E162`); results go to `rusty::cache` under `image:<hash>:<w>:<q>:<class>`.
+     `v` matching the content hash makes the answer `immutable`. On Workers: `cf.image` with
+     `RUSTY_IMAGE_RESIZING=cloudflare`, else a `307` to the original (also natively without `images`).
+   - `rusty-cli` runs `images::prepare` before every app build (`project::cargo_build`, Workers'
+     `worker_build`): `rusty dev` writes `manifest.dev.json` (no copies), builds write `manifest.json` plus
+     the copies (every allowed width below the intrinsic one + the intrinsic width; reused by hash; stale
+     ones pruned). The path goes to `rusty-build` in `RUSTY_IMAGES` (fallback: `.rusty/images/manifest.json`),
+     which keeps only entries whose file is in `public/`. Native serves `/_rusty/images/*` (immutable), the
+     Workers build copies them to assets, `export::render` copies them to `_rusty/images/`.
+   - `opengraph_image.rs` (any folder but a catch-all, `RUSTY-E167`; `pub fn image`, `RUSTY-E166`; optional
+     `pub const SIZE`) becomes an API route `<folder>/opengraph-image` (`Route.og`) whose generated handler
+     calls `image::og_image_response` (feature `og`, else `501` `RUSTY-E165`): SVG → PNG, cached under
+     `og:<path>` with the `path:` tag of its page. Pages at and below the folder carry `Route.og_image`
+     and their `metaN` ends with `image::og_metadata` (fills params; keeps images the page set). The static
+     export writes a dynamic folder's image once per param set of the page beside it (`export::og_page`).
+
 ## Rules
 
 - Stable Rust only. Before every commit, run and pass:
@@ -295,8 +425,18 @@ utilities, and fill it with the person's own content.
   `rusty::form`, `ActionResult`, `#[action]`, the `_rusty_csrf` field, `x-rusty-csrf` header and
   `__Host-rusty-csrf` cookie, `RUSTY_MAX_BODY`/`RUSTY_MAX_FILE_SIZE`/`RUSTY_ALLOWED_ORIGINS`), the island
   component API (`use_state`, `use_effect`, `use_memo`, `use_ref`, `use_reducer`, `Deps`/`Mount`, `key=`),
-  and middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
-  `Request::matches`, the `middleware` key of `/_rusty/routes.json`). Change them deliberately and update
+  typed routes (the generated `routes` module and its naming, `XParams` structs, `href!`, `Href`,
+  `FromRequest`, `$OUT_DIR/rusty_routes.txt`, `RUSTY_ROUTES_TABLE`),
+  i18n (`rusty.toml` `[i18n]`, `messages/<locale>.toml`, `t!`, `I18n`, `Request::locale`, `Href::locale`,
+  the `rusty-locale` cookie, `/{locale}/…` URLs, `href!(.., locale =)`, the `i18n` key of routes.json),
+  middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
+  `Request::matches`, the `middleware` key of `/_rusty/routes.json`), the test kit (`rusty::test`,
+  `assert_snapshot!`, the snapshot file names and masks, `RUSTY_UPDATE_SNAPSHOTS`), and static generation
+  (`generate_static_params`, `Params`, `rusty::export`, the `--prerender`/`--export` binary flags,
+  `.rusty/cache`, `rusty build --static` and its file layout, `static_params` in routes.json), and images
+  (`Image`/`<Image>` props, `rusty::image::{ImageInfo, Variant, Format}`, `/_rusty/image` and its query,
+  `/_rusty/images/` + `.rusty/images/manifest.json`, `RUSTY_IMAGE_*`, `opengraph_image.rs` with `image`/`SIZE`
+  and its `/opengraph-image` URL). Change them deliberately and update
   both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx`/`RUSTY-E1xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
   and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).
@@ -311,12 +451,15 @@ utilities, and fill it with the person's own content.
   `rusty:submit` / `rusty:navigate` / `rusty:action` events, `aria-busy`/`data-pending` on pending forms, the
   `x-rusty-location` header and `window.rusty.{navigate,prefetch,render}`.
 - Public surfaces also include `/llms.txt`, the `/_rusty/routes.json` shape (`kind`: page/route/layout),
-  the `--json` outputs of `rusty build|dev|routes|doctor` and the diagnostic JSON shape.
+  the `--json` outputs of `rusty build|dev|routes|doctor|test` and the diagnostic JSON shape.
 - `rusty capture` must never copy content: no page text (only lengths), no downloaded images, logos or
   fonts, no cookies, and `robots.txt` is obeyed unless `--respect-robots=false`.
 - Never log cookie values, session data or secrets (`Cookie`, `Keys` and `Session` redact `Debug`). Secrets
   and signatures are compared in constant time.
 - `view!` output must stay escaped by default. `raw()` is the only escape hatch.
+- `view!` lowering lives in `rusty-build/src/view.rs` only: the macro and `rusty dev` must lower the
+  same way (hot patches carry statics the CLI lowered). Release codegen must not change because of hot
+  patching: keep the template table under `cfg(debug_assertions)`.
 - Spans matter: macro errors must point at the user's tokens (`quote_spanned!` with the input span).
 - Browser-only code goes behind `feature = "hydrate"`, never `target_arch = "wasm32"`: the Workers
   server is wasm32 too. Check it with
@@ -341,7 +484,14 @@ utilities, and fill it with the person's own content.
 
 ## Tests
 
+- `fixtures/app/tests/test_kit.rs`: `rusty::test` itself (requests, the jar across requests, forms with CSRF,
+  redirects, selectors, failure messages, snapshot masking and mismatches, a fresh DB per test; snapshots
+  in `fixtures/app/tests/snapshots/`). The first tests of `fixtures/app/tests/app.rs` use the kit too.
+  `crates/rusty/src/test/{html,snapshot}.rs` and `crates/rusty-cli/src/test.rs` have unit tests (selectors,
+  masking, diff, libtest parsing).
 - `crates/rusty/tests/view.rs`: the `view!` macro, components and escaping.
+- `crates/rusty/tests/href_ui.rs`: trybuild UI tests of `href!` (`tests/ui/href/`: a pass case and the
+  `RUSTY-E130..E132` errors against a fixed `routes.txt`); regenerate `.stderr` with `TRYBUILD=overwrite`.
 - `crates/rusty/tests/island.rs`: island prop serialization and markers, and the component model through
   `__private::TestIsland` (re-renders, batching, hooks and effects, keyed components, `RUSTY-H009/H010/H011`,
   signals still working). `crates/rusty/src/reconcile.rs`: the DOM diff on an in-memory DOM.
@@ -351,7 +501,8 @@ utilities, and fill it with the person's own content.
 - `crates/rusty/src/{metadata,stream}.rs`: metadata merging and `<head>` injection; markers, bot detection.
 - `fixtures/app/tests/app.rs`: generated routing end to end: static, dynamic, catch-all, groups, nested
   layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,
-  out-of-order, buffered, section errors; `app/stream/`), and the page cache (`app/cache/`, `app/api/cache/`:
+  out-of-order, buffered, section errors; `app/stream/`), typed links (`routes::…`, `href!` and
+  `SlugParams`/`RestParams` pages in `app/blog/`, `app/docs/`), and the page cache (`app/cache/`, `app/api/cache/`:
   miss, hit, stale, path and tag revalidation, personal and credentialed requests, force-dynamic, sections),
   and cookies and sessions in their own test binaries (they set `RUSTY_SECRET` etc. for the process):
   `tests/cookies.rs` (`app/cookies/`, `app/session/`, `app/api/cookies/`: parsing, several `Set-Cookie`
@@ -362,16 +513,29 @@ utilities, and fill it with the person's own content.
   cookies, redirect, rewrite, respond, matcher, the session-gated `/admin`, the page cache, streaming,
   framework files skipped), and client navigation (`nav_*`: layout boundary markers,
   the script on every page and `/_rusty/nav.js`, buffered `x-rusty-nav` requests with their `<head>`).
+  Static generation has its own binary, `tests/static_export.rs` (`app/static/`, `app/api/feed.json/`:
+  sync and async `generate_static_params`, prerender then `HIT`, the export file tree, every `RUSTY-E121` refusal).
+  Locales have their own binaries, `tests/i18n.rs` (`rusty.toml`, `messages/`, `app/intl/`: prefixed routing,
+  detection order, `t!`, links, hreflang, the cache per locale, sections, llms.txt) and `tests/i18n_prefixed.rs`
+  (`prefix_default` redirects); `crates/rusty/tests/i18n_ui.rs` is the trybuild UI test of `t!` errors (`tests/ui/t/`).
   Forms and Server Actions have their own binary, `tests/actions.rs` (`app/actions/`: parsing, multipart
   uploads, 413s, 303, 422 re-render, named actions, CSRF rejections and acceptance, cached pages).
+- Images: `crates/rusty/src/image/` unit tests (srcset widths, query checks, remote patterns, codecs, OG
+  rendering), `crates/rusty/tests/image.rs` (`<Image>` markup, `<picture>` of variants),
+  `fixtures/app/tests/images.rs` (`app/images/`, `app/static/[slug]/opengraph_image.rs`, `public/images/`: the
+  endpoint's formats, refusals and cache headers, OG PNG + metadata + cache), `crates/rusty-cli/src/images.rs`
+  (manifests, copies, reuse, pruning), `crates/rusty-build` (OG routes, `E156`/`E157`, the image table).
 - `crates/rusty/src/nav.rs`: boundary hashing and script injection. The client runtime is checked in a real
   browser: `.claude/skills/verify-app/features/navigation.md`.
 - `crates/rusty/src/markdown.rs`: HTML → Markdown.
 - `crates/rusty-build/src/{lib,errors}.rs`: scanning, coded errors and the error index.
 - `crates/rusty-cli/src/{new,dev,diag,doctor,routes}.rs`: the template contents (every code documented),
   change classification, diagnostics parsing, doctor checks and the routes table.
+- Hot patches: `crates/rusty-cli/src/hot.rs` (literal-only vs code, mixed, islands, new files, nested
+  `view!`), `crates/rusty-cli/src/speed.rs` (dev profile), and `fixtures/app/tests/hot.rs` (its own
+  binary: the macro's keys match `diff`'s, the endpoint's token/version/hash checks, patched output).
 - `scripts/check-templates.sh` (CI job `templates`): every template builds and serves `/`, the blog post
-  and 404, the api-sqlite create/list round-trip, and `--healthcheck`.
+  and 404, the blog's `rusty build --static --trailing-slash` export served by `python3 -m http.server`, the api-sqlite create/list round-trip, and `--healthcheck`.
 
 To see a change in a real app, follow `.claude/skills/verify-app/SKILL.md` (build the CLI, `rusty new`
 in a temp directory, `rusty dev`, then curl or take a screenshot). Islands need a real browser:

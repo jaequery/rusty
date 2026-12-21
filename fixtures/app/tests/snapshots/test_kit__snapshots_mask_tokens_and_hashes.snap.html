@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>
+Fixture
+</title>
+<meta name="description" content="A fixture app">
+<link rel="alternate" hreflang="en" href="/actions">
+<link rel="alternate" hreflang="fr" href="/fr/actions">
+<link rel="alternate" hreflang="x-default" href="/actions">
+<meta property="og:locale" content="en">
+<meta property="og:locale:alternate" content="fr">
+</head>
+<body data-layout="root">
+<!--rusty-layout:app/layout.rs:[hash]-->
+<main>
+<h1>
+Items
+</h1>
+<p class="message">
+</p>
+<form method="post">
+<input type="hidden" name="_rusty_csrf" value="[csrf]">
+<input name="title" value="" aria-invalid="false">
+<input type="checkbox" name="urgent">
+<button>
+Add
+</button>
+</form>
+<form method="post" action="?/upload" enctype="multipart/form-data">
+<input type="hidden" name="_rusty_csrf" value="[csrf]">
+<input type="file" name="pic">
+</form>
+<form method="get" action="/actions">
+<input name="q">
+</form>
+<form method="post" action="https://elsewhere.example/collect">
+<input name="x">
+</form>
+</main>
+<!--/rusty-layout:app/layout.rs:[hash]-->
+<script type="module" src="/_rusty/nav.js?v=[hash]" data-rusty-nav></script>
+</body>
+</html>

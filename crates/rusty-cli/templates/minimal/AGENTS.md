@@ -24,6 +24,7 @@ from the `{{template}}` template (see [Templates](#templates)).
 | `rusty db add-sessions` | Adds a migration creating the `rusty_sessions` table, for `RUSTY_SESSION_STORE=db` (see "Cookies and sessions"). |
 | `rusty docker [--json]` | Prints the `docker build` and `docker run` commands for this project's `Dockerfile` (runs nothing). See "Docker". |
 | `rusty new <name> --template T` | Creates a project from `minimal` (default), `blog` or `api-sqlite`. See "Templates". |
+| `rusty test [--json]` | Runs `cargo test` (the tests in `tests/`, written with `rusty::test`) and reports each failure as a coded diagnostic with its file and line (`RUSTY-E130`..`RUSTY-E132`). Arguments go to `cargo test`: `rusty test home_page`. `--json` prints one event per line: `building`, `build`, `test` (`name`, `ok`, `diagnostics`), `done`. See "Testing". |
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
@@ -49,6 +50,7 @@ src/islands.rs            interactive components (#[island]); also compiled to W
 src/welcome.rs            components for the welcome page (minimal template; delete when you replace it)
 public/                   static files served at / (public/favicon.svg → /favicon.svg)
 build.rs                  generates the route table from app/ on every build
+tests/app.rs              example tests (`rusty test`); snapshots go to tests/snapshots/ (commit them)
 migrations/               plain SQL migrations (0001_init.sql, ...), when the app has a database
 content/posts/            Markdown posts (blog template)
 Dockerfile                multi-stage image for the native server; .dockerignore beside it
@@ -1019,8 +1021,54 @@ pub fn page() -> View {
 - Start every route file with `use rusty::prelude::*;`.
 - Keep pages thin: load data, then render. Put reusable markup in `#[component]`s under `src/`.
 - Never use `raw()` with user input.
-- After a change, check it with `curl` (or the browser) while `rusty dev` runs, and fix every
-  compiler warning.
+- After a change, add or update a test in `tests/` (see "Testing") and run `rusty test`; check the
+  page with `curl` (or the browser) while `rusty dev` runs, and fix every compiler warning.
+
+## Testing
+
+`rusty::test` (the `test` feature, already in `[dev-dependencies]`) sends requests to the app in process:
+no server, no port, microseconds per request, through the real routes, layouts, middleware and actions.
+Write a test for every page, API route and action you add or change, then run `rusty test` (or
+`rusty test --json`) and fix every failure before you finish.
+
+```rust
+// tests/app.rs
+use rusty::test;
+use {{crate_ident}}::app;
+
+#[tokio::test]
+async fn about_page() {
+    let app = test::app(app());
+    let res = app.get("/about").await;
+    res.assert_status(200).assert_contains("About us");
+    assert_eq!(res.select("main h1").text(), "About us");
+    rusty::assert_snapshot!(res);
+}
+```
+
+- Requests: `app.get(uri)`, `post`, `put`, `patch`, `delete`, `head`, `request(Method, uri)`, refined with
+  `.json(&v)`, `.form(&[("k", "v")])`, `.body(..)`, `.header(k, v)`, `.cookie(k, v)` (this request only),
+  `.follow_redirects()`, `.without_csrf()`, then `.await`ed. Streamed pages are collected in full.
+- One `test::app(app())` is one visitor: its cookie jar keeps `Set-Cookie`s (sessions, logins) across
+  requests (`app.cookie(name)`, `app.set_cookie`, `app.clear_cookies()`). Posts carry a valid CSRF token
+  (the `_rusty_csrf` field for forms, `x-rusty-csrf` otherwise), so Server Actions work without loading the
+  page first; `.without_csrf()` checks the `403`. `test::app` sets a test `RUSTY_SECRET` when none is set.
+  Requests carry `Host: localhost`; `.host("shop.example")` on the client for production cookie names.
+- Responses (`TestResponse`, derefs to `Response`): `assert_status`, `assert_header`, `assert_contains`,
+  `assert_not_contains`, `assert_redirect` (chainable), `json::<T>()`, `text()`, `markdown()`,
+  `redirects()`, and `select(css)`: `text()`, `texts()`, `attr(name)`, `attrs(name)`, `html()`, `len()`,
+  `exists()`, `assert_count(n)`, `assert_text(s)`. Selectors: tag, `*`, `#id`, `.class`, `[attr]`,
+  `[attr=v]` (`~=`, `^=`, `$=`, `*=`), `:first-child`, `:last-child`, ` `, `>`, `+`, `~`, `,`
+  (`RUSTY-E133` for others). Failures are `RUSTY-E132` with the page's text, the closest match or an
+  outline of the page.
+- Snapshots: `rusty::assert_snapshot!(res)` (or `assert_snapshot!("name", value)`) compares normalized
+  HTML (one tag per line; CSRF tokens, hashed assets, layout hashes and the build id masked) with
+  `tests/snapshots/<file>__<test>.snap.html`. The first run writes it (under `CI` it fails instead);
+  commit it. A difference fails with `RUSTY-E131` and a diff; when the change is intended, run
+  `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` and commit the updated files.
+- Database (feature `db`): `let db = rusty::test::db();` at the start of a test gives it a fresh in-memory
+  SQLite with `migrations/` applied; `rusty::db::db()` returns it on the test's thread while `db` lives,
+  so tests never share rows. Keep `#[tokio::test]` (one thread per test).
 
 ## Error codes
 
@@ -1544,7 +1592,7 @@ A response header could not be set. Fix: `set_response_header` takes a header-to
 
 #### RUSTY-E130
 
-A test failed. Fix: read the panic message and the file:line it names; run `rusty test -- <name>` to rerun one test.
+A test failed. Fix: read the panic message and the file:line it names; run `rusty test <name>` to rerun only the tests whose name contains it.
 
 #### RUSTY-E131
 

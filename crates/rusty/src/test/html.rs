@@ -164,6 +164,9 @@ impl Document {
                 if name == "script" || name == "style" || name == "template" {
                     return;
                 }
+                if name == "br" {
+                    out.push('\n');
+                }
                 for &c in &self.nodes[id].children {
                     self.collect_text(c, out);
                 }
@@ -380,7 +383,8 @@ fn parse_complex(input: &str) -> Result<Complex, String> {
         let c = chars[i];
         if c.is_whitespace() || matches!(c, '>' | '+' | '~') {
             let mut comb = Combinator::Descendant;
-            while i < chars.len() && (chars[i].is_whitespace() || matches!(chars[i], '>' | '+' | '~'))
+            while i < chars.len()
+                && (chars[i].is_whitespace() || matches!(chars[i], '>' | '+' | '~'))
             {
                 match chars[i] {
                     '>' => comb = Combinator::Child,
@@ -391,7 +395,9 @@ fn parse_complex(input: &str) -> Result<Complex, String> {
                 i += 1;
             }
             if out.is_empty() || i >= chars.len() {
-                return Err(format!("a combinator needs a selector on both sides in `{input}`"));
+                return Err(format!(
+                    "a combinator needs a selector on both sides in `{input}`"
+                ));
             }
             pending = comb;
             continue;
@@ -485,7 +491,9 @@ fn parse_attr(body: &str, input: &str) -> Result<(String, AttrOp), String> {
     };
     let raw = body[eq + 1..].trim();
     let value = match raw.chars().next() {
-        Some(q @ ('"' | '\'')) if raw.len() >= 2 && raw.ends_with(q) => raw[1..raw.len() - 1].to_string(),
+        Some(q @ ('"' | '\'')) if raw.len() >= 2 && raw.ends_with(q) => {
+            raw[1..raw.len() - 1].to_string()
+        }
         _ => raw.to_string(),
     };
     let op = match op {
@@ -561,12 +569,13 @@ fn matches_complex(doc: &Document, id: usize, parts: &[(Combinator, Compound)]) 
         return true;
     }
     let ancestors = || {
-        std::iter::successors(doc.nodes[id].parent, |&p| doc.nodes[p].parent)
-            .filter(|&p| p != 0)
+        std::iter::successors(doc.nodes[id].parent, |&p| doc.nodes[p].parent).filter(|&p| p != 0)
     };
     match comb {
         Combinator::Descendant => ancestors().any(|a| matches_complex(doc, a, rest)),
-        Combinator::Child => ancestors().next().is_some_and(|p| matches_complex(doc, p, rest)),
+        Combinator::Child => ancestors()
+            .next()
+            .is_some_and(|p| matches_complex(doc, p, rest)),
         Combinator::Adjacent => doc
             .prev_elements(id)
             .next()
@@ -622,7 +631,9 @@ mod tests {
 
     #[test]
     fn rejects_what_it_does_not_support() {
-        assert!(Selector::parse("li:nth-child(2)").unwrap_err().contains(":nth-child"));
+        assert!(Selector::parse("li:nth-child(2)")
+            .unwrap_err()
+            .contains(":nth-child"));
         assert!(Selector::parse("a,").is_err());
         assert!(Selector::parse("> a").is_err());
         assert!(Selector::parse("[x").is_err());

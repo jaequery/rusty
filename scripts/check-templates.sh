@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# For every starter template: `rusty new`, `cargo build`, start the app binary and
+# For every starter template: `rusty new`, `cargo build`, `rusty test` (its example tests),
+# start the app binary and
 # require GET / = 200, plus a per-template check (blog post and 404, api-sqlite
 # create + list round-trip, `--healthcheck`). For minimal, also `rusty build` (npm ci from
 # the lockfile, the pinned esbuild, hashed JS bundles) and the release binary must serve
@@ -32,6 +33,10 @@ for t in "${TEMPLATES[@]}"; do
   "$RUSTY" new "t-$t" --template "$t" > /dev/null
   cd "t-$t"
   cargo build -q
+  # The template's example tests (tests/app.rs, rusty::test), as `rusty test --json` reports them.
+  "$RUSTY" test --json > test.json 2> test.log || { cat test.json; tail -n 30 test.log >&2; fail "rusty test"; }
+  grep -q '"event":"done".*"ok":true' test.json || fail "rusty test reported no passing run"
+  echo "rusty test: $(grep -c '"event":"test"' test.json) tests passed"
   PORT=$((PORT + 1))
   URL="http://127.0.0.1:$PORT"
   # Form actions check their CSRF token against a cookie signed with RUSTY_SECRET.

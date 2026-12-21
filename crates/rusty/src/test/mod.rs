@@ -184,7 +184,7 @@ impl TestApp {
             let expired = parts.any(|attr| {
                 let attr = attr.trim().to_ascii_lowercase();
                 attr.strip_prefix("max-age=")
-                    .is_some_and(|n| n.trim().parse::<i64>().map_or(false, |n| n <= 0))
+                    .is_some_and(|n| n.trim().parse::<i64>().is_ok_and(|n| n <= 0))
                     || attr.ends_with("1970 00:00:00 gmt")
             });
             jar.retain(|(k, _)| k != name);
@@ -210,8 +210,12 @@ impl TestApp {
     fn csrf_token(&self) -> Option<String> {
         #[cfg(feature = "sessions")]
         {
-            let (name, minted, masked) =
-                crate::csrf::test_token(&self.host, |name| lock(&self.jar).iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()))?;
+            let (name, minted, masked) = crate::csrf::test_token(&self.host, |name| {
+                lock(&self.jar)
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            })?;
             if let Some(value) = minted {
                 self.set_cookie(name, &value);
             }
@@ -256,7 +260,8 @@ impl<'a> TestRequest<'a> {
 
     /// A JSON body (`content-type: application/json`).
     pub fn json<T: Serialize + ?Sized>(mut self, value: &T) -> Self {
-        self.body = serde_json::to_vec(value).expect("[RUSTY-E132] the JSON body does not serialize");
+        self.body =
+            serde_json::to_vec(value).expect("[RUSTY-E132] the JSON body does not serialize");
         self.form = None;
         self.set_content_type("application/json")
     }
@@ -508,7 +513,7 @@ impl TestResponse {
             self.fail(&format!(
                 "expected status {status}, got {}{location}\n  body: {}",
                 self.status(),
-                excerpt(&self.text(), 600)
+                self.body_excerpt()
             ));
         }
         self
@@ -522,7 +527,13 @@ impl TestResponse {
             let got = if got.is_empty() {
                 "it is not set".to_string()
             } else {
-                format!("got {}", got.iter().map(|v| format!("`{v}`")).collect::<Vec<_>>().join(", "))
+                format!(
+                    "got {}",
+                    got.iter()
+                        .map(|v| format!("`{v}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             };
             self.fail(&format!("expected header `{name}: {value}`, {got}"));
         }
@@ -568,6 +579,18 @@ impl TestResponse {
         self
     }
 
+    /// The body for a failure message: HTML pages as Markdown (their text, without `<head>`).
+    fn body_excerpt(&self) -> String {
+        let html = self
+            .header("content-type")
+            .is_some_and(|t| t.starts_with("text/html"));
+        if html {
+            excerpt(&self.markdown(), 600)
+        } else {
+            excerpt(&self.text(), 600)
+        }
+    }
+
     #[track_caller]
     fn fail(&self, message: &str) -> ! {
         panic!("[RUSTY-E132] {}: {message}", self.label)
@@ -585,7 +608,9 @@ pub struct Selection {
 
 impl std::fmt::Debug for Selection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(self.ids.iter().map(|&id| self.doc.outer_html(id))).finish()
+        f.debug_list()
+            .entries(self.ids.iter().map(|&id| self.doc.outer_html(id)))
+            .finish()
     }
 }
 
@@ -699,7 +724,11 @@ impl Selection {
 fn excerpt(s: &str, max: usize) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if one.chars().count() > max {
-        format!("{}… ({} bytes)", one.chars().take(max).collect::<String>(), s.len())
+        format!(
+            "{}… ({} bytes)",
+            one.chars().take(max).collect::<String>(),
+            s.len()
+        )
     } else if one.is_empty() {
         "(empty)".into()
     } else {

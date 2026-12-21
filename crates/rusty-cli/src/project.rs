@@ -75,6 +75,12 @@ pub fn cargo_build_with(
     cargo(cmd, root, "build", release, true, kind, extra)
 }
 
+/// `cargo test --no-run` with `extra` arguments, echoing compiler output: builds the tests
+/// for `rusty test`. Success has no diagnostics.
+pub fn cargo_test_build(cmd: Command, root: &Path, extra: &[&str]) -> Result<BuildOutput> {
+    cargo(cmd, root, "test", false, true, "test", extra)
+}
+
 /// `cargo` (or `$CARGO`).
 pub fn cargo_command() -> Command {
     Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))

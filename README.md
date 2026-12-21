@@ -47,6 +47,7 @@ pub async fn page(req: &Request) -> View {
 | `rusty dev [--port 3000] [--json]` | dev server with live reload and an error overlay; `--json` prints NDJSON events |
 | `rusty build [--json]` | minified CSS, island WASM and a release binary; `--json` reports coded diagnostics |
 | `rusty start [--port 3000]` | run the release binary |
+| `rusty test [--json]` | `cargo test` with failures as coded diagnostics; tests use `rusty::test` (in-process requests, CSS selectors, snapshots, a fresh database per test) |
 | `rusty routes [--json]` | the route table (`--json` = `/_rusty/routes.json`) |
 | `rusty doctor [--json]` | read-only health check; exit 0 or 1 |
 | `rusty capture <url> [--json]` | save a site's look (screenshots, layout outline, design tokens, Tailwind `@theme`) to `design/refs/<domain>/`; needs Chrome or Chromium |
@@ -62,7 +63,7 @@ Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/
 
 | Crate | |
 |---|---|
-| `crates/rusty` | runtime: views, routing, requests and responses, islands and signals, the native server (`native`), the browser runtime (`hydrate`), the Workers adapter (`workers`) and `rusty::db` (`db`) |
+| `crates/rusty` | runtime: views, routing, requests and responses, islands and signals, the native server (`native`), the browser runtime (`hydrate`), the Workers adapter (`workers`), `rusty::db` (`db`) and the test kit `rusty::test` (`test`) |
 | `crates/rusty-macros` | `view!`, `#[component]` and `#[island]` |
 | `crates/rusty-build` | build-time route codegen from `app/` |
 | `crates/rusty-cli` | the `rusty` binary and the embedded templates (`minimal` base, `blog` and `api-sqlite` overlays) |

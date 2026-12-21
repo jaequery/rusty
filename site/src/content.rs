@@ -49,6 +49,7 @@ pub const DOCS: &[Doc] = &[
     doc!("js-islands", "Core", "JS islands and npm", "Browser npm packages with rusty add, bundled by a pinned esbuild and mounted with <JsIsland>."),
     doc!("styling", "Build", "Styling with Tailwind", "Tailwind v4 through the pinned standalone CLI: tokens, fonts, the desk: breakpoint and matching a site's look."),
     doc!("database", "Build", "Database", "rusty::db: one async API over SQLite natively and Cloudflare D1 on Workers, with plain SQL migrations."),
+    doc!("testing", "Build", "Testing", "rusty::test: in-process requests with a cookie jar and CSRF, assertions, CSS selectors, snapshots, a fresh database per test, and rusty test."),
     doc!("deploying", "Build", "Deploying", "Ship to Fredrin hosting on Cloudflare Workers, or run the native server in Docker."),
     doc!("agent-tooling", "Agents", "Agent tooling", "AGENTS.md, /llms.txt, /_rusty/routes.json, Markdown responses, rusty doctor --json and coded diagnostics."),
     doc!("error-index", "Agents", "Error index", "Every RUSTY-* error code with what it means and how to fix it."),

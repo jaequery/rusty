@@ -59,10 +59,12 @@ pub fn run(json: bool, args: &[String]) -> Result {
     no_run.extend(&cargo_args);
     let mut cmd = project::cargo_command();
     cmd.current_dir(&root).env("RUSTY_ROOT", &root);
-    let build = project::cargo_build_with(cmd, &root, false, "test", &no_run)?;
+    let build = project::cargo_test_build(cmd, &root, &no_run)?;
     if !build.diagnostics.is_empty() {
         if json {
-            emit(json!({"event": "build", "ok": false, "diagnostics": diag::to_json(&build.diagnostics)}));
+            emit(
+                json!({"event": "build", "ok": false, "diagnostics": diag::to_json(&build.diagnostics)}),
+            );
             return Err(String::new());
         }
         let n = build.diagnostics.len();
@@ -134,13 +136,16 @@ fn run_tests(root: &Path, args: &[String], json: bool) -> Result<Report> {
         // Not a terminal, but make sure: colors would end up in the messages.
         cmd.env("CARGO_TERM_COLOR", "never");
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("[RUSTY-E021] cannot run cargo: {e}. Install Rust from https://rustup.rs"))?;
+    let mut child = cmd.spawn().map_err(|e| {
+        format!("[RUSTY-E021] cannot run cargo: {e}. Install Rust from https://rustup.rs")
+    })?;
     let stderr = child.stderr.take().expect("piped stderr");
     let echo_err = std::thread::spawn(move || {
         let mut captured = String::new();
-        for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+        for line in BufReader::new(stderr)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
             if !json {
                 eprintln!("{line}");
             }
@@ -151,7 +156,10 @@ fn run_tests(root: &Path, args: &[String], json: bool) -> Result<Report> {
     });
     let mut out = String::new();
     let stdout = child.stdout.take().expect("piped stdout");
-    for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
+    for line in BufReader::new(stdout)
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
         if !json {
             println!("{line}");
         }
@@ -329,8 +337,17 @@ test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; 
         assert_eq!(name, "snapshot_of_about");
         assert_eq!(snap.code, "RUSTY-E131");
         assert_eq!(snap.location().as_deref(), Some("tests/app.rs:21:5"));
-        assert!(snap.message.starts_with("snapshot_of_about: snapshot tests/snapshots/"), "{}", snap.message);
-        assert!(snap.message.ends_with("  - <h1>\n  + <h2>"), "{}", snap.message);
+        assert!(
+            snap.message
+                .starts_with("snapshot_of_about: snapshot tests/snapshots/"),
+            "{}",
+            snap.message
+        );
+        assert!(
+            snap.message.ends_with("  - <h1>\n  + <h2>"),
+            "{}",
+            snap.message
+        );
         let (name, plain) = &report.failures[1];
         assert_eq!(name, "api::create");
         assert_eq!(plain.code, "RUSTY-E130");

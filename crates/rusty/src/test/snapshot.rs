@@ -70,7 +70,10 @@ pub fn normalize_html(html: &str) -> String {
     let mut rest = masked.as_str();
     // Raw text (`<script>`, `<style>`) is kept as is.
     while !rest.is_empty() {
-        let lower_start = rest.get(..8).map(str::to_ascii_lowercase).unwrap_or_default();
+        let lower_start = rest
+            .get(..8)
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
         let raw_end = if lower_start.starts_with("<script") {
             Some("</script>")
         } else if lower_start.starts_with("<style") {
@@ -115,7 +118,9 @@ pub fn normalize_html(html: &str) -> String {
 
 /// Masks CSRF tokens, hashed `/_rusty/` asset names, layout hashes and the build id.
 pub fn mask(text: &str) -> String {
-    let mut s = mask_after(text, "name=\"_rusty_csrf\" value=\"", "\"", |_| "[csrf]".into());
+    let mut s = mask_after(text, "name=\"_rusty_csrf\" value=\"", "\"", |_| {
+        "[csrf]".into()
+    });
     s = mask_after(&s, "/_rusty/nav.js?v=", "\"", |_| "[hash]".into());
     for marker in ["<!--rusty-layout:", "<!--/rusty-layout:"] {
         s = mask_after(&s, marker, "-->", |inner| match inner.rsplit_once(':') {
@@ -199,7 +204,13 @@ thread_local! {
 /// What [`assert_snapshot!`](crate::assert_snapshot) calls.
 #[doc(hidden)]
 #[track_caller]
-pub fn assert(manifest_dir: &str, source_file: &str, name: Option<&str>, anchor: &str, value: &dyn Snapshot) {
+pub fn assert(
+    manifest_dir: &str,
+    source_file: &str,
+    name: Option<&str>,
+    anchor: &str,
+    value: &dyn Snapshot,
+) {
     let stem = Path::new(source_file)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -224,7 +235,13 @@ pub fn assert(manifest_dir: &str, source_file: &str, name: Option<&str>, anchor:
     };
     let file_name: String = base
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let path = PathBuf::from(manifest_dir)
         .join("tests")
@@ -255,7 +272,8 @@ pub fn assert(manifest_dir: &str, source_file: &str, name: Option<&str>, anchor:
             }
         }
         Err(_) => {
-            let in_ci = std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "false" && v != "0");
+            let in_ci =
+                std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "false" && v != "0");
             if in_ci && !update {
                 panic!(
                     "[RUSTY-E131] snapshot {shown} does not exist; run the tests with RUSTY_UPDATE_SNAPSHOTS=1 and commit it"
@@ -336,6 +354,12 @@ pub fn diff(expected: &str, actual: &str) -> String {
     out.join("\n")
 }
 
+/// The type name of a fn item: how [`assert_snapshot!`](crate::assert_snapshot) finds the test's name.
+#[doc(hidden)]
+pub fn type_name_of<T>(_: T) -> &'static str {
+    std::any::type_name::<T>()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,8 +375,14 @@ mod tests {
             "<!--/rusty-layout:app/layout.rs:9f86d081884c7d65-->"
         );
         let m = mask(html);
-        assert!(m.contains("<!--rusty-layout:app/layout.rs:[hash]-->"), "{m}");
-        assert!(m.contains("<!--/rusty-layout:app/layout.rs:[hash]-->"), "{m}");
+        assert!(
+            m.contains("<!--rusty-layout:app/layout.rs:[hash]-->"),
+            "{m}"
+        );
+        assert!(
+            m.contains("<!--/rusty-layout:app/layout.rs:[hash]-->"),
+            "{m}"
+        );
         assert!(m.contains("value=\"[csrf]\""), "{m}");
         assert!(m.contains("nav.js?v=[hash]\""), "{m}");
         assert!(m.contains("/_rusty/js/chart-[hash].js\""), "{m}");
@@ -385,10 +415,4 @@ mod tests {
         let d = diff("a\nb\nc\nd\ne\nf\ng", "a\nb\nc\nD\ne\nf\ng");
         assert_eq!(d, "  …\n    b\n    c\n  - d\n  + D\n    e\n    f\n  …");
     }
-}
-
-/// The type name of a fn item: how [`assert_snapshot!`](crate::assert_snapshot) finds the test's name.
-#[doc(hidden)]
-pub fn type_name_of<T>(_: T) -> &'static str {
-    std::any::type_name::<T>()
 }

@@ -47,7 +47,10 @@ async fn static_route_renders_inside_root_layout() {
         html.starts_with("<!DOCTYPE html><html lang=\"en\">"),
         "{html}"
     );
-    assert_eq!(res.select("body").attr("data-layout").as_deref(), Some("root"));
+    assert_eq!(
+        res.select("body").attr("data-layout").as_deref(),
+        Some("root")
+    );
     res.select("body > h1:first-child").assert_text("Home");
     // The page renders the real route table.
     let routes = res.select("li").texts();
@@ -86,7 +89,9 @@ async fn static_segment_beats_dynamic_and_trailing_slash_matches() {
 #[tokio::test]
 async fn catch_all_and_route_groups() {
     let app = client();
-    app.get("/docs/a/b").await.assert_contains("<p>docs: a/b</p>");
+    app.get("/docs/a/b")
+        .await
+        .assert_contains("<p>docs: a/b</p>");
     app.get("/about")
         .await
         .assert_status(200)
@@ -133,7 +138,10 @@ async fn api_get_returns_json() {
 #[tokio::test]
 async fn api_post_parses_json_and_reports_bad_input() {
     let app = client();
-    let ok = app.post("/api/hello").json(&rusty::json!({ "name": "rusty" })).await;
+    let ok = app
+        .post("/api/hello")
+        .json(&rusty::json!({ "name": "rusty" }))
+        .await;
     ok.assert_status(200);
     assert_eq!(ok.text(), r#"{"created":"rusty"}"#);
 

@@ -31,6 +31,7 @@ Every doc is also served as Markdown: request its URL with `Accept: text/markdow
 - [Islands](/docs/islands): interactive components compiled to WebAssembly (in progress)
 - [Styling with Tailwind](/docs/styling): Tailwind v4 through the pinned standalone CLI, tokens, fonts, rusty capture
 - [Database](/docs/database): rusty::db over SQLite natively and Cloudflare D1 on Workers, with SQL migrations
+- [Testing](/docs/testing): rusty::test in-process requests (cookie jar, CSRF, redirects), assertions, CSS selectors, assert_snapshot!, test::db(), rusty test --json
 - [Deploying](/docs/deploying): Fredrin hosting on Cloudflare Workers, the native server and Docker
 - [Agent tooling](/docs/agent-tooling): AGENTS.md, /llms.txt, /_rusty/routes.json, Markdown responses, rusty doctor --json
 - [Error index](/docs/error-index): every RUSTY-* error code with what it means and how to fix it

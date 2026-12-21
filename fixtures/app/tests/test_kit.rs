@@ -19,9 +19,14 @@ async fn get_with_assertions_and_selectors() {
         res.select("[data-layout]").attrs("data-layout"),
         ["root", "blog"]
     );
-    res.select("body > div[data-layout=blog] h2").assert_count(1);
+    res.select("body > div[data-layout=blog] h2")
+        .assert_count(1);
     assert!(res.select("table").is_empty());
-    assert!(res.markdown().contains("## Post hello world"), "{}", res.markdown());
+    assert!(
+        res.markdown().contains("## Post hello world"),
+        "{}",
+        res.markdown()
+    );
 }
 
 #[tokio::test]
@@ -44,7 +49,10 @@ async fn json_apis_and_request_builders() {
         created.json::<rusty::serde_json::Value>(),
         rusty::serde_json::json!({ "created": "rusty" })
     );
-    app.post("/api/hello").body("not json").await.assert_status(400);
+    app.post("/api/hello")
+        .body("not json")
+        .await
+        .assert_status(400);
     app.delete("/api/posts/42").await.assert_status(202);
     app.put("/api/posts/42").await.assert_status(405);
 }
@@ -52,12 +60,22 @@ async fn json_apis_and_request_builders() {
 #[tokio::test]
 async fn the_cookie_jar_keeps_the_session_across_requests() {
     let app = test::app(app());
-    app.get("/session").await.assert_contains("visits 1 new true");
-    assert!(app.cookie_names().iter().any(|n| n.contains("rusty-session")));
-    app.get("/session").await.assert_contains("visits 2 new false");
+    app.get("/session")
+        .await
+        .assert_contains("visits 1 new true");
+    assert!(app
+        .cookie_names()
+        .iter()
+        .any(|n| n.contains("rusty-session")));
+    app.get("/session")
+        .await
+        .assert_contains("visits 2 new false");
     // Another client is another visitor, unless a request carries the cookie.
     let other = test::app(rusty_fixture_app::app());
-    other.get("/session").await.assert_contains("visits 1 new true");
+    other
+        .get("/session")
+        .await
+        .assert_contains("visits 1 new true");
     let name = "__Host-rusty-session";
     let value = app.cookie(name).expect("the session cookie is in the jar");
     other
@@ -66,7 +84,9 @@ async fn the_cookie_jar_keeps_the_session_across_requests() {
         .await
         .assert_contains("visits 3 new false");
     app.clear_cookies();
-    app.get("/session").await.assert_contains("visits 1 new true");
+    app.get("/session")
+        .await
+        .assert_contains("visits 1 new true");
 }
 
 #[tokio::test]
@@ -93,7 +113,10 @@ async fn forms_get_a_csrf_token_and_redirects_can_be_followed() {
         "Give it a title"
     );
     assert_eq!(
-        invalid.select("input[name=title]").attr("aria-invalid").as_deref(),
+        invalid
+            .select("input[name=title]")
+            .attr("aria-invalid")
+            .as_deref(),
         Some("true")
     );
 
@@ -119,7 +142,11 @@ async fn streamed_pages_are_collected_in_full() {
     let app = test::app(app());
     let res = app.get("/stream").await;
     res.assert_status(200).assert_contains("</html>");
-    assert!(!res.text().contains("<!--rusty:suspense:"), "{}", res.text());
+    assert!(
+        !res.text().contains("<!--rusty:suspense:"),
+        "{}",
+        res.text()
+    );
 }
 
 #[tokio::test]
@@ -127,9 +154,15 @@ async fn snapshots_mask_tokens_and_hashes() {
     let app = test::app(app());
     let res = app.get("/actions").await;
     let text = rusty::test::Snapshot::snapshot_text(&res);
-    assert!(text.contains("name=\"_rusty_csrf\" value=\"[csrf]\""), "{text}");
+    assert!(
+        text.contains("name=\"_rusty_csrf\" value=\"[csrf]\""),
+        "{text}"
+    );
     assert!(text.contains("/_rusty/nav.js?v=[hash]\""), "{text}");
-    assert!(text.contains("<!--rusty-layout:app/layout.rs:[hash]-->"), "{text}");
+    assert!(
+        text.contains("<!--rusty-layout:app/layout.rs:[hash]-->"),
+        "{text}"
+    );
     // Masked values make two renders identical, so the snapshot is stable.
     assert_eq!(
         text,
@@ -144,7 +177,10 @@ fn snapshot_mismatches_fail_with_a_diff() {
     if std::env::var_os("RUSTY_UPDATE_SNAPSHOTS").is_some() {
         return;
     }
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots/test_kit__mismatch.snap.html");
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/snapshots/test_kit__mismatch.snap.html"
+    );
     std::fs::create_dir_all(std::path::Path::new(file).parent().unwrap()).unwrap();
     std::fs::write(file, "<main>\n<h1>\nOriginal\n</h1>\n</main>\n").unwrap();
     rusty::assert_snapshot!("mismatch", "<main><h1>Original</h1></main>");
@@ -152,7 +188,12 @@ fn snapshot_mismatches_fail_with_a_diff() {
     let err = std::panic::catch_unwind(|| rusty::assert_snapshot!("mismatch", html))
         .expect_err("a different page must not match");
     let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(msg.starts_with("[RUSTY-E131] snapshot tests/snapshots/test_kit__mismatch.snap.html does not match"), "{msg}");
+    assert!(
+        msg.starts_with(
+            "[RUSTY-E131] snapshot tests/snapshots/test_kit__mismatch.snap.html does not match"
+        ),
+        "{msg}"
+    );
     assert!(msg.contains("  - Original\n  + Changed"), "{msg}");
     assert!(msg.contains("RUSTY_UPDATE_SNAPSHOTS=1"), "{msg}");
 }
@@ -170,15 +211,24 @@ fn failed_assertions_say_what_differs() {
     let msg = failure(|r| {
         r.assert_status(200);
     });
-    assert!(msg.starts_with("[RUSTY-E132] GET /nope: expected status 200, got 404"), "{msg}");
+    assert!(
+        msg.starts_with("[RUSTY-E132] GET /nope: expected status 200, got 404"),
+        "{msg}"
+    );
     let msg = failure(|r| {
         r.assert_contains("Nothing at /nowhere");
     });
-    assert!(msg.contains("the body has `Nothing at /no` but then differs"), "{msg}");
+    assert!(
+        msg.contains("the body has `Nothing at /no` but then differs"),
+        "{msg}"
+    );
     let msg = failure(|r| {
         r.select("article h1").text();
     });
-    assert!(msg.contains("no element matches `article h1`; the page has:"), "{msg}");
+    assert!(
+        msg.contains("no element matches `article h1`; the page has:"),
+        "{msg}"
+    );
     assert!(msg.contains("h1.nf"), "{msg}");
     let msg = failure(|r| {
         r.select("h1").assert_text("Found");
@@ -216,5 +266,11 @@ async fn each_test_gets_a_fresh_database() {
     .join()
     .unwrap();
     assert_eq!(other, "[]");
-    assert_eq!(app.get("/api/notes").await.json::<Vec<rusty::serde_json::Value>>().len(), 1);
+    assert_eq!(
+        app.get("/api/notes")
+            .await
+            .json::<Vec<rusty::serde_json::Value>>()
+            .len(),
+        1
+    );
 }

@@ -80,3 +80,54 @@ pub fn island(attr: TokenStream, item: TokenStream) -> TokenStream {
         Err(err) => err.to_compile_error().into(),
     }
 }
+
+/// Marks a `page.rs` function as a named Server Action: `POST ?/create` (or a
+/// `_action=create` field) runs `#[action] pub async fn create(req: &Request) -> ActionResult`.
+/// The page's plain `pub async fn action(..)` needs no attribute.
+///
+/// `#[action(csrf = false)]` lets cross-site posts in (a webhook); every other action
+/// refuses them. `rusty-build` reads the attribute; the function is left as written.
+#[proc_macro_attribute]
+pub fn action(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let attr = proc_macro2::TokenStream::from(attr);
+    if let Err(err) = check_action_args(attr) {
+        let mut out = err.to_compile_error();
+        out.extend(proc_macro2::TokenStream::from(item));
+        return out.into();
+    }
+    match syn::parse::<syn::ItemFn>(item.clone()) {
+        Ok(_) => item,
+        Err(err) => syn::Error::new(
+            err.span(),
+            "[RUSTY-V020] #[action] goes on a `pub fn` (or `pub async fn`) in page.rs",
+        )
+        .to_compile_error()
+        .into(),
+    }
+}
+
+/// `#[action]` takes nothing or `csrf = true|false`.
+fn check_action_args(attr: proc_macro2::TokenStream) -> syn::Result<()> {
+    if attr.is_empty() {
+        return Ok(());
+    }
+    let span = attr.clone().into_iter().next().map(|t| t.span());
+    let bad = || {
+        syn::Error::new(
+            span.unwrap_or_else(proc_macro2::Span::call_site),
+            "[RUSTY-V020] #[action] takes no arguments or `csrf = false`",
+        )
+    };
+    let meta: syn::MetaNameValue = syn::parse2(attr).map_err(|_| bad())?;
+    let is_bool = matches!(
+        &meta.value,
+        syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Bool(_), .. })
+    );
+    if !meta.path.is_ident("csrf") || !is_bool {
+        return Err(syn::Error::new_spanned(
+            &meta,
+            "[RUSTY-V020] #[action] takes no arguments or `csrf = false`",
+        ));
+    }
+    Ok(())
+}

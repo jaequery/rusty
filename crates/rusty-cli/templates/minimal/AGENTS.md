@@ -25,7 +25,7 @@ from the `{{template}}` template (see [Templates](#templates)).
 | `rusty db add-sessions` | Adds a migration creating the `rusty_sessions` table, for `RUSTY_SESSION_STORE=db` (see "Cookies and sessions"). |
 | `rusty docker [--json]` | Prints the `docker build` and `docker run` commands for this project's `Dockerfile` (runs nothing). See "Docker". |
 | `rusty new <name> --template T` | Creates a project from `minimal` (default), `blog` or `api-sqlite`. See "Templates". |
-| `rusty test [--json]` | Runs `cargo test` (the tests in `tests/`, written with `rusty::test`) and reports each failure as a coded diagnostic with its file and line (`RUSTY-E130`..`RUSTY-E132`). Arguments go to `cargo test`: `rusty test home_page`. `--json` prints one event per line: `building`, `build`, `test` (`name`, `ok`, `diagnostics`), `done`. See "Testing". |
+| `rusty test [--json]` | Runs `cargo test` (the tests in `tests/`, written with `rusty::test`) and reports each failure as a coded diagnostic with its file and line (`RUSTY-E140`..`RUSTY-E142`). Arguments go to `cargo test`: `rusty test home_page`. `--json` prints one event per line: `building`, `build`, `test` (`name`, `ok`, `diagnostics`), `done`. See "Testing". |
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
@@ -69,7 +69,7 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 |---|---|
 | `app/page.rs` | `/` |
 | `app/about/page.rs` | `/about` |
-| `app/blog/[slug]/page.rs` | `/blog/:slug`. Read it with `req.param("slug")`. |
+| `app/blog/[slug]/page.rs` | `/blog/:slug`. Read it with `req.param("slug")` or take `routes::blog::SlugParams`. |
 | `app/docs/[...rest]/page.rs` | `/docs/*rest`: one or more segments, joined with `/`. |
 | `app/(marketing)/pricing/page.rs` | `/pricing`. `(group)` folders are not part of the URL. |
 | `app/_lib/...` | not routed (folders starting with `_` are private) |
@@ -84,6 +84,48 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 - A folder has either a `page.rs` or a `route.rs`, never both.
 - Files in `public/` are served before routes.
 
+## Links (typed routes)
+
+Never write internal links as strings. The build generates a `routes` module from `app/` (a crate-level
+`crate::routes`, so do not name your own module `routes`), and `href!` checks a path against the same
+table at compile time. A moved or deleted page, a typo or a missing parameter fails the build with a
+`RUSTY-E12x` code and the nearest route.
+
+```rust
+use crate::routes;
+
+routes::home()                                   // "/"
+routes::about()                                  // "/about" (groups like `(marketing)` are left out)
+routes::blog()                                   // "/blog"
+routes::blog::slug(&post.slug)                   // "/blog/hello%20world": values are percent-encoded
+routes::docs::rest(&["guide", "intro"])          // "/docs/guide/intro" (`[...rest]` takes a list)
+routes::api::items::id(42)                       // API routes too
+routes::blog::slug("x").query("page", 2).fragment("top")   // "/blog/x?page=2#top"
+
+href!("/about")                                  // checked: RUSTY-E130 if no route matches
+href!("/blog/[slug]", slug = post.slug)          // a value for every `[param]` (RUSTY-E131)
+href!("/blog/[slug]", slug)                      // shorthand for `slug = slug`
+href!("/docs/[...rest]", rest = &parts)
+href!("/search", query = [("q", term)], fragment = "results")
+href!("/blog/hello#comments")                    // a concrete path is checked too
+```
+
+Each item names the route: `routes::<static segments>::<last segment>`, `home` for `/`, `-` becomes `_`.
+Both return `rusty::Href`: use it as an attribute (`<a href={routes::about()}>`), as text, with `Display`, or
+convert it with `.into()` / `&href` for `String`/`&str` APIs (`Next::Redirect(routes::login().into())`,
+`ActionResult::redirect(routes::home())`, `Response::redirect(&routes::home())`).
+
+A dynamic route also gets a params struct (`routes::blog::SlugParams { slug }`, `routes::docs::RestParams { rest: Vec<String> }`,
+values decoded). A page or its `metadata` may take it instead of `req: &Request`:
+
+```rust
+use crate::routes::blog::SlugParams;
+pub async fn page(params: SlugParams) -> Result<View> { .. }          // or page(req: &Request, params: SlugParams)
+```
+
+Taking the struct of another route fails the build (`RUSTY-E133`). `params.href()` links back to the page.
+`rusty doctor` warns (`RUSTY-E134`) about `href="/…"` strings in `view!` that match no route or public file.
+
 ## Function signatures
 
 Each file exports one public function. It may be `async`. The build checks the signatures and fails with a
@@ -94,6 +136,8 @@ Each file exports one public function. It may be `async`. The build checks the s
 pub fn page() -> View
 pub fn page(req: &Request) -> View
 pub async fn page(req: &Request) -> Result<View>     // `?` works; Err renders error.rs
+pub fn page(params: routes::blog::SlugParams) -> View   // this route's params struct (see "Links")
+pub fn page(req: &Request, params: routes::blog::SlugParams) -> View
 
 // layout.rs: one of
 pub fn layout(children: View) -> View
@@ -1114,12 +1158,12 @@ async fn about_page() {
   `redirects()`, and `select(css)`: `text()`, `texts()`, `attr(name)`, `attrs(name)`, `html()`, `len()`,
   `exists()`, `assert_count(n)`, `assert_text(s)`. Selectors: tag, `*`, `#id`, `.class`, `[attr]`,
   `[attr=v]` (`~=`, `^=`, `$=`, `*=`), `:first-child`, `:last-child`, ` `, `>`, `+`, `~`, `,`
-  (`RUSTY-E133` for others). Failures are `RUSTY-E132` with the page's text, the closest match or an
+  (`RUSTY-E143` for others). Failures are `RUSTY-E142` with the page's text, the closest match or an
   outline of the page.
 - Snapshots: `rusty::assert_snapshot!(res)` (or `assert_snapshot!("name", value)`) compares normalized
   HTML (one tag per line; CSRF tokens, hashed assets, layout hashes and the build id masked) with
   `tests/snapshots/<file>__<test>.snap.html`. The first run writes it (under `CI` it fails instead);
-  commit it. A difference fails with `RUSTY-E131` and a diff; when the change is intended, run
+  commit it. A difference fails with `RUSTY-E141` and a diff; when the change is intended, run
   `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` and commit the updated files.
 - Database (feature `db`): `let db = rusty::test::db();` at the start of a test gives it a fresh in-memory
   SQLite with `migrations/` applied; `rusty::db::db()` returns it on the test's thread while `db` lives,
@@ -1180,9 +1224,11 @@ The most common:
 | `RUSTY-E120` | `generate_static_params` is not `pub`, takes arguments, or sits in a static page or `route.rs` |
 | `RUSTY-E121` | `rusty build --static`: a route cannot be a file (each one is listed with why) |
 | `RUSTY-E122` | a `generate_static_params` param set does not fit the route, or the function failed |
-| `RUSTY-E130` | a test failed (`rusty test`) |
-| `RUSTY-E131` | a snapshot in `tests/snapshots/` does not match |
-| `RUSTY-E132` | a `rusty::test` response assertion failed |
+| `RUSTY-E130` | `href!` to a path no route matches (names the nearest route); `RUSTY-E131` a missing or unknown parameter |
+| `RUSTY-E134` | `rusty doctor`: an `href="/…"` string that matches no route (a warning) |
+| `RUSTY-E140` | a test failed (`rusty test`) |
+| `RUSTY-E141` | a snapshot in `tests/snapshots/` does not match |
+| `RUSTY-E142` | a `rusty::test` response assertion failed |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -1669,17 +1715,37 @@ A page did not answer 200 while prerendering or exporting. Fix: render the URL w
 The static export could not write its output folder. Fix: pass an output folder of its own (`--out dist`), not the project root or a source folder, and check that it is writable.
 #### RUSTY-E130
 
-A test failed. Fix: read the panic message and the file:line it names; run `rusty test <name>` to rerun only the tests whose name contains it.
+href! links to no route. Fix: fix the path to match a folder in app/ (the error names the nearest route), or add the page; `rusty routes` lists them.
 
 #### RUSTY-E131
 
-A snapshot does not match. Fix: if the new output is right, run `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` and commit tests/snapshots/; otherwise fix the page.
+href! is missing a parameter or has an unknown one. Fix: give a value for every `[param]` in the path (`href!("/blog/[slug]", slug = post.slug)`) and nothing else besides `query =` and `fragment =`.
 
 #### RUSTY-E132
 
-A response assertion failed. Fix: compare the expected and actual values in the message; `res.text()` prints the whole body.
+Invalid href! call. Fix: write `href!("/path")` or `href!("/blog/[slug]", slug = value)` with a string literal starting with `/`, in a crate whose build.rs calls `rusty_build::generate()`. `href!` does not work inside `src/islands.rs` (the browser build has no route table); pass links to islands as props.
 
 #### RUSTY-E133
+
+A page takes the params struct of another route. Fix: take the struct generated for this page's own route (`crate::routes::blog::SlugParams` for app/blog/[slug]/page.rs), or `req: &Request`.
+
+#### RUSTY-E134
+
+A link string matches no route (a `rusty doctor` warning). Fix: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere.
+
+#### RUSTY-E140
+
+A test failed. Fix: read the panic message and the file:line it names; run `rusty test <name>` to rerun only the tests whose name contains it.
+
+#### RUSTY-E141
+
+A snapshot does not match. Fix: if the new output is right, run `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` and commit tests/snapshots/; otherwise fix the page.
+
+#### RUSTY-E142
+
+A response assertion failed. Fix: compare the expected and actual values in the message; `res.text()` prints the whole body.
+
+#### RUSTY-E143
 
 Invalid CSS selector. Fix: use tags, `#id`, `.class`, `[attr]`, `[attr=value]`, `:first-child`, `:last-child`, ` `, `>`, `+`, `~` and `,`; select a list and index it instead of `:nth-child`.
 

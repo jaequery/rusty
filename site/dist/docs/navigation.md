@@ -58,6 +58,8 @@ Rusty apps navigate like a single-page app by default. Clicking a same-site link
 4. The client keeps every layout both pages share and replaces what is below the deepest one. It updates `<title>`, the `metadata()` tags (description, canonical, Open Graph…) and `<html lang>`, then pushes the URL.
 5. It scrolls to the top (or to the `#fragment`), moves focus to `<main>`, and announces the new title to screen readers. Browsers with View Transitions animate the swap, unless the visitor prefers reduced motion.
 
+Build internal links with `href!` or the generated `routes` module (see [Routing](/docs/routing#typed-links)): they are checked at compile time, so a soft navigation never lands on a 404 because a page moved.
+
 ## Layouts that stay
 
 Each layout's children are wrapped in two comment markers:

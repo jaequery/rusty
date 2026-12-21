@@ -25,10 +25,10 @@
 //! * `POST`/`PUT`/`PATCH`/`DELETE` carry a valid CSRF token for Server Actions, the way a
 //!   page of the app would post (`.without_csrf()` to test the refusal). [`app`] sets a
 //!   fixed test `RUSTY_SECRET` for the process when none is set.
-//! * [`TestResponse`] has assertions with readable failures (`RUSTY-E132`), CSS selector
+//! * [`TestResponse`] has assertions with readable failures (`RUSTY-E142`), CSS selector
 //!   queries ([`TestResponse::select`]), [`TestResponse::json`] and
 //!   [`TestResponse::markdown`]; [`assert_snapshot!`](crate::assert_snapshot) compares
-//!   normalized HTML with `tests/snapshots/` (`RUSTY-E131`).
+//!   normalized HTML with `tests/snapshots/` (`RUSTY-E141`).
 //! * With feature `db`, [`db()`] gives the test a fresh in-memory SQLite database with
 //!   `migrations/` applied, which `rusty::db::db()` returns on the test's thread.
 //!
@@ -261,7 +261,7 @@ impl<'a> TestRequest<'a> {
     /// A JSON body (`content-type: application/json`).
     pub fn json<T: Serialize + ?Sized>(mut self, value: &T) -> Self {
         self.body =
-            serde_json::to_vec(value).expect("[RUSTY-E132] the JSON body does not serialize");
+            serde_json::to_vec(value).expect("[RUSTY-E142] the JSON body does not serialize");
         self.form = None;
         self.set_content_type("application/json")
     }
@@ -356,7 +356,7 @@ impl<'a> TestRequest<'a> {
             };
             if redirects.len() >= MAX_REDIRECTS {
                 panic!(
-                    "[RUSTY-E132] {label}: more than {MAX_REDIRECTS} redirects (last to `{next}`); is there a redirect loop?\n  redirects: {}",
+                    "[RUSTY-E142] {label}: more than {MAX_REDIRECTS} redirects (last to `{next}`); is there a redirect loop?\n  redirects: {}",
                     redirects.join(" -> ")
                 );
             }
@@ -472,7 +472,7 @@ impl TestResponse {
         self.response
     }
 
-    /// The body parsed as JSON; panics (`RUSTY-E132`) when it does not parse as `T`.
+    /// The body parsed as JSON; panics (`RUSTY-E142`) when it does not parse as `T`.
     pub fn json<T: DeserializeOwned>(&self) -> T {
         serde_json::from_slice(self.response.body_bytes()).unwrap_or_else(|e| {
             self.fail(&format!(
@@ -487,11 +487,11 @@ impl TestResponse {
         crate::markdown::html_to_markdown(&self.text())
     }
 
-    /// The elements matching a CSS selector (see [`Selection`]). Panics with `RUSTY-E133`
+    /// The elements matching a CSS selector (see [`Selection`]). Panics with `RUSTY-E143`
     /// when the selector is not supported.
     pub fn select(&self, selector: &str) -> Selection {
         let parsed = html::Selector::parse(selector)
-            .unwrap_or_else(|e| panic!("[RUSTY-E133] invalid CSS selector `{selector}`: {e}"));
+            .unwrap_or_else(|e| panic!("[RUSTY-E143] invalid CSS selector `{selector}`: {e}"));
         let doc = Arc::new(html::Document::parse(&self.text()));
         let ids = doc.select(&parsed);
         Selection {
@@ -502,7 +502,7 @@ impl TestResponse {
         }
     }
 
-    /// Panics (`RUSTY-E132`) unless the status is `status`.
+    /// Panics (`RUSTY-E142`) unless the status is `status`.
     #[track_caller]
     pub fn assert_status(&self, status: u16) -> &Self {
         if self.status() != status {
@@ -519,7 +519,7 @@ impl TestResponse {
         self
     }
 
-    /// Panics (`RUSTY-E132`) unless the header `name` is `value`.
+    /// Panics (`RUSTY-E142`) unless the header `name` is `value`.
     #[track_caller]
     pub fn assert_header(&self, name: &str, value: &str) -> &Self {
         let got = self.response.header_values(name);
@@ -540,7 +540,7 @@ impl TestResponse {
         self
     }
 
-    /// Panics (`RUSTY-E132`) unless the body contains `needle`.
+    /// Panics (`RUSTY-E142`) unless the body contains `needle`.
     #[track_caller]
     pub fn assert_contains(&self, needle: &str) -> &Self {
         let body = self.text();
@@ -553,7 +553,7 @@ impl TestResponse {
         self
     }
 
-    /// Panics (`RUSTY-E132`) if the body contains `needle`.
+    /// Panics (`RUSTY-E142`) if the body contains `needle`.
     #[track_caller]
     pub fn assert_not_contains(&self, needle: &str) -> &Self {
         let body = self.text();
@@ -566,7 +566,7 @@ impl TestResponse {
         self
     }
 
-    /// Panics (`RUSTY-E132`) unless the response redirects (`3xx`) to `location`.
+    /// Panics (`RUSTY-E142`) unless the response redirects (`3xx`) to `location`.
     #[track_caller]
     pub fn assert_redirect(&self, location: &str) -> &Self {
         if !(300..400).contains(&self.status()) || self.header("location") != Some(location) {
@@ -593,7 +593,7 @@ impl TestResponse {
 
     #[track_caller]
     fn fail(&self, message: &str) -> ! {
-        panic!("[RUSTY-E132] {}: {message}", self.label)
+        panic!("[RUSTY-E142] {}: {message}", self.label)
     }
 }
 
@@ -630,7 +630,7 @@ impl Selection {
         !self.ids.is_empty()
     }
 
-    /// The first match's text, whitespace collapsed. Panics (`RUSTY-E132`) when nothing
+    /// The first match's text, whitespace collapsed. Panics (`RUSTY-E142`) when nothing
     /// matched, listing the page's elements.
     #[track_caller]
     pub fn text(&self) -> String {
@@ -668,12 +668,12 @@ impl Selection {
         self.doc.inner_html(self.first())
     }
 
-    /// Panics (`RUSTY-E132`) unless exactly `count` elements matched.
+    /// Panics (`RUSTY-E142`) unless exactly `count` elements matched.
     #[track_caller]
     pub fn assert_count(&self, count: usize) -> &Self {
         if self.len() != count {
             panic!(
-                "[RUSTY-E132] {}: expected {count} element(s) matching `{}`, found {}{}",
+                "[RUSTY-E142] {}: expected {count} element(s) matching `{}`, found {}{}",
                 self.label,
                 self.selector,
                 self.len(),
@@ -683,13 +683,13 @@ impl Selection {
         self
     }
 
-    /// Panics (`RUSTY-E132`, with a diff) unless the first match's text is `expected`.
+    /// Panics (`RUSTY-E142`, with a diff) unless the first match's text is `expected`.
     #[track_caller]
     pub fn assert_text(&self, expected: &str) -> &Self {
         let got = self.text();
         if got != expected {
             panic!(
-                "[RUSTY-E132] {}: the text of `{}` differs\n{}",
+                "[RUSTY-E142] {}: the text of `{}` differs\n{}",
                 self.label,
                 self.selector,
                 snapshot::diff(expected, &got)
@@ -703,7 +703,7 @@ impl Selection {
         match self.ids.first() {
             Some(&id) => id,
             None => panic!(
-                "[RUSTY-E132] {}: no element matches `{}`; the page has:\n{}",
+                "[RUSTY-E142] {}: no element matches `{}`; the page has:\n{}",
                 self.label,
                 self.selector,
                 self.doc.outline(40)

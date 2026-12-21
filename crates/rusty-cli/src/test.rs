@@ -2,8 +2,8 @@
 //! `cargo test`, and reports every failure as a coded diagnostic.
 //!
 //! A compile error is reported like `rusty dev` does (`RUSTY-E070` with file:line, `view!`
-//! codes, routing codes). A failed test becomes `RUSTY-E130`, or the code its panic message
-//! starts with (`RUSTY-E131` snapshot, `RUSTY-E132` response assertion, ...), with the
+//! codes, routing codes). A failed test becomes `RUSTY-E140`, or the code its panic message
+//! starts with (`RUSTY-E141` snapshot, `RUSTY-E142` response assertion, ...), with the
 //! panic's file:line.
 //!
 //! With `--json`, one JSON object per line, diagnostics in the `rusty dev --json` shape:
@@ -118,7 +118,7 @@ pub fn run(json: bool, args: &[String]) -> Result {
         eprintln!("rusty test: `{name}` failed\n{}\n", d.human());
     }
     Err(format!(
-        "[RUSTY-E130] {failed} test{} failed, {passed} passed",
+        "[RUSTY-E140] {failed} test{} failed, {passed} passed",
         if failed == 1 { "" } else { "s" }
     ))
 }
@@ -179,7 +179,7 @@ fn run_tests(root: &Path, args: &[String], json: bool) -> Result<Report> {
             .unwrap_or("see the cargo test output");
         report.failures.push((
             "cargo test".into(),
-            Diagnostic::from_message(&format!("[RUSTY-E130] cargo test failed: {first}")),
+            Diagnostic::from_message(&format!("[RUSTY-E140] cargo test failed: {first}")),
         ));
     }
     Ok(report)
@@ -259,7 +259,7 @@ fn failure(name: &str, lines: &[&str]) -> Diagnostic {
     };
     let mut d = Diagnostic::from_message(&message);
     if rusty_build::errors::find_code(&message).is_none() {
-        d.code = "RUSTY-E130".into();
+        d.code = "RUSTY-E140".into();
     }
     d.message = format!("{name}: {}", d.message);
     if let Some(location) = location {
@@ -295,7 +295,7 @@ failures:
 rusty: some log line
 
 thread 'snapshot_of_about' (13115) panicked at tests/app.rs:21:5:
-[RUSTY-E131] snapshot tests/snapshots/app__snapshot_of_about.snap.html does not match (- snapshot, + now):
+[RUSTY-E141] snapshot tests/snapshots/app__snapshot_of_about.snap.html does not match (- snapshot, + now):
   - <h1>
   + <h2>
 note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
@@ -335,7 +335,7 @@ test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; 
         assert_eq!(report.failures.len(), 2);
         let (name, snap) = &report.failures[0];
         assert_eq!(name, "snapshot_of_about");
-        assert_eq!(snap.code, "RUSTY-E131");
+        assert_eq!(snap.code, "RUSTY-E141");
         assert_eq!(snap.location().as_deref(), Some("tests/app.rs:21:5"));
         assert!(
             snap.message
@@ -350,7 +350,7 @@ test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; 
         );
         let (name, plain) = &report.failures[1];
         assert_eq!(name, "api::create");
-        assert_eq!(plain.code, "RUSTY-E130");
+        assert_eq!(plain.code, "RUSTY-E140");
         assert_eq!(plain.location().as_deref(), Some("tests/app.rs:40:9"));
         assert_eq!(
             plain.message,
@@ -358,7 +358,7 @@ test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; 
         );
         // The JSON shape is the one `rusty dev --json` uses.
         let j = plain.to_json();
-        assert_eq!(j["docs"], "AGENTS.md#rusty-e130");
+        assert_eq!(j["docs"], "AGENTS.md#rusty-e140");
         assert_eq!(j["line"], 40);
         assert!(!j["hint"].as_str().unwrap().is_empty());
     }

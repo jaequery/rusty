@@ -7,7 +7,7 @@
 //! `/_rusty/nav.js`, layout boundary hashes and `RUSTY_BUILD_ID` (`[build-id]`).
 //!
 //! A missing snapshot is written on first run (and fails under `CI`); a different one
-//! fails with `RUSTY-E131` and a line diff. `RUSTY_UPDATE_SNAPSHOTS=1` rewrites them.
+//! fails with `RUSTY-E141` and a line diff. `RUSTY_UPDATE_SNAPSHOTS=1` rewrites them.
 
 use std::path::{Path, PathBuf};
 
@@ -254,7 +254,7 @@ pub fn assert(
             let _ = std::fs::create_dir_all(dir);
         }
         std::fs::write(path, &actual).unwrap_or_else(|e| {
-            panic!("[RUSTY-E131] cannot write snapshot {}: {e}", path.display())
+            panic!("[RUSTY-E141] cannot write snapshot {}: {e}", path.display())
         });
     };
     let shown = display_path(manifest_dir, &path);
@@ -266,7 +266,7 @@ pub fn assert(
                 eprintln!("rusty: updated snapshot {shown}");
             } else {
                 panic!(
-                    "[RUSTY-E131] snapshot {shown} does not match (- snapshot, + now):\n{}\n  run with RUSTY_UPDATE_SNAPSHOTS=1 to accept the new output",
+                    "[RUSTY-E141] snapshot {shown} does not match (- snapshot, + now):\n{}\n  run with RUSTY_UPDATE_SNAPSHOTS=1 to accept the new output",
                     diff(&expected, &actual)
                 );
             }
@@ -276,7 +276,7 @@ pub fn assert(
                 std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "false" && v != "0");
             if in_ci && !update {
                 panic!(
-                    "[RUSTY-E131] snapshot {shown} does not exist; run the tests with RUSTY_UPDATE_SNAPSHOTS=1 and commit it"
+                    "[RUSTY-E141] snapshot {shown} does not exist; run the tests with RUSTY_UPDATE_SNAPSHOTS=1 and commit it"
                 );
             }
             write(&path);

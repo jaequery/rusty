@@ -95,7 +95,7 @@ pub fn Header(host: String) -> View {
     view! {
         <header class="flex flex-wrap items-center justify-between gap-6 font-mono text-[11px] tracking-[0.14em] uppercase">
             <div class="flex items-center gap-16">
-                <a href="/" class="flex items-center gap-2.5 font-sans text-xl tracking-normal normal-case text-paper">
+                <a href={href!("/")} class="flex items-center gap-2.5 font-sans text-xl tracking-normal normal-case text-paper">
                     <span class="block size-3.5 rotate-45 border-[1.5px] border-accent"></span>
                     "rusty"
                 </a>

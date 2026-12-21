@@ -190,7 +190,7 @@ fn snapshot_mismatches_fail_with_a_diff() {
     let msg = err.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(
         msg.starts_with(
-            "[RUSTY-E131] snapshot tests/snapshots/test_kit__mismatch.snap.html does not match"
+            "[RUSTY-E141] snapshot tests/snapshots/test_kit__mismatch.snap.html does not match"
         ),
         "{msg}"
     );
@@ -212,7 +212,7 @@ fn failed_assertions_say_what_differs() {
         r.assert_status(200);
     });
     assert!(
-        msg.starts_with("[RUSTY-E132] GET /nope: expected status 200, got 404"),
+        msg.starts_with("[RUSTY-E142] GET /nope: expected status 200, got 404"),
         "{msg}"
     );
     let msg = failure(|r| {
@@ -237,7 +237,7 @@ fn failed_assertions_say_what_differs() {
     let msg = failure(|r| {
         r.select("li:nth-child(2)");
     });
-    assert!(msg.starts_with("[RUSTY-E133]"), "{msg}");
+    assert!(msg.starts_with("[RUSTY-E143]"), "{msg}");
 }
 
 #[tokio::test]

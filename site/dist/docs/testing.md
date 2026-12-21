@@ -59,7 +59,7 @@ rusty test --json           # one JSON event per line, for agents and CI
 RUSTY_UPDATE_SNAPSHOTS=1 rusty test   # accept changed snapshots
 ```
 
-Arguments go to `cargo test`, so `rusty test --test app -- --nocapture` works too. A compile error is reported like in `rusty dev` (`RUSTY-E070` with the file and line). A failed test becomes `RUSTY-E130`, or the code its message starts with: `RUSTY-E131` for a snapshot, `RUSTY-E132` for a response assertion. Each carries the file and line of the failing assertion.
+Arguments go to `cargo test`, so `rusty test --test app -- --nocapture` works too. A compile error is reported like in `rusty dev` (`RUSTY-E070` with the file and line). A failed test becomes `RUSTY-E140`, or the code its message starts with: `RUSTY-E141` for a snapshot, `RUSTY-E142` for a response assertion. Each carries the file and line of the failing assertion.
 
 ## Set up
 
@@ -141,7 +141,7 @@ If the process has no `RUSTY_SECRET`, `test::app` sets a fixed test secret so si
 | `select(css)` | the matching elements |
 | `redirects()` | the redirects `.follow_redirects()` followed |
 
-The assertions return `&Self`, so you can chain them. `select` supports tags, `*`, `#id`, `.class`, `[attr]`, `[attr=value]` (also `~=`, `^=`, `$=`, `*=`), `:first-child`, `:last-child`, descendant ``, child `>`, sibling `+` and `~`, and lists `a, b`. Anything else fails with `RUSTY-E133`. A selection has `text()` (whitespace collapsed), `texts()`, `attr(name)`, `attrs(name)`, `html()`, `inner_html()`, `len()`, `exists()`, `assert_count(n)` and `assert_text(expected)`. If nothing matches, `text()` fails with an outline of the page's elements.
+The assertions return `&Self`, so you can chain them. `select` supports tags, `*`, `#id`, `.class`, `[attr]`, `[attr=value]` (also `~=`, `^=`, `$=`, `*=`), `:first-child`, `:last-child`, descendant ``, child `>`, sibling `+` and `~`, and lists `a, b`. Anything else fails with `RUSTY-E143`. A selection has `text()` (whitespace collapsed), `texts()`, `attr(name)`, `attrs(name)`, `html()`, `inner_html()`, `len()`, `exists()`, `assert_count(n)` and `assert_text(expected)`. If nothing matches, `text()` fails with an outline of the page's elements.
 
 ## Snapshots
 
@@ -153,7 +153,7 @@ async fn about_page() {
 }
 ```
 
-The first run writes `tests/snapshots/app__about_page.snap.html`. Commit it. After that, each run compares against it, and a difference fails with `RUSTY-E131` and a line diff. Before comparing, the HTML is normalized: one tag per line, with CSRF tokens, hashed asset names under `/_rusty/`, the `nav.js` version, layout boundary hashes and the build id masked. Only real changes show up. `assert_snapshot!("name", value)` sets the file name yourself, and the value can be a response, a `View` or a string. Under `CI`, a missing snapshot fails instead of being written. Run `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` to accept changes.
+The first run writes `tests/snapshots/app__about_page.snap.html`. Commit it. After that, each run compares against it, and a difference fails with `RUSTY-E141` and a line diff. Before comparing, the HTML is normalized: one tag per line, with CSRF tokens, hashed asset names under `/_rusty/`, the `nav.js` version, layout boundary hashes and the build id masked. Only real changes show up. `assert_snapshot!("name", value)` sets the file name yourself, and the value can be a response, a `View` or a string. Under `CI`, a missing snapshot fails instead of being written. Run `RUSTY_UPDATE_SNAPSHOTS=1 rusty test` to accept changes.
 
 ## A fresh database per test
 

@@ -73,3 +73,7 @@ ureq = { version = "3", optional = true }
 worker = { workspace = true, optional = true }
 # `wasm_js`: the browser / Workers `crypto.getRandomValues`.
 getrandom = { version = "0.4", optional = true, features = ["wasm_js"] }
+
+[dev-dependencies]
+# UI tests of `href!` compile errors (tests/href_ui.rs).
+trybuild = "1"

@@ -77,7 +77,7 @@ pub async fn page(req: &Request) -> Result<View> {
                             for item in items.iter() {
                                 <tr class="border-t border-line">
                                     <td class="px-5 py-3 font-mono text-accent">
-                                        <a href={format!("/api/items/{}", item.id)} class="hover:text-paper">{item.id}</a>
+                                        <a href={crate::routes::api::items::id(item.id)} class="hover:text-paper">{item.id}</a>
                                     </td>
                                     <td class="px-5 py-3 text-paper">{&item.title}</td>
                                     <td class="px-5 py-3 font-mono text-muted">{if item.done { "yes" } else { "no" }}</td>

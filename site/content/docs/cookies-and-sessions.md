@@ -100,7 +100,7 @@ The session is loaded on the first `req.session()` of a request and saved after 
   ```
 
   Prefer it for logins: signing out really ends the session everywhere.
-- **Your own**: implement `rusty::session::SessionStore` (`load`, `save`, `delete`) and call `rusty::session::set_store(MyStore)` in `main` before `rusty::run`.
+- **Your own**: implement `rusty::session::SessionStore` (`load`, `insert`, `update`, `delete`; `update` must never re-create a deleted session) and call `rusty::session::set_store(MyStore)` in `main` before `rusty::run`.
 
 ### Sessions and the page cache
 

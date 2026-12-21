@@ -100,8 +100,12 @@ pub trait SessionStore: MaybeSendSync + 'static {
     /// The session stored under `key`, if any (expired ones may be returned; the
     /// caller checks the times).
     fn load<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Record>>>;
-    /// Creates or replaces the session under `key`.
-    fn save<'a>(&'a self, key: &'a str, record: &'a Record) -> BoxFuture<'a, Result<()>>;
+    /// Stores a new session under `key` (a fresh random ID).
+    fn insert<'a>(&'a self, key: &'a str, record: &'a Record) -> BoxFuture<'a, Result<()>>;
+    /// Replaces the session under `key` only if it still exists, and says whether it
+    /// did. Never re-creates a deleted session: a request that loaded it before a
+    /// sign-out (`clear`) or `regenerate_id` must not bring it back.
+    fn update<'a>(&'a self, key: &'a str, record: &'a Record) -> BoxFuture<'a, Result<bool>>;
     /// Deletes the session under `key` (no error when it does not exist).
     fn delete<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<()>>;
 }
@@ -426,15 +430,22 @@ async fn save(s: &mut State) -> Result<Vec<Cookie>> {
     let max_age = s.record.expires_at.saturating_sub(now);
     let keys = Keys::from_env()?;
     match &s.store {
-        Some(store) => {
-            let new_id = s.id.is_none();
-            let id = s.id.get_or_insert_with(random_token).clone();
-            store.save(&sha256_hex(&id), &s.record).await?;
-            if new_id {
+        Some(store) => match s.id.clone() {
+            Some(id) => {
+                // Gone since this request loaded it (signed out or regenerated
+                // elsewhere): it stays gone, and so does the cookie.
+                if !store.update(&sha256_hex(&id), &s.record).await? {
+                    cookies.push(Cookie::removal(COOKIE_NAME));
+                }
+            }
+            None => {
+                let id = random_token();
+                store.insert(&sha256_hex(&id), &s.record).await?;
+                s.id = Some(id.clone());
                 let value = keys.sign(COOKIE_NAME, &id);
                 cookies.push(Cookie::new(COOKIE_NAME, value).max_age(max_age));
             }
-        }
+        },
         None => {
             let json = serde_json::to_vec(&s.record)
                 .map_err(|e| Error::internal(format!("[RUSTY-E097] session store failed: {e}")))?;
@@ -470,6 +481,12 @@ fn to_i64(v: u64) -> i64 {
 }
 
 #[cfg(feature = "db")]
+fn data_json(record: &Record) -> Result<String> {
+    serde_json::to_string(&record.data)
+        .map_err(|e| Error::internal(format!("[RUSTY-E097] session store failed: {e}")))
+}
+
+#[cfg(feature = "db")]
 impl SessionStore for DbStore {
     fn load<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Record>>> {
         Box::pin(async move {
@@ -496,19 +513,15 @@ impl SessionStore for DbStore {
         })
     }
 
-    fn save<'a>(&'a self, key: &'a str, record: &'a Record) -> BoxFuture<'a, Result<()>> {
+    fn insert<'a>(&'a self, key: &'a str, record: &'a Record) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let db = crate::db::db()?;
-            let data = serde_json::to_string(&record.data)
-                .map_err(|e| Error::internal(format!("[RUSTY-E097] session store failed: {e}")))?;
             db.execute(
                 "INSERT INTO rusty_sessions (id, data, created_at, last_seen, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(id) DO UPDATE SET data = excluded.data,
-                   last_seen = excluded.last_seen, expires_at = excluded.expires_at",
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 crate::params![
                     key,
-                    data,
+                    data_json(record)?,
                     to_i64(record.created_at),
                     to_i64(record.last_seen),
                     to_i64(record.expires_at)
@@ -524,6 +537,23 @@ impl SessionStore for DbStore {
                 .await?;
             }
             Ok(())
+        })
+    }
+
+    fn update<'a>(&'a self, key: &'a str, record: &'a Record) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            let done = crate::db::db()?
+                .execute(
+                    "UPDATE rusty_sessions SET data = ?2, last_seen = ?3, expires_at = ?4 WHERE id = ?1",
+                    crate::params![
+                        key,
+                        data_json(record)?,
+                        to_i64(record.last_seen),
+                        to_i64(record.expires_at)
+                    ],
+                )
+                .await?;
+            Ok(done.rows_affected > 0)
         })
     }
 

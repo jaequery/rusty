@@ -311,3 +311,31 @@ async fn sessions_on_the_sqlite_store() {
     assert_eq!(stored_sessions().await, before - 1);
     assert_eq!(visits(&visit(Some(&fresh), "").await), "visits 1 new true");
 }
+
+#[tokio::test]
+async fn a_request_in_flight_cannot_undo_a_sign_out() {
+    use rusty_fixture_app::components::SESSION_GATE;
+    use std::sync::atomic::Ordering;
+
+    let first = visit(None, "").await;
+    let cookie = set_value(&first, "__Host-rusty-session")
+        .unwrap()
+        .to_string();
+    let header = format!("__Host-rusty-session={cookie}");
+    // A (someone else holding the cookie) loads the session and waits; B signs out.
+    let a = send(Request::get("/session/slow").with_header("cookie", header.clone()));
+    let b = async {
+        let cleared = visit(Some(&cookie), "?clear=1").await;
+        assert_eq!(visits(&cleared), "cleared");
+        SESSION_GATE.store(true, Ordering::SeqCst);
+    };
+    let (a, ()) = tokio::join!(a, b);
+    assert_eq!(visits(&a), "visits 2");
+    assert!(
+        set_cookies(&a).iter().all(|c| c.contains("Max-Age=0")),
+        "a revoked session is not re-issued: {:?}",
+        set_cookies(&a)
+    );
+    // The signed-out ID stays dead.
+    assert_eq!(visits(&visit(Some(&cookie), "").await), "visits 1 new true");
+}

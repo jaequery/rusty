@@ -2,7 +2,8 @@
 # For every starter template: `rusty new`, `cargo build`, `rusty test` (its example tests),
 # start the app binary and
 # require GET / = 200, plus a per-template check (blog post and 404, api-sqlite
-# create + list round-trip, `--healthcheck`). For minimal, also `rusty build` (npm ci from
+# create + list round-trip, `--healthcheck`; the blog exported with `rusty build --static` and
+# served by `python3 -m http.server`). For minimal, also `rusty build` (npm ci from
 # the lockfile, the pinned esbuild, hashed JS bundles) and the release binary must serve
 # the JS island page, its bundle, and no JavaScript on `/`. Needs npm and the wasm32
 # target. CI runs it; it also works locally.
@@ -57,6 +58,25 @@ for t in "${TEMPLATES[@]}"; do
       curl -s "$URL/blog/hello-world" | grep -q '<title>Hello, world · t-blog</title>' || fail "post title"
       [ "$(status "$URL/blog/no-such-post")" = "404" ] || fail "unknown post is not 404"
       echo "GET /blog/hello-world 200 with its title; unknown slug 404"
+      # The same blog as plain files, served by a file server that knows nothing about Rusty.
+      "$RUSTY" build --static --trailing-slash --out dist > build.log 2>&1 || { tail -n 30 build.log >&2; fail "rusty build --static"; }
+      [ -f dist/blog/hello-world/index.html ] && [ -f dist/blog/hello-world/index.md ] && [ -f dist/404.html ] \
+        || fail "dist/ is missing a post, its Markdown twin or 404.html: $(cd dist && find . -type f | sort | tr '\n' ' ')"
+      SPORT=$((PORT + 100))
+      (cd dist && exec python3 -m http.server "$SPORT" --bind 127.0.0.1) > static.log 2>&1 &
+      spid=$!
+      for _ in $(seq 1 40); do
+        [ "$(status "http://127.0.0.1:$SPORT/" || true)" = "200" ] && break
+        sleep 0.25
+      done
+      SURL="http://127.0.0.1:$SPORT"
+      curl -s "$SURL/" | grep -q 'href="/blog/hello-world"' || { kill "$spid"; fail "static / does not link the post"; }
+      curl -s "$SURL/blog/hello-world/" | grep -q '<title>Hello, world · t-blog</title>' || { kill "$spid"; fail "static post title"; }
+      [ "$(status "$SURL/_rusty/globals.css")" = "200" ] || { kill "$spid"; fail "static globals.css"; }
+      [ "$(status "$SURL/_rusty/nav.js")" = "200" ] || { kill "$spid"; fail "static nav.js"; }
+      grep -q 'This page could not be found\|404' dist/404.html || { kill "$spid"; fail "404.html"; }
+      kill "$spid"; wait "$spid" 2>/dev/null || true
+      echo "rusty build --static: / and /blog/hello-world/ served by python3 -m http.server, plus 404.html and assets"
       ;;
     api-sqlite)
       created=$(curl -s -w '\n%{http_code}' -X POST "$URL/api/items" -H 'content-type: application/json' -d '{"title":"from CI"}')

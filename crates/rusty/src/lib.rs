@@ -16,6 +16,9 @@
 //!   after the shell; see [`App::handle_stream`].
 //! * `page.rs` may export `REVALIDATE` / `DYNAMIC` to cache its HTML, ISR-style;
 //!   [`cache`] also has on-demand revalidation and a data cache.
+//! * A dynamic `page.rs` may export `generate_static_params()` returning [`Params`]: `rusty
+//!   build` prerenders those pages into the cache, and `rusty build --static` writes the
+//!   whole app as plain files (see `export`).
 //! * `#[island]` components are server-rendered and hydrate in the browser from WASM. Inside
 //!   an island, components work like React components: hooks ([`use_state`], [`use_effect`],
 //!   [`use_memo`], [`use_ref`], [`use_reducer`]), `on:event` handlers, re-renders on state
@@ -54,6 +57,8 @@ pub mod cookie;
 pub mod csrf;
 mod dev;
 mod error;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod export;
 mod fiber;
 pub mod form;
 mod http;
@@ -82,8 +87,8 @@ pub mod native;
 pub mod workers;
 
 pub use app::{
-    Action, ActionFn, ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, Manifest, MetadataFn,
-    Page, PageFn, RouteInfo, RouteKind,
+    Action, ActionFn, ApiFn, App, BoxFuture, ErrorPageFn, Handler, IntoPage, IntoStaticParams,
+    Manifest, MetadataFn, Page, PageFn, Params, RouteInfo, RouteKind, StaticParamsFn,
 };
 pub use cookie::{Cookie, SameSite};
 pub use dev::{dev_status, DevStatus};
@@ -119,8 +124,8 @@ pub mod prelude {
         action, component, effect, island, json, memo, raw, signal, suspense, use_effect, use_memo,
         use_reducer, use_ref, use_state, view, ActionData, ActionResult, Component, Cookie, Error,
         Event, FieldErrors, FilePart, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata,
-        Method, Mount, Multipart, Next, OpenGraph, Ref, Request, Response, Result, SameSite,
-        SetState, Signal, Twitter, View,
+        Method, Mount, Multipart, Next, OpenGraph, Params, Ref, Request, Response, Result,
+        SameSite, SetState, Signal, Twitter, View,
     };
 }
 

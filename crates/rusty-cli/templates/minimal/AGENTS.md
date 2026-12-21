@@ -11,8 +11,9 @@ from the `{{template}}` template (see [Templates](#templates)).
 |---|---|
 | `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `js/`, `public/`, `content/`, `migrations/`, `package.json` and CSS, rebuilds (or re-bundles `js/`) and reloads the browser. Compile errors appear in the terminal and in the browser. |
 | `rusty dev --json` | The same, printing one JSON event per line on stdout: `ready`, `change`, `build` (`ok`, `ms`, or `diagnostics`), `css`, `stopping`. |
-| `rusty build [--json]` | Minified CSS, the `js/` bundles (see JS islands), the islands' WASM (see Islands) and `cargo build --release`. `--json` prints `{"ok","binary","diagnostics"}` on stdout. |
-| `rusty start` | Runs the release build (`--port N`). Run it from the project root. |
+| `rusty build [--json]` | Minified CSS, the `js/` bundles (see JS islands), the islands' WASM (see Islands) and `cargo build --release`, then prerenders every cached page into `.rusty/cache` (see "Static generation"). `--json` prints `{"ok","binary","diagnostics","prerender"}` on stdout. |
+| `rusty build --static [--out dist] [--trailing-slash] [--host H]` | The same build, then writes the whole app as plain files for any file server (see "Static generation"). `--json` adds `export` (`out`, `pages`, `files`). |
+| `rusty start` | Runs the release build (`--port N`), serving prerendered pages from `.rusty/cache`. Run it from the project root. |
 | `rusty routes [--json]` | The route table: every page, API route and layout with its methods, params and file. `--json` is exactly what `/_rusty/routes.json` serves. |
 | `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, the esbuild binary and package manager (checks `esbuild` and `packages`), `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
 | `rusty add <pkg>[@version]...` | Adds browser npm packages to `package.json` and the lockfile with npm, pnpm or bun (whichever lockfile the project has, else the first installed). Import them from `js/`. See "JS islands and npm packages". |
@@ -124,6 +125,9 @@ pub async fn action(req: &Request) -> ActionResult   // a plain POST to the page
 // page.rs may also export cache settings (see "Caching"):
 pub const REVALIDATE: Option<u64> = Some(60);       // seconds; None = not cached
 pub const DYNAMIC: rusty::cache::Dynamic = rusty::cache::Dynamic::Auto;
+
+// a dynamic page.rs ([slug], [...rest]) may list its params (see "Static generation"):
+pub fn generate_static_params() -> Vec<Params>      // or async, or -> Result<Vec<Params>>
 ```
 
 Return `Err(Error::not_found())` from a page to render the 404 page. Use `Error::new(status, "message")`
@@ -750,6 +754,57 @@ build (`rusty build --target workers` hashes the sources), so a deploy starts wi
 Other isolates see a revalidation within about 2 seconds (plus KV propagation). Where the Cache API is unavailable (`*.workers.dev`), each isolate caches in memory only.
 `RUSTY_CACHE=off` turns all caching off.
 
+## Static generation
+
+A dynamic `page.rs` lists the params it is built for, like Next.js `generateStaticParams`:
+
+```rust
+// app/blog/[slug]/page.rs
+pub fn generate_static_params() -> Vec<Params> {
+    crate::posts::all()
+        .into_iter()
+        .map(|post| Params::from([("slug", post.slug)]))
+        .collect()
+}
+```
+
+- Sync or `async`, no arguments, `pub`; it may return `Result<Vec<Params>>`. Only in the `page.rs` of a
+  dynamic route (`RUSTY-E120` otherwise). Each set names every dynamic segment of the route, and nothing
+  else; a `[...rest]` value may hold `/` (`Params::from([("rest", "guides/intro")])`) (`RUSTY-E122`).
+- It makes the page static: cached until revalidated (`x-rusty-cache`), unless `page.rs` sets `REVALIDATE`
+  or `DYNAMIC` itself. Params that are not listed still render on request (and are cached after).
+  `rusty routes --json` and `/_rusty/routes.json` mark the page `"static_params": true`.
+
+**Prerendering.** `rusty build` runs the release binary with `--prerender`: every page the cache may store
+(`REVALIDATE`, `DYNAMIC = ForceStatic`, or `generate_static_params`) is rendered once per URL, HTML and
+Markdown, into `.rusty/cache` (or `RUSTY_CACHE_DISK`). `rusty start` serves from it, so the first request is
+already `x-rusty-cache: HIT`. The build lists the pages left to render per request and why:
+`ForceDynamic`, no cache setting, or a render that read cookies, headers or the session. A page that fails
+to render is a warning (`RUSTY-E123`), not a failed build.
+
+**Static export.** `rusty build --static` (`--out dist` by default; the folder is replaced) writes:
+
+| File | From |
+|---|---|
+| `index.html`, `docs/intro.html` (`docs/intro/index.html` with `--trailing-slash`) | every page, and every param set of dynamic pages |
+| `index.md`, `docs/intro.md` | the Markdown twin of each page (what `Accept: text/markdown` returns) |
+| `api/feed.json` | the body of a `GET`-only API route, at its path |
+| `404.html` | `not_found.rs` |
+| `llms.txt`, `AGENTS.md`, `_rusty/nav.js`, `_rusty/globals.css`, `_rusty/islands/*`, `_rusty/js/*` | the framework files and built assets |
+| everything in `public/` | copied as is |
+
+Pages render with `Host: <--host>` (default `localhost`), so absolute URLs built from `req.header("host")`
+point at the real site. Use `--trailing-slash` for file servers that only map folders to `index.html`
+(`python3 -m http.server`, S3); Cloudflare Workers static assets and Netlify serve `docs/intro.html` at
+`/docs/intro`.
+
+It fails with `RUSTY-E121`, listing each route and why, and writes nothing when a route cannot be a file:
+a dynamic page without `generate_static_params`, a page with Server Actions, `DYNAMIC = ForceDynamic`, an API
+route with a method other than `GET`, a dynamic API route, or a page (or `app/middleware.rs`) that reads
+cookies, request headers other than `Host`, or the session, or sets a cookie. A page that does not answer
+`200` (a param set for a missing item, a middleware redirect) is `RUSTY-E123`. Headers set by middleware are
+not part of the files.
+
 ## Cloudflare Workers
 
 The same app runs on Cloudflare Workers, which is what Fredrin hosting runs. `rusty build --target
@@ -1122,6 +1177,9 @@ The most common:
 | `RUSTY-E110` | `middleware.rs` outside `app/`'s root; `RUSTY-E112` an invalid `MATCHER` |
 | `RUSTY-E113` | `Next::Rewrite` to something that is not a path on this site |
 | `RUSTY-E114` | `set_response_header` with an invalid name or value, or a framework header |
+| `RUSTY-E120` | `generate_static_params` is not `pub`, takes arguments, or sits in a static page or `route.rs` |
+| `RUSTY-E121` | `rusty build --static`: a route cannot be a file (each one is listed with why) |
+| `RUSTY-E122` | a `generate_static_params` param set does not fit the route, or the function failed |
 | `RUSTY-E130` | a test failed (`rusty test`) |
 | `RUSTY-E131` | a snapshot in `tests/snapshots/` does not match |
 | `RUSTY-E132` | a `rusty::test` response assertion failed |
@@ -1225,7 +1283,7 @@ A missing or empty `title` is `400`. To add a column, add `migrations/0002_<name
 | `RUSTY_EXPOSE_ROUTES` | the app binary | `1` serves `/_rusty/routes.json` outside `rusty dev` |
 | `RUSTY_CACHE` | the app binary | `off` turns the page and data cache off |
 | `RUSTY_CACHE_MAX_ENTRIES`, `RUSTY_CACHE_MAX_BYTES` | the app binary | in-memory cache bounds (default 1000 entries, 64 MiB) |
-| `RUSTY_CACHE_DISK` | the app binary | also store cached pages and data in this directory |
+| `RUSTY_CACHE_DISK` | the app binary, `rusty build` | also store cached pages and data in this directory (`rusty build` prerenders into it; `rusty start` sets it to `.rusty/cache` when unset) |
 | `RUSTY_MIGRATE` | the app binary | `0` skips applying `migrations/` at start (apps using `rusty::db`) |
 | `RUSTY_HEALTHCHECK_PATH` | `<app binary> --healthcheck` | the path the health check requests (default `/`) |
 | `RUSTY_ESBUILD_BIN` | `rusty` | use this esbuild binary instead of downloading the pinned one (not checksum-verified) |
@@ -1590,6 +1648,25 @@ Invalid rewrite target. Fix: `Next::Rewrite` takes a path on this site starting 
 
 A response header could not be set. Fix: `set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework.
 
+#### RUSTY-E120
+
+Bad `generate_static_params`. Fix: write `pub fn generate_static_params() -> Vec<rusty::Params>` (or `pub async fn`) with no arguments, in the page.rs of a dynamic route (`[slug]`, `[...rest]`).
+
+#### RUSTY-E121
+
+A route cannot be static. Fix: `rusty build --static` writes files a plain file server can answer: give dynamic pages `generate_static_params()`, drop Server Actions, non-GET API routes, dynamic API routes and `DYNAMIC = ForceDynamic`, and keep pages and middleware from reading cookies, headers or the session (or deploy with `rusty build` instead).
+
+#### RUSTY-E122
+
+`generate_static_params` returned an unusable param set. Fix: every set must name each dynamic segment of the route, and nothing else, with a non-empty value; only a `[...rest]` value may contain `/`. Errors and panics in the function are reported here too.
+
+#### RUSTY-E123
+
+A page did not answer 200 while prerendering or exporting. Fix: render the URL with `rusty dev` to see why; a `generate_static_params()` entry for a missing item answers 404, middleware may redirect it.
+
+#### RUSTY-E124
+
+The static export could not write its output folder. Fix: pass an output folder of its own (`--out dist`), not the project root or a source folder, and check that it is writable.
 #### RUSTY-E130
 
 A test failed. Fix: read the panic message and the file:line it names; run `rusty test <name>` to rerun only the tests whose name contains it.

@@ -40,10 +40,11 @@ crates/
                     `db::testing` (a per-thread in-memory SQLite that `rusty::db::db()` returns)
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
+    src/export.rs   `rusty::export` (not wasm32): `prerender` into the page cache, `render`/`export` static files
   rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
-  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers],
+  rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers|--static],
                     start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove,
                     test
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
@@ -63,7 +64,7 @@ crates/
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
 scripts/check-templates.sh   CI: `rusty new` every template, build, `rusty test --json` (its tests/app.rs), serve,
                              GET / = 200 plus per-template checks
-scripts/export-site.sh       exports site/ to static files in site/dist/ (committed): what Fredrin hosting serves
+scripts/export-site.sh       `rusty build --static` of site/ into site/dist/ (committed): what Fredrin hosting serves
 bench/              Rusty vs Next.js on the same five pages (bench/rusty: own [workspace]; bench/next: pinned
                     Next.js); bench/run.sh → bench/results/latest.{json,md}, shown on /docs/benchmarks.
                     Manual only (`bench` workflow is workflow_dispatch); see bench/README.md
@@ -278,7 +279,25 @@ utilities, and fill it with the person's own content.
    - `nav.js` sends same-origin POST forms with `fetch` (`post()`): `aria-busy`/`data-pending`, redirects as
      soft navigations, re-renders swapped in place keeping scroll and focusing `[aria-invalid="true"]`.
 
-16. Test kit (`crates/rusty/src/test/`, feature `test`, `cfg(not(wasm32))`; `crates/rusty-cli/src/test.rs`):
+16. Static generation (`crates/rusty/src/export.rs`, `crates/rusty-cli/src/build.rs`):
+   - `rusty-build` finds `pub [async] fn generate_static_params()` in a dynamic `page.rs` (`find_static_params`;
+     `RUSTY-E120` when private, with arguments, in a static page or in `route.rs`) and generates
+     `static_paramsN` (`IntoStaticParams`: `Vec<Params>` or `Result<..>`) passed to `Page::with_static_params`.
+     Without `REVALIDATE`/`DYNAMIC` such a page also gets `Policy(None, ForceStatic)`. `RouteInfo.static_params`
+     and routes.json `"static_params": true` (only when set) record it.
+   - `rusty::run` answers `--prerender` and `--export <dir> [--trailing-slash] [--host h]` (one JSON line on
+     stdout, then exit) instead of serving. `rusty build` runs `--prerender` with `RUSTY_CACHE_DISK=.rusty/cache`
+     (cleared first; a set `RUSTY_CACHE_DISK` wins) and `PORT=0`; `rusty start` sets the same dir. A binary that
+     prints `rusty: ready on` (its main ignores the flag) is killed; prerender problems are warnings.
+   - Both go through `App::respond_static` (buffered, no CSRF token injection) and read
+     `RequestState.reads`, the first visitor-dependent thing the request did (`Request::header` except `host`,
+     `headers`, `cookie(s)`, `set_cookie`, `session`), prefixed `app/middleware.rs` when middleware did it.
+   - `export::render` renders every target in memory (`Site { pages, files, problems }`; `Content::Copy` for
+     `public/`, `.rusty/{globals.css,islands,js}` and `AGENTS.md`, written last like the native server's
+     precedence); `export::export` writes only when there is no problem (`RUSTY-E121` structural or a
+     visitor read, `RUSTY-E122` bad param sets, `RUSTY-E123` non-200, `RUSTY-E124` unsafe or unwritable `--out`).
+
+17. Test kit (`crates/rusty/src/test/`, feature `test`, `cfg(not(wasm32))`; `crates/rusty-cli/src/test.rs`):
    - `rusty::test::app(app())` → `TestApp`; requests (`TestRequest`, `IntoFuture`) go through
      `App::handle_stream(..).collect()` with `Host: localhost`, the jar's cookies, and for unsafe methods a CSRF
      token minted by `csrf::test_token` (a real signed cookie + masked token; the `_rusty_csrf` field for
@@ -318,8 +337,10 @@ utilities, and fill it with the person's own content.
   `__Host-rusty-csrf` cookie, `RUSTY_MAX_BODY`/`RUSTY_MAX_FILE_SIZE`/`RUSTY_ALLOWED_ORIGINS`), the island
   component API (`use_state`, `use_effect`, `use_memo`, `use_ref`, `use_reducer`, `Deps`/`Mount`, `key=`),
   middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
-  `Request::matches`, the `middleware` key of `/_rusty/routes.json`) and the test kit (`rusty::test`,
-  `assert_snapshot!`, the snapshot file names and masks, `RUSTY_UPDATE_SNAPSHOTS`). Change them deliberately and update
+  `Request::matches`, the `middleware` key of `/_rusty/routes.json`), the test kit (`rusty::test`,
+  `assert_snapshot!`, the snapshot file names and masks, `RUSTY_UPDATE_SNAPSHOTS`), and static generation
+  (`generate_static_params`, `Params`, `rusty::export`, the `--prerender`/`--export` binary flags,
+  `.rusty/cache`, `rusty build --static` and its file layout, `static_params` in routes.json). Change them deliberately and update
   both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx`/`RUSTY-E1xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
   and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).
@@ -390,6 +411,8 @@ utilities, and fill it with the person's own content.
   cookies, redirect, rewrite, respond, matcher, the session-gated `/admin`, the page cache, streaming,
   framework files skipped), and client navigation (`nav_*`: layout boundary markers,
   the script on every page and `/_rusty/nav.js`, buffered `x-rusty-nav` requests with their `<head>`).
+  Static generation has its own binary, `tests/static_export.rs` (`app/static/`, `app/api/feed.json/`:
+  sync and async `generate_static_params`, prerender then `HIT`, the export file tree, every `RUSTY-E121` refusal).
   Forms and Server Actions have their own binary, `tests/actions.rs` (`app/actions/`: parsing, multipart
   uploads, 413s, 303, 422 re-render, named actions, CSRF rejections and acceptance, cached pages).
 - `crates/rusty/src/nav.rs`: boundary hashing and script injection. The client runtime is checked in a real
@@ -399,7 +422,7 @@ utilities, and fill it with the person's own content.
 - `crates/rusty-cli/src/{new,dev,diag,doctor,routes}.rs`: the template contents (every code documented),
   change classification, diagnostics parsing, doctor checks and the routes table.
 - `scripts/check-templates.sh` (CI job `templates`): every template builds and serves `/`, the blog post
-  and 404, the api-sqlite create/list round-trip, and `--healthcheck`.
+  and 404, the blog's `rusty build --static --trailing-slash` export served by `python3 -m http.server`, the api-sqlite create/list round-trip, and `--healthcheck`.
 
 To see a change in a real app, follow `.claude/skills/verify-app/SKILL.md` (build the CLI, `rusty new`
 in a temp directory, `rusty dev`, then curl or take a screenshot). Islands need a real browser:

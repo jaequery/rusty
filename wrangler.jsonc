@@ -1,6 +1,6 @@
 // Fredrin hosting (Cloudflare Workers) for this repository: Rusty's site, served as
 // static assets from dist/ (`npm run build` copies the committed export in site/dist/,
-// made by scripts/export-site.sh). No Worker script: only the files in dist/ are served.
+// made by scripts/export-site.sh, i.e. `rusty build --static`). No Worker script: only the files in dist/ are served.
 {
   "name": "rust-next",
   "compatibility_date": "2026-12-01",

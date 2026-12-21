@@ -20,7 +20,7 @@ rusty dev                                 # http://localhost:3000
 <pre><code>rusty dev: Edited app/page.rs → hot-patched 1 template in 61 ms (classify 55 · patch 3 · first byte 2 ms)
 rusty dev: Edited app/page.rs → reloaded in 1830 ms (classify 52 · build 1700 · restart 40 · first byte 4 ms)
 </code></pre>
-<p>Markup edits inside <code>src/islands.rs</code> always rebuild, because islands are also compiled to WebAssembly. <code>rusty doctor</code> checks the settings that keep rebuilds fast: the dev profile <code>rusty new</code> writes, the linker (<code>rusty dev</code> links through <code>mold -run</code> when mold is installed) and Cranelift (nightly only, so never used). The welcome page draws your real files and routes, straight from the route table.</p>
+<p>Markup edits inside <code>src/islands.rs</code> always rebuild, because islands are also compiled to WebAssembly. <code>rusty doctor</code> checks the settings that keep rebuilds fast: the dev profile <code>rusty new</code> writes, the linker (<code>rusty dev</code> links through <code>mold -run</code> when mold is installed) and Cranelift (nightly only, so never used). <code>/</code> is a plain Hello World page: edit <code>app/page.rs</code> and save to make it yours.</p>
 <h2 id="your-first-page">Your first page</h2>
 <p>Create <code>app/blog/[slug]/page.rs</code>:</p>
 <pre><code class="language-rust">use rusty::prelude::*;

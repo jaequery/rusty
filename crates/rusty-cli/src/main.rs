@@ -116,6 +116,8 @@ enum Command {
 enum DbCommand {
     /// Apply new `migrations/*.sql` files, in name order, to the native SQLite database
     Migrate,
+    /// Add a migration creating the `rusty_sessions` table (for `RUSTY_SESSION_STORE=db`)
+    AddSessions,
 }
 
 /// A build target.
@@ -162,6 +164,9 @@ fn main() -> ExitCode {
         Command::Db {
             command: DbCommand::Migrate,
         } => db::migrate(),
+        Command::Db {
+            command: DbCommand::AddSessions,
+        } => db::add_sessions(),
         Command::Capture {
             url,
             json,

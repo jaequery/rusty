@@ -539,3 +539,14 @@ impl SessionStore for DbStore {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_migration_matches_the_schema() {
+        // `rusty db add-sessions` writes its own copy of the schema.
+        assert!(include_str!("../../rusty-cli/src/db.rs").contains(SCHEMA_SQL));
+    }
+}

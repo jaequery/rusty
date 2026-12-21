@@ -230,8 +230,10 @@ utilities, and fill it with the person's own content.
   layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,
   out-of-order, buffered, section errors; `app/stream/`), and the page cache (`app/cache/`, `app/api/cache/`:
   miss, hit, stale, path and tag revalidation, personal and credentialed requests, force-dynamic, sections),
-  and cookies and sessions (`app/session/`, `app/api/cookies/`: parsing, several `Set-Cookie` through
-  `handle` and `handle_stream`, signed tampering, rotation, the SQLite session store, cache BYPASS). It also covers `/llms.txt` (with `app/llms.txt`),
+  and cookies and sessions in their own test binaries (they set `RUSTY_SECRET` etc. for the process):
+  `tests/cookies.rs` (`app/cookies/`, `app/session/`, `app/api/cookies/`: parsing, several `Set-Cookie`
+  through `handle` and `handle_stream`, signed tampering, rotation, the SQLite session store, cache
+  BYPASS) and `tests/cookie_session.rs` (the encrypted cookie store). It also covers `/llms.txt` (with `app/llms.txt`),
   `/_rusty/routes.json` and `Accept: text/markdown`.
 - `crates/rusty/src/markdown.rs`: HTML → Markdown.
 - `crates/rusty-build/src/{lib,errors}.rs`: scanning, coded errors and the error index.

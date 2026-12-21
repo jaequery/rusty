@@ -468,6 +468,7 @@ impl App {
             Ok(html) => html,
             Err(err) => return self.page_failed(&req, info, page, err).await,
         };
+        seal_head(&req);
         let is_head = *req.method() == Method::Head;
         if !stream::has_pending(&reg) {
             self.inject_islands(&mut html);
@@ -749,6 +750,7 @@ struct Rendered {
 async fn render_cacheable(r: CacheRenderer, req: &Request, markdown: bool) -> Result<Rendered> {
     let reg = Registry::shared();
     let mut html = render_shell(r.page, req, &reg).await?;
+    seal_head(req);
     let errors = SectionErrors::new(r.section_error, r.file);
     let response = if stream::has_pending(&reg) {
         Response::html(drive_buffered(html, reg.clone(), req, &errors, r.islands).await)
@@ -823,6 +825,13 @@ async fn refresh(
         );
     }
     drop(guard);
+}
+
+/// Marks the response head as decided once a page's shell rendered: cookies and
+/// session changes from `<Suspense>` sections are dropped (`RUSTY-E098`), whether
+/// the page is then streamed or buffered, so the result never depends on the client.
+fn seal_head(req: &Request) {
+    lock_state(&req.state).sent = true;
 }
 
 /// Saves the session and adds the cookies set while answering the request to the

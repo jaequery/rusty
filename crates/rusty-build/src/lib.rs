@@ -1821,6 +1821,73 @@ mod tests {
     const PAGE: &str = "pub fn page() -> View { todo!() }";
 
     #[test]
+    fn opengraph_images_become_routes_and_metadata() {
+        let t = TempApp::new("og");
+        t.file("app/page.rs", PAGE)
+            .file("app/blog/[slug]/page.rs", PAGE)
+            .file("app/blog/opengraph_image.rs", "pub const SIZE: (u32, u32) = (800, 400);\npub async fn image(req: &Request) -> View { todo!() }");
+        let found = scan(&t.0).unwrap();
+        let paths: Vec<&str> = found.routes.iter().map(|r| r.path.as_str()).collect();
+        assert_eq!(paths, ["/", "/blog/:slug", "/blog/opengraph-image"]);
+        let og = &found.routes[2];
+        assert_eq!(
+            (og.kind, og.file.as_str()),
+            (Kind::Api, "app/blog/opengraph_image.rs")
+        );
+        assert_eq!(og.og.as_ref().map(|o| o.size), Some(true));
+        assert_eq!(
+            found.routes[1].og_image.as_deref(),
+            Some("/blog/opengraph-image")
+        );
+        assert_eq!(found.routes[0].og_image, None);
+        let code = codegen(&found);
+        assert!(
+            code.contains("::rusty::image::og_metadata(meta, \"/blog/opengraph-image\", req)"),
+            "{code}"
+        );
+        assert!(
+            code.contains("::rusty::image::og_image_response(&req, view, m"),
+            "{code}"
+        );
+        assert!(code.contains("::SIZE).await"), "{code}");
+        assert!(code.contains("::image(&req).await"), "{code}");
+
+        let t = TempApp::new("og-bad");
+        t.file("app/opengraph_image.rs", "pub fn other() {}");
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E156");
+        let t = TempApp::new("og-catch-all");
+        t.file(
+            "app/docs/[...rest]/opengraph_image.rs",
+            "pub fn image() -> View { todo!() }",
+        );
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E157");
+    }
+
+    #[test]
+    fn image_manifest_becomes_the_image_table() {
+        let manifest = r#"{"images": {
+            "/hero.jpg": {"width": 800, "height": 400, "blur": "data:x", "hash": "abc",
+                "variants": [{"width": 640, "format": "avif", "file": "hero.abc.640.avif"},
+                             {"width": 640, "format": "exe", "file": "x"},
+                             {"width": 640, "format": "png", "file": "../escape.png"}]},
+            "/gone.jpg": {"width": 1, "height": 1}
+        }}"#;
+        let images = parse_image_manifest(manifest, &["public/hero.jpg".to_string()]);
+        assert_eq!(images.len(), 1);
+        assert_eq!(
+            images[0].variants,
+            vec![(640, "avif".to_string(), "hero.abc.640.avif".to_string())]
+        );
+        let scan = Scan {
+            images,
+            ..Scan::default()
+        };
+        let code = codegen(&scan);
+        assert!(code.contains(".with_images(&[::rusty::image::ImageInfo { src: \"/hero.jpg\", width: 800, height: 400, blur: \"data:x\", hash: \"abc\", variants: &[::rusty::image::Variant { width: 640, format: ::rusty::image::Format::Avif, url: \"/_rusty/images/hero.abc.640.avif\" }] }, ])"), "{code}");
+        assert!(parse_image_manifest("not json", &[]).is_empty());
+    }
+
+    #[test]
     fn maps_files_to_routes() {
         let t = TempApp::new("map");
         t.file("app/page.rs", PAGE)

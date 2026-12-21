@@ -246,7 +246,14 @@ async fn dev(root: PathBuf, port: u16) -> Result {
             Action::Rebuild(mut change) => {
                 change.started = Some(started);
                 say(
-                    || format!("rusty dev: {}", change.description),
+                    || {
+                        let then = if change.hot.is_some() {
+                            ""
+                        } else {
+                            ", rebuilding"
+                        };
+                        format!("rusty dev: {}{then}", change.description)
+                    },
                     serde_json::json!({"event": "change", "change": change.description, "file": change.file}),
                 );
                 if change.hot.is_some() {

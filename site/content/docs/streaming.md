@@ -22,7 +22,7 @@ pub fn page(req: &Request) -> View {
 - Sections run concurrently, and they may nest.
 - **With JavaScript**, the browser shows the `fallback`, then a tiny inline script swaps each section in as it arrives (out of order).
 - **Without JavaScript**, and on a first visit, the response pauses at each section and continues in order, so the page is correct with scripts off.
-- **Bots, `HEAD` and `Accept: text/markdown`** get the whole page at once.
+- **Bots, `HEAD`, `Accept: text/markdown` and [client navigations](/docs/navigation)** (`x-rusty-nav: 1`) get the whole page at once.
 - The response header `x-rusty-render` says which happened: `streamed-in-order`, `streamed-out-of-order` or `buffered`.
 
 ## Errors in a section

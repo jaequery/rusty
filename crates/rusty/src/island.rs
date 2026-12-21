@@ -44,7 +44,9 @@ pub struct IslandAssets {
 ///
 /// It downloads the WASM when the first island scrolls into view, then hydrates each
 /// island as it becomes visible. `<rusty-island>` is `display: contents` (it has no box),
-/// so the observer watches the island's child elements.
+/// so the observer watches the island's child elements. It sets
+/// `window.__rustyIslands.scan()`, which client navigation calls after swapping in new
+/// HTML so the islands in it hydrate too.
 pub(crate) fn loader_script(assets: &IslandAssets) -> String {
     let js = serde_json::to_string(assets.js).unwrap_or_default();
     let wasm = serde_json::to_string(assets.wasm).unwrap_or_default();
@@ -53,24 +55,11 @@ pub(crate) fn loader_script(assets: &IslandAssets) -> String {
 let w;const load=()=>w??=import({js}).then(m=>m.default({{module_or_path:{wasm}}})).catch(e=>{{w=null;throw e}});let n=0;\
 const go=el=>{{if(el.dataset.rid)return;const id=n++;el.dataset.rid=id;load().then(x=>{{const f=x[\"__rusty_island_\"+el.dataset.island];\
 if(f)f(id);else console.error(\"[RUSTY-H003] island <\"+el.dataset.island+\"> is not in \"+{js}+\": is it in src/islands.rs, and did the islands build finish?\")}},e=>console.error(\"[RUSTY-H003] cannot load the islands WASM:\",e))}};\
-const els=[...document.querySelectorAll(\"rusty-island\")].filter(el=>!el.parentElement.closest(\"rusty-island\"));\
-if(!(\"IntersectionObserver\"in window))els.forEach(go);\
-else{{const io=new IntersectionObserver(es=>{{for(const e of es)if(e.isIntersecting){{const el=e.target.closest(\"rusty-island\");for(const c of el.children)io.unobserve(c);go(el)}}}},{{rootMargin:\"200px\"}});\
-els.forEach(el=>{{if(!el.children.length)return go(el);for(const c of el.children)io.observe(c)}})}}\
+const io=\"IntersectionObserver\"in window?new IntersectionObserver(es=>{{for(const e of es)if(e.isIntersecting){{const el=e.target.closest(\"rusty-island\");for(const c of el.children)io.unobserve(c);go(el)}}}},{{rootMargin:\"200px\"}}):null;\
+const scan=()=>{{for(const el of document.querySelectorAll(\"rusty-island:not([data-rid])\")){{if(el.parentElement.closest(\"rusty-island\"))continue;if(!io||!el.children.length)go(el);else for(const c of el.children)io.observe(c)}}}};\
+window.__rustyIslands={{scan}};scan()\
 </script>"
     )
-}
-
-/// Adds the loader to an HTML page that contains an island.
-pub(crate) fn inject_loader(html: &mut String, assets: &IslandAssets) {
-    if !html.contains("<rusty-island") {
-        return;
-    }
-    let script = loader_script(assets);
-    match html.rfind("</body>") {
-        Some(i) => html.insert_str(i, &script),
-        None => html.push_str(&script),
-    }
 }
 
 // ---------------------------------------------------------------- events
@@ -618,8 +607,11 @@ mod client {
                 return;
             }
         };
-        // Islands live as long as the page.
+        // An island lives until client navigation removes it: the runtime then calls
+        // `el.__rustyDispose()`, which disposes its effects and listeners.
         let root = reactive::create_root();
+        let dispose = Closure::once_into_js(move || reactive::dispose(root));
+        let _ = js_sys::Reflect::set(&el, &"__rustyDispose".into(), &dispose);
         reactive::with_owner(root, || {
             let (view, ctx) = with_ctx(|| props.render_body());
             let html = view.into_string();

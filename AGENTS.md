@@ -18,6 +18,8 @@ crates/
     src/workers.rs  Cloudflare Workers adapter behind the `workers` feature (wasm32 only)
     src/reactive.rs signals, memos, effects (thread-local arena, owners)
     src/island.rs   island rendering, hydration markers, loader script; browser runtime (`hydrate`)
+    src/nav.rs      client navigation: layout boundary markers, script injection, `/_rusty/nav.js`
+    src/nav.js      the client navigation runtime (plain JS, served comment-stripped)
     src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
@@ -152,6 +154,19 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    `desktop.png`, `mobile.png`, `layout.md`, `tokens.json`, `theme.css` (Tailwind v4 `@theme`) and
    `README.md`. Codes: E060 no browser, E061 browser/CDP failure, E062 robots.txt unreachable, E063
    disallowed by robots.txt, E064 bad URL, E065 page failed to load, E066 cannot write the pack.
+14. Client navigation (`crates/rusty/src/nav.rs` + `nav.js`, on by default, `App::spa(false)` off):
+   - The generated layout chain calls `__private::layout_open(file, children)` before each `layout()` and
+     `layout_close(file, view)` after it (pages, error pages, `not_found`). That wraps the children in
+     `<!--rusty-layout:<file>-->…<!--/rusty-layout:<file>-->` and then stamps both markers with a hash of
+     the layout's own markup (its output minus the children region).
+   - `App` adds `<script type="module" src="/_rusty/nav.js?v=<fnv of nav.js>" data-rusty-nav>` before
+     `</body>` of every HTML page (`nav::Scripts`, shared with the islands loader; streamed pages get it
+     right before the held-back `</body>`), and serves `/_rusty/nav.js` itself, so every adapter has it.
+   - The client fetches with `x-rusty-nav: 1`; `wants_buffered` makes those buffered. It walks both
+     documents' start markers outermost first, keeps the longest equal prefix and swaps the nodes between
+     the deepest shared pair (no shared marker: the whole `<body>`). Islands in removed nodes are disposed
+     through `el.__rustyDispose()` (set by `hydrate_island`); new ones hydrate through
+     `window.__rustyIslands.scan()` from the loader, which it inserts if the page had none.
 
 To match a site's look: run `rusty capture <url>`, then follow `design/refs/<domain>/README.md`. Import
 `theme.css` in `app/globals.css`, rebuild each `layout.md` section as a component with the token
@@ -179,6 +194,10 @@ utilities, and fill it with the person's own content.
   Never renumber an existing code; add new ones. Every code must be in `crates/rusty-build/src/errors.rs`
   (title + hint) and have a `#### RUSTY-…` entry in the template AGENTS.md error index (a test checks it).
   The docs anchor of a code is `AGENTS.md#rusty-e005`.
+- Client navigation is a public contract: the `<!--rusty-layout:<file>:<hash>-->` /
+  `<!--/rusty-layout:…-->` markers the generated layout chain writes, the `x-rusty-nav: 1` header,
+  `/_rusty/nav.js`, `App::spa`, the `data-rusty-reload` / `data-rusty-prefetch` attributes, the
+  `rusty:submit` / `rusty:navigate` events and `window.rusty.{navigate,prefetch,render}`.
 - Public surfaces also include `/llms.txt`, the `/_rusty/routes.json` shape (`kind`: page/route/layout),
   the `--json` outputs of `rusty build|dev|routes|doctor` and the diagnostic JSON shape.
 - `rusty capture` must never copy content: no page text (only lengths), no downloaded images, logos or
@@ -195,8 +214,8 @@ utilities, and fill it with the person's own content.
 - To bump Tailwind, update `VERSION` and every checksum in `tailwind.rs` from the release's
   `sha256sums.txt`.
 - The welcome page (template `app/page.rs` + `src/welcome.rs`) must render real data from
-  `req.manifest()`, use Tailwind classes, and ship no client JavaScript (no islands on it; the
-  template's example island lives on `/counter`).
+  `req.manifest()`, use Tailwind classes, and ship no client JavaScript of its own: no islands on it
+  (the template's example island lives on `/counter`); only the framework's `/_rusty/nav.js`.
 
 ## Tests
 
@@ -207,7 +226,10 @@ utilities, and fill it with the person's own content.
   layouts, API methods, 404/405, error pages, metadata through the layout chain, and streaming (in-order,
   out-of-order, buffered, section errors; `app/stream/`), and the page cache (`app/cache/`, `app/api/cache/`:
   miss, hit, stale, path and tag revalidation, personal and credentialed requests, force-dynamic, sections). It also covers `/llms.txt` (with `app/llms.txt`),
-  `/_rusty/routes.json` and `Accept: text/markdown`.
+  `/_rusty/routes.json` and `Accept: text/markdown`, and client navigation (`nav_*`: layout boundary markers,
+  the script on every page and `/_rusty/nav.js`, buffered `x-rusty-nav` requests with their `<head>`).
+- `crates/rusty/src/nav.rs`: boundary hashing and script injection. The client runtime is checked in a real
+  browser: `.claude/skills/verify-app/features/navigation.md`.
 - `crates/rusty/src/markdown.rs`: HTML → Markdown.
 - `crates/rusty-build/src/{lib,errors}.rs`: scanning, coded errors and the error index.
 - `crates/rusty-cli/src/{new,dev,diag,doctor,routes}.rs`: the template contents (every code documented),

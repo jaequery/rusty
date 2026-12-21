@@ -206,6 +206,7 @@ mod token {
 // ------------------------------------------------------------------ injection
 
 /// What the response side needs from the request: the visitor's cookie and this site's hosts.
+#[cfg_attr(not(feature = "sessions"), allow(dead_code))]
 pub(crate) struct Ctx {
     cookie: Option<String>,
     hosts: Vec<String>,
@@ -290,6 +291,7 @@ pub(crate) fn apply(_ctx: Ctx, response: StreamResponse) -> StreamResponse {
 /// whose `action` stays on this site; `None` when there is no such form. Skips comments
 /// and the raw text of `<script>`, `<style>`, `<textarea>` and `<title>`, and reads
 /// attribute values with their quotes, so markup inside them is never taken for a form.
+#[cfg_attr(not(feature = "sessions"), allow(dead_code))]
 pub(crate) fn inject(html: &str, input: &str, hosts: &[String]) -> Option<String> {
     let b = html.as_bytes();
     let mut out: Option<String> = None;
@@ -335,6 +337,7 @@ pub(crate) fn inject(html: &str, input: &str, hosts: &[String]) -> Option<String
 }
 
 /// The attributes of a start tag whose name ends at `from`, and the index just past its `>`.
+#[cfg_attr(not(feature = "sessions"), allow(dead_code))]
 fn parse_attrs(html: &str, from: usize) -> (usize, Vec<(String, String)>) {
     let b = html.as_bytes();
     let mut attrs = Vec::new();
@@ -388,6 +391,7 @@ fn parse_attrs(html: &str, from: usize) -> (usize, Vec<(String, String)>) {
 
 /// Whether a form with `attrs` posts to this site (the first of a repeated attribute wins,
 /// as in browsers).
+#[cfg_attr(not(feature = "sessions"), allow(dead_code))]
 fn posts_here(attrs: &[(String, String)], hosts: &[String]) -> bool {
     let attr = |n: &str| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
     attr("method").is_some_and(|m| m.trim().eq_ignore_ascii_case("post"))
@@ -397,6 +401,7 @@ fn posts_here(attrs: &[(String, String)], hosts: &[String]) -> bool {
 /// Whether a form `action` resolves to this origin. Anything unclear counts as another
 /// origin (no token): `//host`, `/\host`, a scheme, or an `&` (a character reference could
 /// hide `:` or `/`) before the query.
+#[cfg_attr(not(feature = "sessions"), allow(dead_code))]
 fn same_origin_action(action: &str, hosts: &[String]) -> bool {
     // URL parsing drops tabs and newlines anywhere and trims spaces and controls.
     let a: String = action
@@ -428,10 +433,12 @@ fn same_origin_action(action: &str, hosts: &[String]) -> bool {
     !a[..first].contains(':')
 }
 
+#[cfg_attr(not(feature = "sessions"), allow(dead_code))]
 fn find_from(b: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     (from..=b.len().checked_sub(needle.len())?).find(|&i| b[i..].starts_with(needle))
 }
 
+#[cfg_attr(not(feature = "sessions"), allow(dead_code))]
 fn find_ci(b: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     (from..=b.len().checked_sub(needle.len())?)
         .find(|&i| b[i..i + needle.len()].eq_ignore_ascii_case(needle))

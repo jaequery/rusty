@@ -30,8 +30,9 @@ use crate::stream::StreamResponse;
 /// The body type the native server sends: buffered or streamed.
 type Body = UnsyncBoxBody<Bytes, Infallible>;
 
-/// Largest request body the server reads (10 MiB).
-pub const MAX_BODY: usize = 10 * 1024 * 1024;
+/// The default largest request body the server reads (10 MiB). Set `RUSTY_MAX_BODY`
+/// to change it (see [`crate::form::max_body`]).
+pub const MAX_BODY: usize = crate::form::DEFAULT_MAX_BODY;
 
 /// Where and what to serve.
 #[derive(Clone, Debug)]
@@ -237,16 +238,27 @@ impl State {
             }
         }
 
-        let mut request = Request::new(method, &uri);
+        let mut request = Request::new(method.clone(), &uri);
         for (name, value) in req.headers() {
             if let Ok(v) = value.to_str() {
                 request = request.with_header(name.as_str(), v);
             }
         }
-        let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
+        let limit = crate::form::max_body();
+        let declared = req
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        if declared.is_some_and(|n| n > limit as u64) {
+            eprintln!("rusty: [RUSTY-E014] {method} {path}: request body is over the {limit}-byte limit (RUSTY_MAX_BODY)");
+            return to_hyper(crate::form::body_too_large(limit));
+        }
+        let body = match Limited::new(req.into_body(), limit).collect().await {
             Ok(b) => b.to_bytes(),
             Err(_) => {
-                return to_hyper(Response::text("Payload Too Large").status(413));
+                eprintln!("rusty: [RUSTY-E014] {method} {path}: request body is over the {limit}-byte limit (RUSTY_MAX_BODY)");
+                return to_hyper(crate::form::body_too_large(limit));
             }
         };
         let mut request = request.with_body(body.to_vec());

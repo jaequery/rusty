@@ -526,19 +526,14 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     let first = needle[0];
     let mut i = from;
     while i + needle.len() <= haystack.len() {
-        match haystack[i..haystack.len() - needle.len() + 1]
+        let off = haystack[i..haystack.len() - needle.len() + 1]
             .iter()
-            .position(|&b| b == first)
-        {
-            Some(off) => {
-                i += off;
-                if &haystack[i..i + needle.len()] == needle {
-                    return Some(i);
-                }
-                i += 1;
-            }
-            None => return None,
+            .position(|&b| b == first)?;
+        i += off;
+        if &haystack[i..i + needle.len()] == needle {
+            return Some(i);
         }
+        i += 1;
     }
     None
 }

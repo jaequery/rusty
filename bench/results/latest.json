@@ -1,0 +1,677 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-21T02:41:24.769Z",
+  "machine": {
+    "cpu": "GenuineIntel family 6 model 143",
+    "cores": 4,
+    "memoryGB": 16,
+    "os": "Debian GNU/Linux 12 (bookworm)",
+    "kernel": "4.19.0-gvisor",
+    "node": "v24.22.3",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "oha": "oha 1.17.0",
+    "notes": "A cloud VM in a gVisor sandbox (Sapphire Rapids class): gVisor's user-space network stack and syscall overhead lower the absolute numbers for both apps; compare the ratios."
+  },
+  "config": {
+    "runs": 3,
+    "durationS": 10,
+    "warmupS": 3,
+    "concurrency": 50,
+    "coldStarts": 5,
+    "serverCpus": "0-1",
+    "loadCpus": "2-3"
+  },
+  "pages": [
+    {
+      "path": "/",
+      "name": "Static page"
+    },
+    {
+      "path": "/items/42",
+      "name": "Dynamic page (1 SQLite row)"
+    },
+    {
+      "path": "/list",
+      "name": "List of 100 rows"
+    },
+    {
+      "path": "/counter",
+      "name": "Interactive widget"
+    },
+    {
+      "path": "/api/items",
+      "name": "JSON API (100 rows)"
+    }
+  ],
+  "results": [
+    {
+      "app": "rusty",
+      "name": "Rusty",
+      "version": "0.1.0",
+      "coldStartMs": {
+        "median": 27.068043999999986,
+        "samples": [
+          27.068043999999986,
+          26.479822000000013,
+          37.608740000000125,
+          30.53382899999997,
+          20.14696300000014
+        ]
+      },
+      "idleRssMB": 10.3046875,
+      "pages": [
+        {
+          "path": "/",
+          "name": "Static page",
+          "rps": 22639.942767276316,
+          "p50Ms": 1.9744799999999998,
+          "p99Ms": 6.529677,
+          "peakRssMB": 10.28125,
+          "cpuUsPerReq": 64.69492767054129,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 1197,
+          "documentGzip": 659,
+          "jsGzip": 4414,
+          "wasmGzip": 0,
+          "files": [
+            {
+              "path": "/_rusty/nav.js?v=c5e2eae1f1700991",
+              "bytes": 12390,
+              "gzip": 4414
+            }
+          ],
+          "runs": [
+            {
+              "rps": 22639.942767276316,
+              "p50Ms": 1.9744799999999998,
+              "p99Ms": 6.529677,
+              "peakRssMB": 10.28125,
+              "cpuUsPerReq": 64.69492767054129,
+              "requests": 226602,
+              "non200": 0
+            },
+            {
+              "rps": 20848.035650386973,
+              "p50Ms": 2.058844,
+              "p99Ms": 7.8464920000000005,
+              "peakRssMB": 9.2421875,
+              "cpuUsPerReq": 71.56543399118604,
+              "requests": 208760,
+              "non200": 0
+            },
+            {
+              "rps": 26809.760858617916,
+              "p50Ms": 1.785308,
+              "p99Ms": 4.390619999999999,
+              "peakRssMB": 10.8515625,
+              "cpuUsPerReq": 54.98704542489142,
+              "requests": 268245,
+              "non200": 0
+            }
+          ]
+        },
+        {
+          "path": "/items/42",
+          "name": "Dynamic page (1 SQLite row)",
+          "rps": 2967.0559409893995,
+          "p50Ms": 15.056633,
+          "p99Ms": 45.572492,
+          "peakRssMB": 66.73828125,
+          "cpuUsPerReq": 606.0708263069141,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 799,
+          "documentGzip": 487,
+          "jsGzip": 4414,
+          "wasmGzip": 0,
+          "files": [
+            {
+              "path": "/_rusty/nav.js?v=c5e2eae1f1700991",
+              "bytes": 12390,
+              "gzip": 4414
+            }
+          ],
+          "runs": [
+            {
+              "rps": 2753.997345917063,
+              "p50Ms": 16.528458,
+              "p99Ms": 47.347524,
+              "peakRssMB": 36.84765625,
+              "cpuUsPerReq": 648.911819205755,
+              "requests": 27523,
+              "non200": 0
+            },
+            {
+              "rps": 2967.0559409893995,
+              "p50Ms": 15.056633,
+              "p99Ms": 45.572492,
+              "peakRssMB": 86.03125,
+              "cpuUsPerReq": 606.0708263069141,
+              "requests": 29650,
+              "non200": 0
+            },
+            {
+              "rps": 3781.0584952951176,
+              "p50Ms": 12.47513,
+              "p99Ms": 30.186861999999998,
+              "peakRssMB": 66.73828125,
+              "cpuUsPerReq": 489.26993199439016,
+              "requests": 37791,
+              "non200": 0
+            }
+          ]
+        },
+        {
+          "path": "/list",
+          "name": "List of 100 rows",
+          "rps": 1635.2332176020373,
+          "p50Ms": 27.640615,
+          "p99Ms": 68.34801399999999,
+          "peakRssMB": 75.015625,
+          "cpuUsPerReq": 1021.8217481917374,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 18272,
+          "documentGzip": 2031,
+          "jsGzip": 4414,
+          "wasmGzip": 0,
+          "files": [
+            {
+              "path": "/_rusty/nav.js?v=c5e2eae1f1700991",
+              "bytes": 12390,
+              "gzip": 4414
+            }
+          ],
+          "runs": [
+            {
+              "rps": 1577.3336296295222,
+              "p50Ms": 31.359243000000003,
+              "p99Ms": 61.718945999999995,
+              "peakRssMB": 45.42578125,
+              "cpuUsPerReq": 1172.7688787185352,
+              "requests": 15732,
+              "non200": 0
+            },
+            {
+              "rps": 2290.189996432508,
+              "p50Ms": 19.282047,
+              "p99Ms": 68.34801399999999,
+              "peakRssMB": 88.39453125,
+              "cpuUsPerReq": 776.1938079412279,
+              "requests": 22868,
+              "non200": 0
+            },
+            {
+              "rps": 1635.2332176020373,
+              "p50Ms": 27.640615,
+              "p99Ms": 98.190772,
+              "peakRssMB": 75.015625,
+              "cpuUsPerReq": 1021.8217481917374,
+              "requests": 16314,
+              "non200": 0
+            }
+          ]
+        },
+        {
+          "path": "/counter",
+          "name": "Interactive widget",
+          "rps": 11302.066298390106,
+          "p50Ms": 4.243393,
+          "p99Ms": 9.979564,
+          "peakRssMB": 101.75,
+          "cpuUsPerReq": 218.71987405697496,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 2129,
+          "documentGzip": 1097,
+          "jsGzip": 9296,
+          "wasmGzip": 46270,
+          "files": [
+            {
+              "path": "/_rusty/islands/rusty_islands-98cd8c5b47c4.js",
+              "bytes": 21685,
+              "gzip": 4882
+            },
+            {
+              "path": "/_rusty/islands/rusty_islands-a44d809c3f5d.wasm",
+              "bytes": 97356,
+              "gzip": 46270
+            },
+            {
+              "path": "/_rusty/nav.js?v=c5e2eae1f1700991",
+              "bytes": 12390,
+              "gzip": 4414
+            }
+          ],
+          "runs": [
+            {
+              "rps": 6431.177856816035,
+              "p50Ms": 6.726384,
+              "p99Ms": 23.749008,
+              "peakRssMB": 74.79296875,
+              "cpuUsPerReq": 336.45702208339145,
+              "requests": 64347,
+              "non200": 0
+            },
+            {
+              "rps": 11302.066298390106,
+              "p50Ms": 4.243393,
+              "p99Ms": 9.979564,
+              "peakRssMB": 101.75,
+              "cpuUsPerReq": 218.71987405697496,
+              "requests": 113067,
+              "non200": 0
+            },
+            {
+              "rps": 12003.31653381116,
+              "p50Ms": 4.0233550000000005,
+              "p99Ms": 8.955504,
+              "peakRssMB": 104.640625,
+              "cpuUsPerReq": 213.23541656258848,
+              "requests": 120102,
+              "non200": 0
+            }
+          ]
+        },
+        {
+          "path": "/api/items",
+          "name": "JSON API (100 rows)",
+          "rps": 2414.309563939671,
+          "p50Ms": 19.935122,
+          "p99Ms": 43.1471,
+          "peakRssMB": 102.01953125,
+          "cpuUsPerReq": 761.0949813355452,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 15554,
+          "documentGzip": 1477,
+          "jsGzip": 0,
+          "wasmGzip": 0,
+          "files": [],
+          "runs": [
+            {
+              "rps": 1577.6309940494552,
+              "p50Ms": 31.678883999999996,
+              "p99Ms": 60.982732,
+              "peakRssMB": 74.89453125,
+              "cpuUsPerReq": 1156.4366501461434,
+              "requests": 15738,
+              "non200": 0
+            },
+            {
+              "rps": 2508.316699765914,
+              "p50Ms": 19.715449,
+              "p99Ms": 39.614087,
+              "peakRssMB": 102.01953125,
+              "cpuUsPerReq": 725.7485029940123,
+              "requests": 25050,
+              "non200": 0
+            },
+            {
+              "rps": 2414.309563939671,
+              "p50Ms": 19.935122,
+              "p99Ms": 43.1471,
+              "peakRssMB": 104.71875,
+              "cpuUsPerReq": 761.0949813355452,
+              "requests": 24110,
+              "non200": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "app": "next",
+      "name": "Next.js",
+      "version": "16.4.6",
+      "coldStartMs": {
+        "median": 785.3627060000144,
+        "samples": [
+          743.6736649999802,
+          701.8288100000063,
+          890.8440230000124,
+          785.3627060000144,
+          857.8309869999939
+        ]
+      },
+      "idleRssMB": 188.78125,
+      "pages": [
+        {
+          "path": "/",
+          "name": "Static page",
+          "rps": 1051.6501695854606,
+          "p50Ms": 42.951151,
+          "p99Ms": 91.430561,
+          "peakRssMB": 405.0390625,
+          "cpuUsPerReq": 1026.4998522313072,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 6785,
+          "documentGzip": 2173,
+          "jsGzip": 134904,
+          "wasmGzip": 0,
+          "files": [
+            {
+              "path": "/_next/static/chunks/0j1we3cwg31qe.js",
+              "bytes": 17026,
+              "gzip": 5955
+            },
+            {
+              "path": "/_next/static/chunks/0m3mby5pxg4oz.js",
+              "bytes": 186788,
+              "gzip": 49777
+            },
+            {
+              "path": "/_next/static/chunks/39_j1bdzreq0m.js",
+              "bytes": 229288,
+              "gzip": 71752
+            },
+            {
+              "path": "/_next/static/chunks/3qfy96eoyh-ek.js",
+              "bytes": 13994,
+              "gzip": 3515
+            },
+            {
+              "path": "/_next/static/chunks/turbopack-2u1d16houkiyo.js",
+              "bytes": 9974,
+              "gzip": 3905
+            }
+          ],
+          "runs": [
+            {
+              "rps": 1307.076077013813,
+              "p50Ms": 36.574816000000006,
+              "p99Ms": 73.073292,
+              "peakRssMB": 411.265625,
+              "cpuUsPerReq": 877.2064466615502,
+              "requests": 13030,
+              "non200": 0
+            },
+            {
+              "rps": 1019.2611576483102,
+              "p50Ms": 45.700373,
+              "p99Ms": 101.142894,
+              "peakRssMB": 400.15625,
+              "cpuUsPerReq": 1026.4998522313072,
+              "requests": 10151,
+              "non200": 0
+            },
+            {
+              "rps": 1051.6501695854606,
+              "p50Ms": 42.951151,
+              "p99Ms": 91.430561,
+              "peakRssMB": 405.0390625,
+              "cpuUsPerReq": 1038.7626503723504,
+              "requests": 10474,
+              "non200": 0
+            }
+          ]
+        },
+        {
+          "path": "/items/42",
+          "name": "Dynamic page (1 SQLite row)",
+          "rps": 294.54627544466126,
+          "p50Ms": 165.842617,
+          "p99Ms": 244.193695,
+          "peakRssMB": 476.59765625,
+          "cpuUsPerReq": 3889.839206294903,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 6903,
+          "documentGzip": 2103,
+          "jsGzip": 134904,
+          "wasmGzip": 0,
+          "files": [
+            {
+              "path": "/_next/static/chunks/0j1we3cwg31qe.js",
+              "bytes": 17026,
+              "gzip": 5955
+            },
+            {
+              "path": "/_next/static/chunks/0m3mby5pxg4oz.js",
+              "bytes": 186788,
+              "gzip": 49777
+            },
+            {
+              "path": "/_next/static/chunks/39_j1bdzreq0m.js",
+              "bytes": 229288,
+              "gzip": 71752
+            },
+            {
+              "path": "/_next/static/chunks/3qfy96eoyh-ek.js",
+              "bytes": 13994,
+              "gzip": 3515
+            },
+            {
+              "path": "/_next/static/chunks/turbopack-2u1d16houkiyo.js",
+              "bytes": 9974,
+              "gzip": 3905
+            }
+          ],
+          "runs": [
+            {
+              "rps": 292.8203102602502,
+              "p50Ms": 165.11749,
+              "p99Ms": 368.77609,
+              "peakRssMB": 472.9375,
+              "cpuUsPerReq": 3843.75,
+              "requests": 2880,
+              "non200": 0
+            },
+            {
+              "rps": 294.54627544466126,
+              "p50Ms": 165.842617,
+              "p99Ms": 241.699577,
+              "peakRssMB": 476.59765625,
+              "cpuUsPerReq": 3966.171901967552,
+              "requests": 2897,
+              "non200": 0
+            },
+            {
+              "rps": 297.03150472777554,
+              "p50Ms": 168.524172,
+              "p99Ms": 244.193695,
+              "peakRssMB": 484.359375,
+              "cpuUsPerReq": 3889.839206294903,
+              "requests": 2923,
+              "non200": 0
+            }
+          ]
+        },
+        {
+          "path": "/list",
+          "name": "List of 100 rows",
+          "rps": 164.9005530112441,
+          "p50Ms": 299.28070499999995,
+          "p99Ms": 1190.807999,
+          "peakRssMB": 501.71484375,
+          "cpuUsPerReq": 7218.750000000003,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 61440,
+          "documentGzip": 6642,
+          "jsGzip": 134904,
+          "wasmGzip": 0,
+          "files": [
+            {
+              "path": "/_next/static/chunks/0j1we3cwg31qe.js",
+              "bytes": 17026,
+              "gzip": 5955
+            },
+            {
+              "path": "/_next/static/chunks/0m3mby5pxg4oz.js",
+              "bytes": 186788,
+              "gzip": 49777
+            },
+            {
+              "path": "/_next/static/chunks/39_j1bdzreq0m.js",
+              "bytes": 229288,
+              "gzip": 71752
+            },
+            {
+              "path": "/_next/static/chunks/3qfy96eoyh-ek.js",
+              "bytes": 13994,
+              "gzip": 3515
+            },
+            {
+              "path": "/_next/static/chunks/turbopack-2u1d16houkiyo.js",
+              "bytes": 9974,
+              "gzip": 3905
+            }
+          ],
+          "runs": [
+            {
+              "rps": 164.9005530112441,
+              "p50Ms": 299.28070499999995,
+              "p99Ms": 1190.807999,
+              "peakRssMB": 501.71484375,
+              "cpuUsPerReq": 7218.750000000003,
+              "requests": 1600,
+              "non200": 0
+            },
+            {
+              "rps": 163.69879508610427,
+              "p50Ms": 300.783809,
+              "p99Ms": 1242.307551,
+              "peakRssMB": 498.8671875,
+              "cpuUsPerReq": 7285.894206549118,
+              "requests": 1588,
+              "non200": 0
+            },
+            {
+              "rps": 166.05269332732777,
+              "p50Ms": 295.881309,
+              "p99Ms": 1132.3794409999998,
+              "peakRssMB": 503.1484375,
+              "cpuUsPerReq": 7140.1985111662525,
+              "requests": 1612,
+              "non200": 0
+            }
+          ]
+        },
+        {
+          "path": "/counter",
+          "name": "Interactive widget",
+          "rps": 1229.471037369707,
+          "p50Ms": 38.898134,
+          "p99Ms": 78.22707700000001,
+          "peakRssMB": 508.1484375,
+          "cpuUsPerReq": 867.4010607915139,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 6441,
+          "documentGzip": 2073,
+          "jsGzip": 135234,
+          "wasmGzip": 0,
+          "files": [
+            {
+              "path": "/_next/static/chunks/0j1we3cwg31qe.js",
+              "bytes": 17026,
+              "gzip": 5955
+            },
+            {
+              "path": "/_next/static/chunks/0m3mby5pxg4oz.js",
+              "bytes": 186788,
+              "gzip": 49777
+            },
+            {
+              "path": "/_next/static/chunks/39_j1bdzreq0m.js",
+              "bytes": 229288,
+              "gzip": 71752
+            },
+            {
+              "path": "/_next/static/chunks/3jx9dxglm82jh.js",
+              "bytes": 491,
+              "gzip": 330
+            },
+            {
+              "path": "/_next/static/chunks/3qfy96eoyh-ek.js",
+              "bytes": 13994,
+              "gzip": 3515
+            },
+            {
+              "path": "/_next/static/chunks/turbopack-2u1d16houkiyo.js",
+              "bytes": 9974,
+              "gzip": 3905
+            }
+          ],
+          "runs": [
+            {
+              "rps": 1229.471037369707,
+              "p50Ms": 38.898134,
+              "p99Ms": 78.22707700000001,
+              "peakRssMB": 526.2421875,
+              "cpuUsPerReq": 867.4010607915139,
+              "requests": 12255,
+              "non200": 0
+            },
+            {
+              "rps": 1179.5510141229868,
+              "p50Ms": 41.20632,
+              "p99Ms": 82.846042,
+              "peakRssMB": 507.69921875,
+              "cpuUsPerReq": 901.0465413086024,
+              "requests": 11753,
+              "non200": 0
+            },
+            {
+              "rps": 1468.3488636236273,
+              "p50Ms": 32.587539,
+              "p99Ms": 63.78486999999999,
+              "peakRssMB": 508.1484375,
+              "cpuUsPerReq": 724.7762825329598,
+              "requests": 14639,
+              "non200": 0
+            }
+          ]
+        },
+        {
+          "path": "/api/items",
+          "name": "JSON API (100 rows)",
+          "rps": 581.2950977951701,
+          "p50Ms": 82.395528,
+          "p99Ms": 177.093219,
+          "peakRssMB": 517.1171875,
+          "cpuUsPerReq": 1815.501994104388,
+          "non200": 0,
+          "status": 200,
+          "documentBytes": 15554,
+          "documentGzip": 1477,
+          "jsGzip": 0,
+          "wasmGzip": 0,
+          "files": [],
+          "runs": [
+            {
+              "rps": 581.2950977951701,
+              "p50Ms": 82.395528,
+              "p99Ms": 177.093219,
+              "peakRssMB": 525.90625,
+              "cpuUsPerReq": 1815.501994104388,
+              "requests": 5767,
+              "non200": 0
+            },
+            {
+              "rps": 565.8180244943027,
+              "p50Ms": 82.829951,
+              "p99Ms": 189.37242500000002,
+              "peakRssMB": 513.40234375,
+              "cpuUsPerReq": 1870.6574024585796,
+              "requests": 5613,
+              "non200": 0
+            },
+            {
+              "rps": 719.2113563690223,
+              "p50Ms": 63.956212,
+              "p99Ms": 175.54572299999998,
+              "peakRssMB": 517.1171875,
+              "cpuUsPerReq": 1417.3779208059339,
+              "requests": 7147,
+              "non200": 0
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

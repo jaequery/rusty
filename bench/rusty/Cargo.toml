@@ -1,0 +1,21 @@
+[package]
+name = "bench-rusty"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The Rusty side of bench/: the same five pages as bench/next/"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rusty = { path = "../../crates/rusty", features = ["db"] }
+
+[build-dependencies]
+rusty-build = { path = "../../crates/rusty-build" }
+
+# Not a member of the repository's workspace: built on its own by bench/run.sh.
+[workspace]
+
+[profile.release]
+# Release defaults, as `rusty build` produces them for any app.

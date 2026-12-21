@@ -100,7 +100,7 @@ pub fn Footer() -> View {
             </div>
             <div class="mt-14 flex flex-wrap justify-between gap-4 font-mono text-[10px] tracking-[0.2em] text-faint uppercase">
                 <span>"MIT or Apache-2.0"</span>
-                <span>"Rendered on the server · no client JavaScript"</span>
+                <span>"Rendered on the server · client navigation in 4 KB of JS"</span>
             </div>
         </footer>
     }

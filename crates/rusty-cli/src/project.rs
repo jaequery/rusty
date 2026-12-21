@@ -53,10 +53,13 @@ pub fn package_name(root: &Path) -> Option<String> {
 
 /// Runs `cargo build` (plus `--release` when asked), printing compiler messages as they come.
 ///
-/// `islands` is passed to `rusty-build` as `RUSTY_ISLANDS` (`<js> <wasm>`, empty for none).
-pub fn cargo_build(root: &Path, release: bool, islands: &str) -> Result<BuildOutput> {
+/// `islands` is passed to `rusty-build` as `RUSTY_ISLANDS` (`<js> <wasm>`, empty for none),
+/// `js` as `RUSTY_JS` (`name=file.js[,file.css] ...`, empty for none).
+pub fn cargo_build(root: &Path, release: bool, islands: &str, js: &str) -> Result<BuildOutput> {
     let mut cmd = cargo_command();
-    cmd.current_dir(root).env("RUSTY_ISLANDS", islands);
+    cmd.current_dir(root)
+        .env("RUSTY_ISLANDS", islands)
+        .env("RUSTY_JS", js);
     cargo(cmd, root, "build", release, true, "bin", &[])
 }
 

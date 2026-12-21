@@ -8,11 +8,17 @@ The first version of Rusty, built in the open.
 
 - **Pages, layouts and file routing.** `app/**/page.rs`, nested `layout.rs`, `[slug]` and `[...rest]` segments, `(group)` folders, `not_found.rs` and `error.rs` in any folder. The build checks every signature and reports stable `RUSTY-E0xx` codes.
 - **`view!` and `#[component]`.** JSX-like markup compiled to Rust, escaped by default, with `raw()` as the one escape hatch. Macro errors point at your tokens with `RUSTY-V0xx` codes.
+- **Forms and Server Actions.** `page.rs` exports `action` and `#[action]` fns that answer `POST`s to the page: `req.form::<T>()` and `req.multipart()` (uploads, size limits), field errors re-rendered with `422`, `303` redirects, cross-site posts refused by a signed per-visitor token plus `Origin`/`Sec-Fetch-Site` checks, and no-reload submits with JavaScript on.
 - **API routes.** `app/api/**/route.rs` exports `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and `OPTIONS`; anything `IntoResponse` can be returned.
 - **Metadata.** `metadata()` in pages and layouts, merged through the layout chain: titles and templates, descriptions, canonical URLs, Open Graph and Twitter cards, icons.
 - **Streaming SSR.** `<Suspense>` sends the shell first and each section when it is ready, in order without JavaScript and out of order with it. Bots and Markdown requests get the whole page.
 - **Cloudflare Workers.** `rusty build --target workers` compiles the same app to WebAssembly with workers-rs; `rusty preview --target workers` runs it under `wrangler dev` with a local D1 database.
 - **Caching (ISR).** `pub const REVALIDATE` in `page.rs` serves a stored copy and refreshes it in the background (`x-rusty-cache: HIT|MISS|STALE|BYPASS`), natively and on Workers; `revalidate_path`/`revalidate_tag` and a data cache. See [Caching](/docs/caching).
+- **Cookies and sessions.** `req.cookie`/`req.set_cookie` with secure defaults from pages and handlers, signed and encrypted cookies keyed by `RUSTY_SECRET` (with rotation), `rusty::session` in an encrypted cookie or the `rusty_sessions` table (SQLite natively, D1 on Workers), and Argon2id password hashing. See [Cookies and sessions](/docs/cookies-and-sessions).
+- **Middleware.** `app/middleware.rs` runs before routes for the paths in its `MATCHER`: continue (adding headers or cookies), redirect, rewrite or respond, before the page cache, natively and on Workers. See [Middleware](/docs/middleware).
+- **Client navigation.** Same-site links and GET forms swap the page in place, SPA-style, with prefetch on hover, shared layouts and their islands kept, `<head>` synced and back/forward restored. Off with `data-rusty-reload` or `App::spa(false)`. See [Navigation](/docs/navigation).
+- **JS islands and npm packages.** `rusty add <pkg>` installs browser packages with npm, pnpm or bun; every `js/<name>.ts` is bundled by a pinned, checksum-verified esbuild and mounted with `<JsIsland module="name" props={..}>` when it scrolls into view. Pages without one get no JS island code. See [JS islands](/docs/js-islands).
+- **Islands, React-style.** `#[island]` components render on the server and hydrate from WebAssembly; inside them, components re-render when their state changes, with `use_state`, `use_effect`, `use_memo`, `use_ref`, `use_reducer`, batched updates, keyed lists (`key=`) and a DOM patch that keeps focus and the caret. See [Islands](/docs/islands).
 - **`rusty::db`.** One async SQL API over SQLite natively and D1 on Workers, with `rusty db migrate` and plain SQL migrations recorded in `d1_migrations`.
 
 ### Tooling
@@ -28,5 +34,4 @@ The first version of Rusty, built in the open.
 
 ### In progress for v1
 
-- Islands: interactive components compiled to WebAssembly. See [Islands](/docs/islands).
 - The `blog` and `api-sqlite` starter templates, polished starter components and a Docker image. See [Templates](/templates).

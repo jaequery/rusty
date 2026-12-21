@@ -88,6 +88,20 @@ fn render_table(json: &str) -> String {
         out.push_str(line.join("  ").trim_end());
         out.push('\n');
     }
+    if let Some(file) = value["middleware"]["file"].as_str() {
+        let matcher: Vec<&str> = value["middleware"]["matcher"]
+            .as_array()
+            .map(|m| m.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let applies = if value["middleware"]["matcher"].is_null() {
+            "every path".to_string()
+        } else if matcher.is_empty() {
+            "no path".to_string()
+        } else {
+            matcher.join(", ")
+        };
+        out.push_str(&format!("\nmiddleware: {file} (runs for {applies})\n"));
+    }
     out
 }
 
@@ -104,5 +118,15 @@ mod tests {
              layout  /           -        app/layout.rs\n\
              route   /api/hello  GET      app/api/hello/route.rs\n"
         );
+    }
+
+    #[test]
+    fn lists_the_middleware() {
+        let json = r#"{"routes":[],"middleware":{"file":"app/middleware.rs","matcher":["/admin","/admin/*rest"],"async":true}}"#;
+        assert!(render_table(json)
+            .ends_with("\nmiddleware: app/middleware.rs (runs for /admin, /admin/*rest)\n"));
+        let json = r#"{"routes":[],"middleware":{"file":"app/middleware.rs","matcher":null,"async":false}}"#;
+        assert!(render_table(json).ends_with("(runs for every path)\n"));
+        assert!(!render_table(r#"{"routes":[],"middleware":null}"#).contains("middleware"));
     }
 }

@@ -1,0 +1,17 @@
+{
+  "name": "bench-next",
+  "private": true,
+  "description": "The Next.js side of bench/: the same five pages as bench/rusty/. Built and run only by bench/run.sh; not deployed.",
+  "scripts": {
+    "build": "next build",
+    "start": "node .next/standalone/server.js"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

@@ -20,7 +20,7 @@ const fn e(code: &'static str, title: &'static str, hint: &'static str) -> Error
     ErrorInfo { code, title, hint }
 }
 
-/// Every code Rusty emits. `RUSTY-E0xx`: routing, the CLI and the runtime.
+/// Every code Rusty emits. `RUSTY-E0xx`/`RUSTY-E1xx`: routing, the CLI and the runtime.
 /// `RUSTY-V0xx`: the `view!`, `#[component]` and `#[island]` macros.
 /// `RUSTY-H0xx`: islands in the browser (logged to the browser console).
 pub const ERRORS: &[ErrorInfo] = &[
@@ -39,6 +39,13 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E011", "HOST is not an IP address", "set HOST to an IP address, e.g. `HOST=0.0.0.0` in containers"),
     e("RUSTY-E012", "the port is in use", "stop the other server, or pass `--port 3001`"),
     e("RUSTY-E013", "no free local port", "free some local ports and run `rusty dev` again"),
+    // Forms and Server Actions (rusty, rusty-build).
+    e("RUSTY-E014", "the request body is too large", "send less, or raise RUSTY_MAX_BODY (bytes, or e.g. `20m`; default 10 MiB); on Workers set it as a var"),
+    e("RUSTY-E015", "the form could not be read", "post `application/x-www-form-urlencoded` or `multipart/form-data` (UTF-8 text, at most 1000 fields), and make the struct passed to `req.form()` match the fields; read numbers as `String` to validate them yourself"),
+    e("RUSTY-E016", "an uploaded file is too large", "upload a smaller file, or raise RUSTY_MAX_FILE_SIZE (bytes, or e.g. `20m`; default 5 MiB) and RUSTY_MAX_BODY with it"),
+    e("RUSTY-E017", "a form post was refused as cross-site", "post from a page of this site whose `<form method=\"post\">` the app rendered (it carries `_rusty_csrf`), keep RUSTY_SECRET set and stable, set RUSTY_ALLOWED_ORIGINS behind a proxy that changes Host, or mark a webhook action `#[action(csrf = false)]`"),
+    e("RUSTY-E018", "no such Server Action", "post to `?/<name>` of an `#[action]` fn in the page's page.rs, or add `pub async fn action(req: &Request) -> ActionResult` for plain posts"),
+    e("RUSTY-E019", "invalid `#[action]` attribute", "write `#[action]` or `#[action(csrf = false)]`"),
     // CLI: project and build.
     e("RUSTY-E020", "not inside a Rusty project", "run the command from a directory with Cargo.toml and app/, or create one with `rusty new my-app`"),
     e("RUSTY-E021", "cargo is not installed", "install Rust from https://rustup.rs"),
@@ -97,7 +104,28 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E092", "a cached fetch failed", "read the URL and status in the message; errors are never cached, so the next call tries again"),
     e("RUSTY-E093", "a background revalidation failed", "the stale copy is still served and the next request retries; fix the error in the page named in the log line"),
     e("RUSTY-E094", "no Dockerfile in the project", "copy Dockerfile and .dockerignore from a fresh `rusty new` project into the project root"),
+    // Cookies and sessions (rusty, feature `sessions`).
+    e("RUSTY-E095", "RUSTY_SECRET is not set", "set RUSTY_SECRET to a random string of at least 32 bytes (`openssl rand -base64 48`); on Workers `wrangler secret put RUSTY_SECRET`. Signed and encrypted cookies and sessions fail until it is set"),
+    e("RUSTY-E096", "RUSTY_SECRET is invalid", "every comma-separated secret in RUSTY_SECRET must be at least 32 bytes; put the newest first"),
+    e("RUSTY-E097", "the session store failed", "for RUSTY_SESSION_STORE=db run `rusty db add-sessions` then `rusty db migrate` and enable the `db` feature; keep cookie-store sessions under about 3 KB"),
+    e("RUSTY-E098", "a cookie could not be set", "use a cookie name made of letters, digits and `-_.`, no `;` in Path/Domain, `Path=/` and no Domain for `__Host-` names, and set cookies and session values in the page body, not inside <Suspense>"),
     e("RUSTY-E099", "an internal I/O error", "check file permissions in the project; report it if it persists"),
+
+    // npm packages and JS bundling (rusty add/remove, esbuild, js/).
+    e("RUSTY-E100", "no package manager (npm, pnpm or bun)", "install Node.js 22+ (it brings npm) from https://nodejs.org, or pnpm or bun; set RUSTY_PACKAGE_MANAGER to choose one"),
+    e("RUSTY-E101", "installing npm packages failed", "read the package manager's output in the message; after editing package.json by hand, run `rusty add` (or your package manager) to update the lockfile, and commit both"),
+    e("RUSTY-E102", "no esbuild binary for this platform", "set RUSTY_ESBUILD_BIN to an esbuild binary"),
+    e("RUSTY-E103", "esbuild could not be downloaded", "check the network (it downloads once from registry.npmjs.org), or set RUSTY_ESBUILD_BIN to a local esbuild binary"),
+    e("RUSTY-E104", "esbuild failed its checksum", "delete the cached download and run again; never skip the checksum"),
+    e("RUSTY-E105", "a js/ entry does not bundle", "fix the JavaScript or TypeScript error at the file and line shown; run `rusty add <package>` for a missing import"),
+    e("RUSTY-E106", "invalid js/ entry", "name entries js/<name>.{js,mjs,jsx,ts,tsx} with letters, digits, `-` or `_`, one file per name"),
+
+    // Middleware (rusty-build, runtime).
+    e("RUSTY-E110", "middleware.rs is not at the root of app/", "move it to app/middleware.rs and limit it with `pub const MATCHER: &[&str] = &[\"/section\", \"/section/*rest\"];`"),
+    e("RUSTY-E111", "middleware.rs has no `pub fn middleware`", "add `pub fn middleware(req: &Request) -> Next` or `pub async fn middleware(req: &Request) -> Result<Next>`"),
+    e("RUSTY-E112", "invalid MATCHER in middleware.rs", "write `pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last)"),
+    e("RUSTY-E113", "invalid rewrite target", "`Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites"),
+    e("RUSTY-E114", "a response header could not be set", "`set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),
     // view! and #[component].
@@ -121,13 +149,23 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-V017", "a generic island", "islands are looked up by name in the browser: use concrete prop types"),
     e("RUSTY-V018", "an async island", "islands are synchronous: load data in the page and pass it as a prop"),
     e("RUSTY-V019", "#[island] takes no arguments", "write `#[island]` on its own"),
+    e("RUSTY-V020", "<JsIsland> misuse", "write `<JsIsland module=\"chart\" props={data} class=\"..\">fallback</JsIsland>`: `module` is required"),
+    // Server Actions.
+    e("RUSTY-V021", "invalid #[action]", "put `#[action]` (or `#[action(csrf = false)]`) on a `pub async fn name(req: &Request) -> ActionResult` in page.rs"),
+    e("RUSTY-V022", "a list in an island has no keys", "give each item a stable key: `for item in items.iter() { <li key={item.id}>..</li> }` (a browser console warning)"),
+    e("RUSTY-V023", "`key` without a value", "write `key={item.id}`: a value that identifies the item among its siblings"),
     // Islands in the browser (console).
-    e("RUSTY-H001", "hydration mismatch", "render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (use effect())"),
+    e("RUSTY-H001", "hydration mismatch", "render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (read those in use_effect and keep them in state)"),
     e("RUSTY-H002", "an island's props could not be read in the browser", "use prop types whose JSON round-trips (Serialize and Deserialize agree)"),
     e("RUSTY-H003", "the islands WASM or an island export is missing", "check the islands build finished and the island is defined in src/islands.rs"),
     e("RUSTY-H004", "a signal was used after its island was disposed", "keep signals inside the island that created them"),
     e("RUSTY-H005", "an island panicked", "read the panic message in the console and fix the island code"),
     e("RUSTY-H006", "a signal was written while it is being read", "read the value first (`let v = s.get();`), then `set` it, instead of writing inside `with`/`update`"),
+    e("RUSTY-H007", "a JS island module is missing or has no mount export", "check js/<module>.{js,ts} exists, exports `mount(el, props)`, and the bundle built (`rusty dev` shows errors)"),
+    e("RUSTY-H008", "a JS island's mount() or unmount() threw", "read the error in the console and fix the module in js/"),
+    e("RUSTY-H009", "a component changed the order of its hooks", "call hooks (use_state, use_effect, signal, ...) at the top of the component, the same ones in the same order on every render: never inside `if`, loops or closures"),
+    e("RUSTY-H010", "a hook was called outside a component render", "call hooks in the body of an #[island] or of a #[component] rendered inside one, not in event handlers, effects or server-only pages"),
+    e("RUSTY-H011", "too many re-renders", "set state in event handlers, not unconditionally while rendering; give use_effect dependencies that stop changing"),
 ];
 
 /// The index entry for `code`, if there is one.

@@ -63,6 +63,7 @@ pub enum ElseNode {
 }
 
 pub struct ForNode {
+    span: Span,
     pat: Pat,
     expr: Expr,
     body: Vec<Node>,
@@ -425,14 +426,19 @@ fn parse_if(input: ParseStream) -> syn::Result<IfNode> {
 }
 
 fn parse_for(input: ParseStream) -> syn::Result<Node> {
-    input.parse::<Token![for]>()?;
+    let span = input.parse::<Token![for]>()?.span;
     let pat = Pat::parse_multi_with_leading_vert(input)?;
     input.parse::<Token![in]>()?;
     let expr = Expr::parse_without_eager_brace(input)?;
     let content;
     braced!(content in input);
     let body = parse_block_nodes(&content)?;
-    Ok(Node::For(ForNode { pat, expr, body }))
+    Ok(Node::For(ForNode {
+        span,
+        pat,
+        expr,
+        body,
+    }))
 }
 
 fn parse_block_nodes(input: ParseStream) -> syn::Result<Vec<Node>> {
@@ -535,9 +541,33 @@ fn render_node(node: &Node, raw_text: bool, out: &mut Out) {
             let pat = &node.pat;
             let expr = &node.expr;
             let body = render_nodes(&node.body, raw_text);
+            if lacks_key(&node.body) {
+                // Inside an island in the browser: a one-time RUSTY-V022 console warning.
+                out.code(quote_spanned! {node.span=>
+                    ::rusty::__private::unkeyed_list(::core::concat!(::core::file!(), ":", ::core::line!()));
+                });
+            }
             out.code(quote! { for #pat in #expr { #body } });
         }
     }
+}
+
+/// Whether the first element or component a `for` body renders has no `key`. `false` when
+/// the macro cannot tell (the body starts with an expression, `if` or `for`).
+fn lacks_key(body: &[Node]) -> bool {
+    for node in body {
+        match node {
+            Node::Text(_) | Node::Doctype => continue,
+            Node::Fragment(children) => return lacks_key(children),
+            Node::Element(el) => return !el.attrs.iter().any(|a| a.name == "key"),
+            Node::Component(c) => {
+                let name = path_string(&c.path);
+                return name != "Suspense" && !c.props.iter().any(|a| a.name == "key");
+            }
+            Node::Block(_) | Node::If(_) | Node::For(_) => return false,
+        }
+    }
+    false
 }
 
 fn render_if(node: &IfNode, raw_text: bool) -> TokenStream {
@@ -566,7 +596,7 @@ fn render_element(el: &Element, out: &mut Out) {
     if dynamic {
         out.code(quote! {
             #[allow(unused_mut)]
-            let mut __rusty_el: ::core::option::Option<u32> = ::core::option::Option::None;
+            let mut __rusty_el: ::core::option::Option<::std::string::String> = ::core::option::Option::None;
         });
     }
     out.text("<");
@@ -574,6 +604,10 @@ fn render_element(el: &Element, out: &mut Out) {
     for attr in &el.attrs {
         if let Some(event) = attr.name.strip_prefix("on:") {
             render_handler(attr, event, out);
+            continue;
+        }
+        if attr.name == "key" {
+            render_key(attr, out);
             continue;
         }
         render_attr(attr, out);
@@ -631,6 +665,24 @@ fn render_attr(attr: &Attr, out: &mut Out) {
                 ::rusty::__private::attr_el(&mut __rusty_buf, &mut __rusty_el, #key, #expr);
             });
         }
+    }
+}
+
+/// `key={id}`: `data-rk` inside an island (keyed reconciliation), nothing outside.
+fn render_key(attr: &Attr, out: &mut Out) {
+    match &attr.value {
+        Some(AttrValue::Expr(expr, span)) => out.code(quote_spanned! {*span=>
+            ::rusty::__private::key_attr(&mut __rusty_buf, #expr);
+        }),
+        Some(AttrValue::Lit(lit)) => {
+            let span = lit.span();
+            out.code(quote_spanned! {span=>
+                ::rusty::__private::key_attr(&mut __rusty_buf, #lit);
+            });
+        }
+        None => out.code(quote_spanned! {attr.span=>
+            ::core::compile_error!("[RUSTY-V023] `key` needs a value that identifies the item: key={item.id}");
+        }),
     }
 }
 
@@ -694,14 +746,85 @@ fn render_suspense(c: &Component) -> TokenStream {
     }
 }
 
+/// `<JsIsland module="chart" props={data} class="..">fallback</JsIsland>`: `module` is
+/// required, `props` and `class` are optional, children are the server-rendered fallback.
+fn render_js_island(c: &Component) -> TokenStream {
+    let span = c.path.span();
+    let mut module = None;
+    let mut calls = Vec::new();
+    let mut props = quote_spanned! {span=> &() };
+    for prop in &c.props {
+        let value = match &prop.value {
+            Some(AttrValue::Expr(expr, s)) => quote_spanned! {*s=> #expr },
+            Some(AttrValue::Lit(lit)) => lit.to_token_stream(),
+            None => {
+                let msg = format!(
+                    "[RUSTY-V020] `{}` needs a value: {}={{..}}",
+                    prop.name, prop.name
+                );
+                return quote_spanned! {prop.span=> ::core::compile_error!(#msg); };
+            }
+        };
+        match prop.name.as_str() {
+            "module" => module = Some(value),
+            "props" => props = quote_spanned! {prop.span=> &(#value) },
+            "class" => calls.push(quote_spanned! {prop.span=> .class(#value) }),
+            other => {
+                let msg = format!(
+                    "[RUSTY-V020] <JsIsland> takes `module`, `props` and `class`, found `{other}`"
+                );
+                return quote_spanned! {prop.span=> ::core::compile_error!(#msg); };
+            }
+        }
+    }
+    let Some(module) = module else {
+        return quote_spanned! {span=>
+            ::core::compile_error!("[RUSTY-V020] <JsIsland> needs `module`: the name of a file in js/, e.g. module=\"chart\"");
+        };
+    };
+    if let Some(children) = &c.children {
+        let body = render_nodes(children, false);
+        calls.push(quote_spanned! {span=>
+            .children({
+                #[allow(unused_mut)]
+                let mut __rusty_buf = ::std::string::String::new();
+                #body
+                ::rusty::View::from_trusted_html(__rusty_buf)
+            })
+        });
+    }
+    quote_spanned! {span=>
+        ::rusty::__private::push(
+            &mut __rusty_buf,
+            ::rusty::Component::render(::rusty::JsIsland::new(#module, #props) #(#calls)*),
+        );
+    }
+}
+
 fn render_component(c: &Component) -> TokenStream {
     if path_string(&c.path) == "Suspense" {
         return render_suspense(c);
     }
+    if path_string(&c.path) == "JsIsland" {
+        return render_js_island(c);
+    }
     let path = &c.path;
     let span = path.span();
     let mut fields = Vec::new();
+    let mut key = None;
     for prop in &c.props {
+        if prop.name == "key" {
+            key = Some(match &prop.value {
+                Some(AttrValue::Expr(expr, s)) => quote_spanned! {*s=> #expr },
+                Some(AttrValue::Lit(lit)) => lit.to_token_stream(),
+                None => {
+                    return quote_spanned! {prop.span=>
+                        ::core::compile_error!("[RUSTY-V023] `key` needs a value that identifies the item: key={item.id}");
+                    };
+                }
+            });
+            continue;
+        }
         let ident = Ident::new(&prop.name, prop.span);
         let value = match &prop.value {
             None => quote_spanned! {prop.span=> true },
@@ -725,6 +848,14 @@ fn render_component(c: &Component) -> TokenStream {
                 ::rusty::View::from_trusted_html(__rusty_buf)
             }
         });
+    }
+    if let Some(key) = key {
+        return quote_spanned! {span=>
+            ::rusty::__private::push(
+                &mut __rusty_buf,
+                ::rusty::__private::render_keyed(#key, #path { #(#fields),* }),
+            );
+        };
     }
     quote_spanned! {span=>
         ::rusty::__private::push(

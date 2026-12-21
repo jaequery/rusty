@@ -8,7 +8,7 @@ pub fn metadata(req: &Request) -> Metadata {
     crate::seo::page_metadata(
         req,
         "Docs",
-        "The Rusty docs: getting started, routing, view!, data loading, metadata, streaming, caching, islands, Tailwind, the database, deploying, agent tooling and the error index.",
+        "The Rusty docs: getting started, routing, view!, data loading, metadata, streaming, caching, cookies and sessions, middleware, islands, Tailwind, the database, deploying, agent tooling and the error index.",
         "docs.jpg",
     )
 }

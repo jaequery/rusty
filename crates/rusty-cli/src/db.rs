@@ -98,3 +98,84 @@ pub fn migrate() -> Result {
     );
     Ok(())
 }
+
+/// The table `rusty::session` uses with `RUSTY_SESSION_STORE=db`. Keep it identical
+/// to `rusty::session::SCHEMA_SQL` (a test in this file checks it).
+pub const SESSIONS_SQL: &str = "-- Sessions for rusty::session (RUSTY_SESSION_STORE=db).
+-- `id` is the SHA-256 (hex) of the session ID; the ID itself is only in the signed cookie.
+CREATE TABLE IF NOT EXISTS rusty_sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    data TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rusty_sessions_expires_at ON rusty_sessions (expires_at);
+";
+
+/// `rusty db add-sessions`: writes `migrations/NNNN_rusty_sessions.sql` (the next
+/// number) unless a sessions migration is already there.
+pub fn add_sessions() -> Result {
+    let root = project::root()?;
+    let dir = root.join("migrations");
+    let path = write_sessions_migration(&dir)?;
+    match path {
+        Some(path) => {
+            let shown = path.strip_prefix(&root).unwrap_or(&path);
+            println!("rusty: wrote {}", shown.display());
+            println!("rusty: apply it with `rusty db migrate` (natively; Workers hosts apply migrations/ on deploy) and set RUSTY_SESSION_STORE=db");
+        }
+        None => println!("rusty: migrations/ already creates rusty_sessions; nothing to add"),
+    }
+    Ok(())
+}
+
+fn write_sessions_migration(dir: &Path) -> Result<Option<PathBuf>> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("[RUSTY-E099] create {}: {e}", dir.display()))?;
+    let files = migration_files(dir)?;
+    for file in &files {
+        let sql = std::fs::read_to_string(file).unwrap_or_default();
+        if sql.contains("CREATE TABLE IF NOT EXISTS rusty_sessions") {
+            return Ok(None);
+        }
+    }
+    let next = files
+        .iter()
+        .filter_map(|f| {
+            f.file_name()?
+                .to_str()?
+                .split('_')
+                .next()?
+                .parse::<u32>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let path = dir.join(format!("{next:04}_rusty_sessions.sql"));
+    std::fs::write(&path, SESSIONS_SQL)
+        .map_err(|e| format!("[RUSTY-E099] write {}: {e}", path.display()))?;
+    Ok(Some(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_the_sessions_migration_once() {
+        let dir =
+            std::env::temp_dir().join(format!("rusty-db-add-sessions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("0001_init.sql"), "CREATE TABLE a (id INTEGER);").unwrap();
+        let path = write_sessions_migration(&dir).unwrap().unwrap();
+        assert!(path.ends_with("0002_rusty_sessions.sql"));
+        assert_eq!(write_sessions_migration(&dir).unwrap(), None);
+        // The SQL runs on SQLite as written.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SESSIONS_SQL).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

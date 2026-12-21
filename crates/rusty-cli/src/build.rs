@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::diag::{self, Diagnostic};
-use crate::{islands, project, tailwind, Result};
+use crate::{islands, js, project, tailwind, Result};
 
 /// Where `rusty build` records the release binary for `rusty start`.
 const BIN_RECORD: &str = ".rusty/release-bin";
@@ -36,7 +36,8 @@ pub fn run(json: bool) -> Result {
     }
 }
 
-/// Minified CSS, the islands' WASM, then `cargo build --release`. Returns the binary path.
+/// Minified CSS, the JS bundles, the islands' WASM, then `cargo build --release`. Returns the
+/// binary path.
 fn build(json: bool) -> std::result::Result<PathBuf, Vec<Diagnostic>> {
     let coded = |e: String| vec![Diagnostic::from_message(&e)];
     let say = |line: String| {
@@ -49,6 +50,33 @@ fn build(json: bool) -> std::result::Result<PathBuf, Vec<Diagnostic>> {
     let root = project::root().map_err(coded)?;
     tailwind::build(&root, true).map_err(coded)?;
     say(format!("rusty: built {} (minified)", tailwind::OUTPUT));
+    let js_env = match js::build(&root, true) {
+        Ok(Some(bundle)) => {
+            say(format!(
+                "rusty: bundled js/ → {}/ ({} entr{}: {}; {})",
+                js::ASSETS_DIR,
+                bundle.entries.len(),
+                if bundle.entries.len() == 1 {
+                    "y"
+                } else {
+                    "ies"
+                },
+                bundle
+                    .entries
+                    .iter()
+                    .map(|e| e.js.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                size(bundle.bytes)
+            ));
+            bundle.env()
+        }
+        Ok(None) => String::new(),
+        Err(failure) => {
+            eprintln!("{}", failure.text);
+            return Err(failure.diagnostics);
+        }
+    };
     let islands_env = match islands::build(&root, true) {
         Ok(Some(assets)) => {
             say(format!(
@@ -72,7 +100,7 @@ fn build(json: bool) -> std::result::Result<PathBuf, Vec<Diagnostic>> {
             )))
         }
     };
-    let out = project::cargo_build(&root, true, &islands_env).map_err(coded)?;
+    let out = project::cargo_build(&root, true, &islands_env, &js_env).map_err(coded)?;
     let Some(binary) = out.binary else {
         let mut diagnostics = out.diagnostics;
         diagnostics.push(Diagnostic::from_message(

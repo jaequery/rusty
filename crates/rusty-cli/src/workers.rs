@@ -5,14 +5,14 @@
 //!
 //! ```text
 //! .rusty/workers/build/index.js       the Worker module (+ index_bg.wasm)
-//! .rusty/workers/assets/              public/**, _rusty/globals.css, _rusty/islands/*, AGENTS.md
+//! .rusty/workers/assets/              public/**, _rusty/globals.css, _rusty/islands/*, _rusty/js/**, AGENTS.md
 //! wrangler.jsonc                      written once if missing, then yours to edit
 //! ```
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{islands, project, tailwind, Result};
+use crate::{islands, js, project, tailwind, Result};
 
 /// The `worker-build` release this CLI is tested with (matches `worker = 0.9`).
 pub const WORKER_BUILD_VERSION: &str = "0.9.0";
@@ -57,6 +57,21 @@ pub fn build() -> Result<PathBuf> {
     tailwind::build(&root, true)?;
     println!("rusty: built {} (minified)", tailwind::OUTPUT);
 
+    // JS bundles (release): their hashed names reach the route table through `RUSTY_JS`,
+    // and the files ship as static assets under `_rusty/js/`.
+    let js_env = match js::build(&root, true) {
+        Ok(Some(bundle)) => {
+            println!(
+                "rusty: bundled js/ → {}/ ({} KiB of entries)",
+                js::ASSETS_DIR,
+                bundle.bytes / 1024
+            );
+            bundle.env()
+        }
+        Ok(None) => String::new(),
+        Err(failure) => return Err(failure.text),
+    };
+
     // Islands: the browser WASM is built first; its hashed names reach the Worker's
     // route table through `RUSTY_ISLANDS`, and the files ship as static assets.
     let islands_env = match islands::build(&root, true) {
@@ -77,7 +92,7 @@ pub fn build() -> Result<PathBuf> {
             ))
         }
     };
-    worker_build(&root, &islands_env)?;
+    worker_build(&root, &islands_env, &js_env)?;
     copy_assets(&root)?;
     let wasm = root.join(OUT_DIR).join("build/index_bg.wasm");
     let size = std::fs::metadata(&wasm).map(|m| m.len()).unwrap_or(0);
@@ -100,7 +115,7 @@ pub fn build() -> Result<PathBuf> {
     Ok(root)
 }
 
-fn worker_build(root: &Path, islands: &str) -> Result {
+fn worker_build(root: &Path, islands: &str, js: &str) -> Result {
     let program = std::env::var("RUSTY_WORKER_BUILD").unwrap_or_else(|_| "worker-build".into());
     let out = format!("{OUT_DIR}/build");
     println!("rusty: compiling to wasm32 with {program} (release)");
@@ -111,6 +126,7 @@ fn worker_build(root: &Path, islands: &str) -> Result {
         .env("RUSTY_BUILD_ID", build_id(root))
         .current_dir(root)
         .env("RUSTY_ISLANDS", islands)
+        .env("RUSTY_JS", js)
         .status()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -129,7 +145,7 @@ fn worker_build(root: &Path, islands: &str) -> Result {
     Ok(())
 }
 
-/// Copies `public/**`, the compiled CSS, the island assets and `AGENTS.md` into the assets directory,
+/// Copies `public/**`, the compiled CSS, the island assets, the JS bundles and `AGENTS.md` into the assets directory,
 /// at the same URLs the native server serves them from.
 fn copy_assets(root: &Path) -> Result {
     let assets = root.join(ASSETS);
@@ -161,6 +177,19 @@ fn copy_assets(root: &Path) -> Result {
                 std::fs::copy(islands_dir.join(name), dest.join(name))
                     .map_err(|e| format!("copy {name}: {e}"))?;
             }
+        }
+    }
+    // The files of the release JS bundle just made (entries, chunks, CSS, assets).
+    if root.join(js::SOURCE_DIR).is_dir() {
+        let from = root.join(js::ASSETS_DIR);
+        let dest = assets.join("_rusty").join("js");
+        for file in js::manifest_files(root) {
+            let target = dest.join(&file);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::copy(from.join(&file), &target)
+                .map_err(|e| format!("copy {}/{file}: {e}", js::ASSETS_DIR))?;
         }
     }
     let agents = root.join("AGENTS.md");
@@ -397,10 +426,30 @@ pub fn preview(port: u16) -> Result {
 
     let port = port.to_string();
     println!("rusty: starting wrangler dev on http://127.0.0.1:{port}");
-    let status = run(&["dev", "--port", &port, "--ip", "127.0.0.1"])?;
+    let mut args = vec!["dev", "--port", &port, "--ip", "127.0.0.1"];
+    // Signed cookies and sessions need RUSTY_SECRET: unless `.dev.vars` sets one, the
+    // preview gets a random one. Never the environment's: it would show in `ps`.
+    let secret_var;
+    if !dev_vars_set(&root, "RUSTY_SECRET") {
+        println!("rusty: no RUSTY_SECRET in .dev.vars; the preview uses a random one (sessions end when it stops)");
+        secret_var = format!("RUSTY_SECRET:{}", crate::dev::random_secret());
+        args.extend(["--var", &secret_var]);
+    }
+    let status = run(&args)?;
     if status.success() {
         Ok(())
     } else {
         Err(format!("[RUSTY-E084] wrangler dev exited with {status}"))
     }
+}
+
+/// Whether `.dev.vars` (wrangler's local secrets file) sets `name`.
+fn dev_vars_set(root: &Path, name: &str) -> bool {
+    std::fs::read_to_string(root.join(".dev.vars")).is_ok_and(|vars| {
+        vars.lines().any(|l| {
+            l.trim_start()
+                .strip_prefix(name)
+                .is_some_and(|r| r.trim_start().starts_with('='))
+        })
+    })
 }

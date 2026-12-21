@@ -3,9 +3,11 @@
 //! Serves, in order:
 //! 1. `/_rusty/globals.css` from `.rusty/globals.css` (the Tailwind output),
 //! 2. `/_rusty/islands/rusty_islands-*` from `.rusty/islands/` (hashed island assets, cached forever),
-//! 3. `/AGENTS.md` from the project root,
-//! 4. files in `public/` at `/`,
-//! 5. the app's routes. Pages with `<Suspense>` sections are sent with chunked
+//! 3. `/_rusty/js/*` from `.rusty/js/` (the bundled `js/` entries; cached forever outside
+//!    `rusty dev`, where entry names carry no hash),
+//! 4. `/AGENTS.md` from the project root,
+//! 5. files in `public/` at `/`,
+//! 6. the app's routes. Pages with `<Suspense>` sections are sent with chunked
 //!    transfer encoding as they render (see [`App::handle_stream`]).
 
 use std::convert::Infallible;
@@ -30,8 +32,9 @@ use crate::stream::StreamResponse;
 /// The body type the native server sends: buffered or streamed.
 type Body = UnsyncBoxBody<Bytes, Infallible>;
 
-/// Largest request body the server reads (10 MiB).
-pub const MAX_BODY: usize = 10 * 1024 * 1024;
+/// The default largest request body the server reads (10 MiB). Set `RUSTY_MAX_BODY`
+/// to change it (see [`crate::form::max_body`]).
+pub const MAX_BODY: usize = crate::form::DEFAULT_MAX_BODY;
 
 /// Where and what to serve.
 #[derive(Clone, Debug)]
@@ -84,6 +87,8 @@ pub fn run(app: App) {
         .expect("rusty: failed to start the tokio runtime");
     let result = runtime.block_on(async {
         let config = ServeConfig::from_env()?;
+        #[cfg(feature = "sessions")]
+        crate::secret::check_at_startup().map_err(std::io::Error::other)?;
         #[cfg(feature = "db")]
         migrate_on_start(&config.root)?;
         serve(app, config).await
@@ -235,16 +240,27 @@ impl State {
             }
         }
 
-        let mut request = Request::new(method, &uri);
+        let mut request = Request::new(method.clone(), &uri);
         for (name, value) in req.headers() {
             if let Ok(v) = value.to_str() {
                 request = request.with_header(name.as_str(), v);
             }
         }
-        let body = match Limited::new(req.into_body(), MAX_BODY).collect().await {
+        let limit = crate::form::max_body();
+        let declared = req
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        if declared.is_some_and(|n| n > limit as u64) {
+            eprintln!("rusty: [RUSTY-E014] {method} {path}: request body is over the {limit}-byte limit (RUSTY_MAX_BODY)");
+            return to_hyper(crate::form::body_too_large(limit));
+        }
+        let body = match Limited::new(req.into_body(), limit).collect().await {
             Ok(b) => b.to_bytes(),
             Err(_) => {
-                return to_hyper(Response::text("Payload Too Large").status(413));
+                eprintln!("rusty: [RUSTY-E014] {method} {path}: request body is over the {limit}-byte limit (RUSTY_MAX_BODY)");
+                return to_hyper(crate::form::body_too_large(limit));
             }
         };
         let mut request = request.with_body(body.to_vec());
@@ -266,6 +282,15 @@ impl State {
             // Content-hashed names: a new build means a new URL. Manifests are not served.
             cache = "public, max-age=31536000, immutable";
             safe_join(&self.root.join(".rusty").join("islands"), name)?
+        } else if let Some(name) = path
+            .strip_prefix(crate::JS_URL_PREFIX)
+            .filter(|n| !n.starts_with("manifest"))
+        {
+            // `rusty build` hashes every file name; `rusty dev` keeps entries as `<name>.js`.
+            if std::env::var("RUSTY_DEV").as_deref() != Ok("1") {
+                cache = "public, max-age=31536000, immutable";
+            }
+            safe_join(&self.root.join(".rusty").join("js"), name)?
         } else if path == "/AGENTS.md" {
             self.root.join("AGENTS.md")
         } else {

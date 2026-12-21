@@ -9,16 +9,19 @@ from the `{{template}}` template (see [Templates](#templates)).
 
 | Command | What it does |
 |---|---|
-| `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `public/`, `content/`, `migrations/` and CSS, rebuilds and reloads the browser. Compile errors appear in the terminal and in the browser. |
+| `rusty dev` | Dev server on http://localhost:3000 (`--port N` to change). Watches `app/`, `src/`, `js/`, `public/`, `content/`, `migrations/`, `package.json` and CSS, rebuilds (or re-bundles `js/`) and reloads the browser. Compile errors appear in the terminal and in the browser. |
 | `rusty dev --json` | The same, printing one JSON event per line on stdout: `ready`, `change`, `build` (`ok`, `ms`, or `diagnostics`), `css`, `stopping`. |
-| `rusty build [--json]` | Minified CSS, the islands' WASM (see Islands) and `cargo build --release`. `--json` prints `{"ok","binary","diagnostics"}` on stdout. |
+| `rusty build [--json]` | Minified CSS, the `js/` bundles (see JS islands), the islands' WASM (see Islands) and `cargo build --release`. `--json` prints `{"ok","binary","diagnostics"}` on stdout. |
 | `rusty start` | Runs the release build (`--port N`). Run it from the project root. |
 | `rusty routes [--json]` | The route table: every page, API route and layout with its methods, params and file. `--json` is exactly what `/_rusty/routes.json` serves. |
-| `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
+| `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, the esbuild binary and package manager (checks `esbuild` and `packages`), `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
+| `rusty add <pkg>[@version]...` | Adds browser npm packages to `package.json` and the lockfile with npm, pnpm or bun (whichever lockfile the project has, else the first installed). Import them from `js/`. See "JS islands and npm packages". |
+| `rusty remove <pkg>...` | Removes them again. |
 | `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
 | `rusty build --target workers` | Builds the app as a Cloudflare Worker (wasm32) into `.rusty/workers/`, and writes `wrangler.jsonc` if it is missing. See "Cloudflare Workers". |
 | `rusty preview --target workers` | Builds the Worker, applies `migrations/` to a local D1 database, then runs `wrangler dev` (default port 8787, `--port N`). Edits under `app/`, `src/` and `public/` rebuild it. |
 | `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). The app also applies them when it starts. |
+| `rusty db add-sessions` | Adds a migration creating the `rusty_sessions` table, for `RUSTY_SESSION_STORE=db` (see "Cookies and sessions"). |
 | `rusty docker [--json]` | Prints the `docker build` and `docker run` commands for this project's `Dockerfile` (runs nothing). See "Docker". |
 | `rusty new <name> --template T` | Creates a project from `minimal` (default), `blog` or `api-sqlite`. See "Templates". |
 | `cargo check` | The fastest way to type-check without running anything. |
@@ -32,9 +35,13 @@ The first build compiles dependencies (about a minute); later rebuilds take abou
 app/                      routes (one folder per URL segment)
   layout.rs               root layout: <html>, <head>, <body>; wraps every page
   page.rs                 GET /
+  middleware.rs           optional: runs before routes (auth gates, redirects, rewrites, headers)
   globals.css             Tailwind v4 input (@import "tailwindcss" + @theme tokens)
   api/hello/route.rs      GET /api/hello (JSON)
   counter/page.rs         GET /counter: an example page with an island
+  chart/page.rs           GET /chart: an example page with a JS island (minimal template)
+js/chart.ts               a JS island entry: draws a chart with Chart.js from npm (minimal template)
+package.json              browser npm packages (`rusty add`); commit it with package-lock.json
 src/lib.rs                the app: declares modules and includes the route table
 src/main.rs               native entry point (`rusty::run(<crate>::app())`); rarely edited
 src/components.rs         starter components: Nav, Hero, Button, FeatureGrid, Card, CtaBand, Footer
@@ -46,7 +53,8 @@ migrations/               plain SQL migrations (0001_init.sql, ...), when the ap
 content/posts/            Markdown posts (blog template)
 Dockerfile                multi-stage image for the native server; .dockerignore beside it
 wrangler.jsonc            Cloudflare Workers config, written by `rusty build --target workers`
-.rusty/                   generated (compiled CSS, island WASM, Worker build, SQLite file); git-ignored
+.rusty/                   generated (compiled CSS, JS bundles, island WASM, Worker build, SQLite file); git-ignored
+node_modules/             installed npm packages; git-ignored
 ```
 
 Put shared code (components, data access, helpers) in `src/` modules declared in `src/lib.rs` and import
@@ -64,7 +72,9 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 | `app/_lib/...` | not routed (folders starting with `_` are private) |
 | `app/**/layout.rs` | wraps every page in that folder and below, outermost first |
 | `app/api/**/route.rs` | API handlers: `GET`, `POST`, `PUT`, `PATCH`, `DELETE` (and `HEAD`, `OPTIONS`) |
+| `action` / `#[action]` fns in `page.rs` | Server Actions: `POST` to the page (`?/name` for named ones), see "Forms and Server Actions" |
 | `app/not_found.rs` | the 404 page (inside the root layout) |
+| `app/middleware.rs` | runs before route matching for the paths in its `MATCHER` (root only; see "Middleware") |
 | `app/**/error.rs` | shown when a page at or below that folder fails (inside the layouts at or above it), and in place of a failed `<Suspense>` section (without layouts). The nearest one wins. |
 
 - Static segments win over `[param]`, which wins over `[...rest]`. A trailing slash is ignored.
@@ -96,9 +106,18 @@ pub fn page() -> View                                // or page(req: &Request)
 // error.rs
 pub fn page(err: &Error) -> View                     // or page(req: &Request, err: &Error)
 
+// middleware.rs (root only; see "Middleware")
+pub fn middleware(req: &Request) -> Next
+pub async fn middleware(req: &Request) -> Result<Next>  // Err renders error.rs
+pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];  // optional; default: every path
+
 // page.rs and layout.rs may also export (sync or async, with or without `req`):
 pub fn metadata() -> Metadata
 pub async fn metadata(req: &Request) -> Result<Metadata>
+
+// page.rs may also export Server Actions (see "Forms and Server Actions"):
+pub async fn action(req: &Request) -> ActionResult   // a plain POST to the page
+#[action] pub async fn create(req: &Request) -> Result<ActionResult>   // POST ?/create
 
 // page.rs may also export cache settings (see "Caching"):
 pub const REVALIDATE: Option<u64> = Some(60);       // seconds; None = not cached
@@ -112,9 +131,12 @@ Route handlers return anything that implements `IntoResponse`: `Response`, `Json
 `String` (text), `(status, body)`, `()` (204), or `Result<T>` (errors become JSON
 `{"error":{"status":..,"message":..}}`).
 
-`Request` gives `method()`, `path()`, `param(name)`, `query_param(name)`, `header(name)`, `body()`,
-`text()`, `json::<T>()` and `manifest()` (the route table). `Response` has `html`, `text`, `json`,
-`redirect`, `new(status)`, `.status(n)` and `.header(k, v)`.
+`Request` gives `method()`, `path()`, `param(name)`, `query_param(name)`, `header(name)`, `cookie(name)`,
+`cookies()`, `body()`, `text()`, `json::<T>()`, `form::<T>()`, `form_fields()`, `multipart()`,
+`action_data()`, `manifest()` (the route table), `matches(pattern)`, `set_response_header(k, v)`, and `set_cookie(Cookie)`,
+`signed_cookie(name)`, `encrypted_cookie(name)` and `session().await` (see "Cookies and sessions").
+`Response` has `html`, `text`, `json`, `redirect`, `new(status)`, `.status(n)`, `.header(k, v)`
+(replaces), `.append_header(k, v)`, `.set_cookie(Cookie)` and `.delete_cookie(name)`.
 
 ## `view!` syntax
 
@@ -134,7 +156,7 @@ view! {
             <p>{&first.title}</p>
         }
         for post in posts.iter() {
-            <li>{&post.title}</li>
+            <li key={post.id}>{&post.title}</li>          // key: used inside islands only
         }
         {items.iter().map(|i| view! { <li>{i}</li> })}       // iterators of views
         <Card title="Hello" highlighted>                    // a component, with children
@@ -254,8 +276,8 @@ pub fn page(req: &Request) -> View {
   converts into `Error`. Move owned values in (clone `String`s out of `req` first).
 - Browsers with JavaScript see the `fallback`, and then the section is swapped in by a tiny inline script.
   Without JavaScript, and on the first visit, the response pauses at the section and continues in order,
-  so the page is correct without JavaScript. Bots, `HEAD` and `Accept: text/markdown` get the whole page at
-  once. The response header `x-rusty-render` says which happened (`streamed-in-order`,
+  so the page is correct without JavaScript. Bots, `HEAD`, `Accept: text/markdown` and client navigations
+  (`x-rusty-nav: 1`) get the whole page at once. The response header `x-rusty-render` says which happened (`streamed-in-order`,
   `streamed-out-of-order`, `buffered`).
 - If a section fails (`Err` or panic), the nearest `error.rs` renders in its place, without layouts, and the
   log shows `RUSTY-E050`. The status stays 200 because the shell was already sent.
@@ -356,10 +378,11 @@ owner's permission). It sends no cookies and downloads no assets.
 | `/AGENTS.md` | this file |
 | `/llms.txt` | an index of the docs, every page and every API route ([llms.txt](https://llmstxt.org) format). Always served. |
 | `/_rusty/routes.json` | the route table (same as `rusty routes --json`). Served under `rusty dev`; in production only with `RUSTY_EXPOSE_ROUTES=1`. |
+| `/_rusty/nav.js` | the client navigation script every page loads (see Client navigation). |
 | any page with `Accept: text/markdown` | the page converted to Markdown (headings, links, lists, tables, code), `content-type: text/markdown`. Pages send `Vary: Accept`. |
 
 `/_rusty/routes.json` looks like this. `kind` is `page`, `route` (API) or `layout`; `layouts` is the chain that wraps
-the entry, outermost first:
+the entry, outermost first. `middleware` is `null`, or `{"file": "app/middleware.rs", "matcher": [..] or null, "async": bool}`:
 
 ```json
 {
@@ -370,7 +393,8 @@ the entry, outermost first:
     { "path": "/api/hello", "kind": "route", "methods": ["GET"], "params": [], "file": "app/api/hello/route.rs", "layouts": [], "async": true }
   ],
   "not_found": null,
-  "error": null
+  "error": null,
+  "middleware": null
 }
 ```
 
@@ -432,6 +456,223 @@ pub async fn POST(req: Request) -> Result<(u16, Json<rusty::serde_json::Value>)>
 - Natively the file is `.rusty/db.sqlite` (`RUSTY_DB` to change it), and a query runs on the request's
   thread, so keep queries short and indexed. On D1, integers travel as JavaScript numbers, so they are
   exact up to 2^53. On both, a float with no fractional part (`3.0`) reads back as an integer.
+
+## Cookies and sessions
+
+Rusty has no built-in login; it gives the pieces. Everything below works in pages, layouts, `metadata()`
+and `route.rs` handlers, natively and on Workers.
+
+```rust
+use rusty::prelude::*;   // Cookie, SameSite
+
+// Read (decoded; a name sent twice: the first wins).
+let theme = req.cookie("theme");                     // Option<String>
+
+// Set from a page or layout (Next.js `cookies().set`): added to this response.
+req.set_cookie(Cookie::new("theme", "dark").max_age(60 * 60 * 24 * 365));
+req.delete_cookie("old");
+
+// Or on a handler's response (several cookies = several Set-Cookie headers).
+Response::json(&body).set_cookie(Cookie::new("seen", "1")).delete_cookie("old")
+```
+
+- `Cookie::new(name, value)` defaults: `Path=/`, `HttpOnly`, `SameSite=Lax`, `Secure` (off only under
+  `rusty dev`). Builders: `.max_age(secs)`, `.expires_at(unix_secs)`, `.path(p)`, `.domain(d)`,
+  `.secure(bool)`, `.http_only(bool)`, `.same_site(SameSite::Strict)`. `__Host-`/`__Secure-` names are
+  always `Secure`; `__Host-` needs `Path=/` and no `Domain`. Values are percent-encoded for you. A cookie
+  with an invalid name or attribute is dropped with `RUSTY-E098`.
+- Session, auth and CSRF cookies on a shared host (Fredrin hosting serves apps under `fredrin.dev`) must use
+  a `__Host-` name, so a neighbouring app cannot plant them.
+- Reading or setting a cookie, or reading the session, makes a cached page personal: it is never stored
+  (`x-rusty-cache: BYPASS`). In a streamed page, set cookies in the page body: a cookie set inside a
+  `<Suspense>` section comes after the head was sent and is dropped (`RUSTY-E098`).
+
+**Signed and encrypted cookies** need `RUSTY_SECRET` (comma-separated secrets, 32+ bytes each, newest first;
+`openssl rand -base64 48`; on Workers `wrangler secret put RUSTY_SECRET`). To rotate, put the new secret
+first and remove the old one once its cookies expired. Without it they fail with `RUSTY-E095` (the server
+logs it at start); `rusty dev` and `rusty preview` use a random one.
+
+```rust
+req.set_cookie(Cookie::new("__Host-cart", cart_id).signed()?);     // value + HMAC-SHA256, visible
+req.set_cookie(Cookie::new("__Host-prefs", json).encrypted()?);    // XChaCha20-Poly1305, hidden
+let cart = req.signed_cookie("__Host-cart");         // None if missing or tampered with
+let prefs = req.encrypted_cookie("__Host-prefs");
+```
+
+**Sessions**: `req.session().await?` returns a `rusty::session::Session`.
+
+```rust
+pub async fn page(req: &Request) -> Result<View> {
+    let session = req.session().await?;
+    let visits = session.get::<u64>("visits").unwrap_or(0) + 1;
+    session.insert("visits", &visits)?;
+    Ok(view! { <p>"Visits: " {visits}</p> })
+}
+```
+
+- `get::<T>(key)`, `insert(key, &value)` (any serde type), `remove(key)`, `contains(key)`, `is_new()`.
+- `regenerate_id()` on every privilege change (sign in, sign out, role change), so an ID someone learned
+  earlier stops working. `clear()` signs out: drops the data, the stored session and the cookie.
+- A session with no data sets no cookie. The cookie is `__Host-rusty-session` (`Secure`, `HttpOnly`,
+  `SameSite=Lax`). Expiry: `RUSTY_SESSION_MAX_AGE` (default 30 days) and idle timeout `RUSTY_SESSION_IDLE`
+  (default 7 days).
+- Stores (`RUSTY_SESSION_STORE`): `cookie` (default) keeps the session encrypted in the cookie (no database,
+  about 3 KB at most, `clear()` cannot revoke a stolen copy); `db` keeps a random 256-bit ID in a signed
+  cookie and the data in the `rusty_sessions` table (feature `db`; SQLite natively, D1 on Workers; run
+  `rusty db add-sessions` then `rusty db migrate`). Prefer `db` for logins. Custom stores implement
+  `rusty::session::SessionStore` and register with `rusty::session::set_store` in `main`.
+- Sessions are saved after the page shell or the handler. Values changed inside a `<Suspense>` section
+  are not saved (`RUSTY-E098`).
+
+**Passwords** (feature `auth`: `features = ["workers", "auth"]`): `rusty::auth::hash_password(&pw)?` returns
+an Argon2id PHC string to store; `rusty::auth::verify_password(&pw, &hash)` returns `bool`. Never store or log
+plain passwords, and call `session.regenerate_id()?` after a successful sign-in.
+
+## Middleware
+
+`app/middleware.rs` runs before route matching, once per request, for every URL its `MATCHER` covers: protect
+whole sections (`/admin/*`, `/app/*`), redirect old URLs, rewrite, or add headers in one place. Root only: a
+`middleware.rs` in a sub-folder is `RUSTY-E110`; narrow the root one with `MATCHER` instead.
+
+```rust
+// app/middleware.rs
+use rusty::prelude::*;
+
+// Optional. Route syntax: `/path`, `:param`, `*rest` (one or more segments, last).
+// `/admin/*rest` does not match `/admin` itself: list both. Without MATCHER: every path.
+pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];
+
+pub async fn middleware(req: &Request) -> Result<Next> {
+    // To treat paths differently inside, use `req.matches("/admin/users/*rest")`, never
+    // `req.path() == ..`: `req.path()` is raw, and `//admin` or `/%61dmin` reach `/admin` too.
+    let session = req.session().await?;
+    if session.get::<bool>("admin") != Some(true) {
+        return Ok(Next::Redirect(format!("/login?next={}", req.path())));
+    }
+    req.set_response_header("x-frame-options", "DENY");
+    Ok(Next::Continue)
+}
+```
+
+- `Next::Continue`: go on to the route. `Next::Redirect(url)`: `307` to `url`. `Next::Respond(response)`: send
+  it, no route runs (`Response::text("Forbidden").status(403)`). `Next::Rewrite("/other?x=1")`: serve that route
+  while the browser keeps its URL; params come from the new path, its query (if any) replaces the old one.
+  Middleware does not run again for it, so rewrites cannot loop. A target that is not a path on this site
+  (`//host`, a full URL, a `#fragment`, `/_rusty/*`) is `RUSTY-E113` and a 500.
+- Headers set with `req.set_response_header(k, v)` and cookies set with `req.set_cookie(..)` (or session
+  changes) are added to the response, whatever the outcome. A header replaces the route's header of the
+  same name, except `vary`, which is merged. Invalid names, values with line breaks, `set-cookie` and
+  framework headers (`content-length`, `transfer-encoding`, `connection`) are dropped with `RUSTY-E114`.
+- `Err(..)` (or `?`) renders `error.rs`, or `not_found.rs` for `Error::not_found()`; on a URL an API route
+  serves it is JSON like a handler's error (`{"error":{"status","message"}}`). A panic is a 500.
+- Signature: `middleware(req: &Request)`, sync or async, returning `Next` or `Result<Next>` (`RUSTY-E111` when
+  missing, `RUSTY-E009` for other arguments). `MATCHER` must be a `pub const` list of string literals
+  (`RUSTY-E112`); `rusty routes` and `/_rusty/routes.json` show it.
+- Never runs for framework files (`/_rusty/*`, `/llms.txt`) or static files (`public/`, `/AGENTS.md`), which
+  are served before it, even when `MATCHER` matches them. It runs on every method, and for URLs with no route
+  (before the 404).
+- **Page cache:** middleware runs before the cache lookup, so a gate also protects cached pages, and a
+  redirect or `Respond` is never cached. Headers it sets are added to every response (a `HIT` too) and never
+  stored. If it loads the session or sets a cookie, the page renders `BYPASS` (never stored). A rewrite
+  is cached under the rewritten path, so choosing a variant from a cookie (`/` → `/variant/b`) keeps one
+  copy per variant.
+- Same code natively and on Workers; `App::handle` and `App::handle_stream` both run it (streamed pages
+  get its headers and cookies in their head).
+
+## Forms and Server Actions
+
+A form posts to its page; a Rust function in that `page.rs` handles it (Next.js Server Actions, SvelteKit
+form actions). It works with JavaScript off (normal POST, then a `303` redirect or the re-rendered page) and,
+with the navigation script, without a page reload.
+
+```rust
+// app/items/new/page.rs
+use rusty::prelude::*;
+use rusty::form::{field_error, invalid, value};
+
+#[derive(serde::Deserialize)]
+struct NewItem {
+    title: String,
+    #[serde(default)]
+    urgent: bool,            // a checkbox: absent when unchecked, so `default`
+}
+
+pub fn page(req: &Request) -> View {
+    let data = req.action_data();   // Some(..) when an action re-rendered this page
+    view! {
+        <form method="post">
+            <input name="title" value={value(data, "title")} aria-invalid={invalid(data, "title")}
+                aria-describedby="title-error" />
+            {field_error(data, "title")}
+            <label><input type="checkbox" name="urgent" />" Urgent"</label>
+            <button>"Add"</button>
+        </form>
+    }
+}
+
+/// A plain `POST /items/new`.
+pub async fn action(req: &Request) -> Result<ActionResult> {
+    let item: NewItem = req.form()?;
+    let mut errors = FieldErrors::new();
+    errors.check("title", !item.title.trim().is_empty(), "Give it a title");
+    if !errors.is_empty() {
+        return Ok(ActionResult::invalid(errors));        // 422, the page again with errors + values
+    }
+    // ... save it, then
+    rusty::cache::revalidate_path("/items");              // if /items is cached
+    Ok(ActionResult::redirect("/items"))                  // 303
+}
+
+/// `POST /items/new?/archive` (or a `_action=archive` field / button `name="_action" value="archive"`).
+#[action]
+pub async fn archive(req: &Request) -> Result<ActionResult> { Ok(ActionResult::ok().message("Archived")) }
+```
+
+- **Discovery.** `rusty-build` finds `pub [async] fn action` and every fn marked `#[action]` in `page.rs`.
+  Each must be `pub` (`RUSTY-E004`) and take `()` or `(req: &Request)` (`RUSTY-E009`). They live in
+  `page.rs`, next to the page they re-render, because a failed submission shows that same page with the
+  errors. A page with actions answers `POST` (others still answer `405`); an unknown `?/name` is `404`
+  (`RUSTY-E018`). `rusty routes --json` lists them under `actions`.
+- **Results** (`ActionResult`): `redirect(path)` → `303 See Other`; `invalid(errors)` → the page again with
+  `422`; `fail(status, errors)`; `ok()` → the page again with `200` and `data.ok == true`; `.message(..)`
+  and `.data(&value)` add to a re-render; `json(&value)` or `response(Response)` answer as is. An `Err`
+  renders the nearest `error.rs`. Return `Result<ActionResult>` to use `?`.
+- **Re-rendering.** The page reads `req.action_data()`: `values` (the submitted text fields, so inputs keep
+  what was typed; do not fill passwords back in), `errors`, `message`, `ok`, `data`. Helpers in
+  `rusty::form`: `value(data, name)`, `invalid(data, name)` (for `aria-invalid`) and `field_error(data, name)`
+  (`<p id="name-error" class="field-error" role="alert" data-rusty-error="name">`). A re-render is never
+  cached.
+- **Parsing.** `req.form::<T>()` deserializes urlencoded or multipart text fields with serde (the query for
+  `GET`): repeated names fill a `Vec`, `on`/`true`/`1` is `true`, an empty field is `None` for an `Option`,
+  a missing field needs `#[serde(default)]`. A field that does not parse fails with `400` (`RUSTY-E015`):
+  take numbers as `String` and validate them yourself for friendly messages. `req.form_fields()` gives
+  the raw pairs.
+- **Uploads.** `<form method="post" enctype="multipart/form-data">`, then `req.multipart()?`: `.field(name)`,
+  `.form::<T>()`, `.file(name)`, `.files()`. A `FilePart` has `name()`, `filename()` (last path component,
+  control characters removed: still never a path), `content_type()` (what the client claims),
+  `detected_type()` / `extension()` (from the first bytes: png, jpeg, gif, webp, avif, pdf, zip),
+  `bytes()`, `len()`. An empty file input sends no file. Save it yourself: natively
+  `std::fs::write(dir.join(format!("{id}.{ext}")), file.bytes())` with your own `id`; on Workers put it in R2
+  (`rusty::workers::env().unwrap().bucket("FILES")?.put(key, file.bytes().to_vec()).execute().await`).
+  Never trust the client's name or type.
+- **Limits.** The whole body: `RUSTY_MAX_BODY` (default 10 MiB) → `413` (`RUSTY-E014`), checked by the app
+  and while the native and Workers servers read it. Each file: `RUSTY_MAX_FILE_SIZE` (default 5 MiB) →
+  `413` (`RUSTY-E016`). At most 1000 fields or parts.
+- **Cross-site posts are refused** (`403`, `RUSTY-E017`). Every HTML response gets a hidden
+  `_rusty_csrf` field inside each `<form method="post">` that posts to this site (never in forms to other
+  origins, never in a cached page), and the visitor gets a `__Host-rusty-csrf` cookie (a random token signed
+  with `RUSTY_SECRET`; on `localhost`/`127.0.0.1` it is `rusty-csrf` without `Secure`, since browsers refuse
+  `__Host-` cookies over plain http). An action runs only if the field (or an `x-rusty-csrf` header) matches the cookie,
+  `Origin` (when sent) is this host, and `Sec-Fetch-Site` (when sent) is `same-origin`. You write nothing
+  for it. Needs `RUSTY_SECRET` in production (without it every action is refused). Behind a proxy that
+  rewrites `Host`, forward `X-Forwarded-Host` or list your origins in `RUSTY_ALLOWED_ORIGINS`. A webhook that
+  posts to a page: `#[action(csrf = false)]` (better: a `route.rs`, which is never checked).
+- **No reload with JavaScript on.** POST forms to this site are sent with `fetch`. While pending the form
+  has `aria-busy="true"` and `data-pending` (style it: `form[data-pending] button { opacity: .5 }`), and a
+  second submit is ignored. A redirect becomes a client navigation; a re-render is swapped in place, keeps
+  the scroll position and focuses the first `aria-invalid="true"` field; a JSON answer fires
+  `rusty:action` on the form (`detail: { status, json }`). `data-rusty-reload` on the form submits it
+  normally.
 
 ## Caching (ISR)
 
@@ -529,13 +770,48 @@ On Workers:
   Return `Err` instead of panicking.
 - Keep the compressed Worker under 10 MB.
 
+## Client navigation
+
+Links navigate like a single-page app by default. Every HTML page loads `/_rusty/nav.js` (about 4 KB
+gzipped). A plain click on a same-site `<a href>` fetches the next page with `x-rusty-nav: 1`, keeps the
+layouts both pages share (and their islands, with their state), swaps in the rest, syncs `<title>` and
+the `metadata()` tags, and pushes the URL. With JavaScript off, links are normal links. You write
+nothing for it: plain `<a href>` and `<form method="get">` are enough.
+
+- **Layout boundaries.** Each layout's children are wrapped in
+  `<!--rusty-layout:app/x/layout.rs:<hash>-->…<!--/rusty-layout:…-->`. The hash covers the layout's own
+  markup, so a layout that renders differently on the next page (an active nav link) is replaced, and
+  one that renders the same stays. Do not strip these comments.
+- **Navigation requests** (`x-rusty-nav: 1`) are rendered buffered: `<Suspense>` sections arrive
+  resolved, no streaming.
+- **Prefetch** on hover, focus and touch (30 s); `data-rusty-prefetch` on a link prefetches it when it
+  scrolls into view, `data-rusty-prefetch="false"` never. Not with Save-Data, `rel="nofollow"` or other
+  origins.
+- **Back/forward** restore the page and its scroll position. New pages scroll to the top or `#hash`,
+  focus `<main>`, and the title is announced in an `aria-live` region.
+- **Falls back to a full load** on a 5xx, a non-HTML response, a network error, links to files
+  (`/report.pdf`), `target`, `download`, modifier keys, and pages whose `<html>`/`<body>` has
+  `data-rusty-reload`.
+- **Opt out:** `data-rusty-reload` on a link, a form, any element around them, or `<body>` in a layout;
+  `rusty::run(app().spa(false))` for the whole app (native).
+- **Forms:** GET forms navigate the same way. POST forms to this site submit with `fetch` (see "Forms and
+  Server Actions"), after a cancelable `rusty:submit` event (`detail: { form, submitter, method, action }`)
+  on the form: cancel it to take the submission over yourself.
+- **Scripts** inside swapped-in HTML run again on each visit. Code that must run after every navigation
+  listens for `rusty:navigate` on `document` (`detail: { url, status }`). `window.rusty.navigate(url)`
+  navigates from JavaScript.
+
 ## Islands
 
-Pages are server-rendered HTML with no JavaScript. For interactivity, write an **island**: a component
+Pages are server-rendered HTML with no JavaScript of their own (only the navigation script above). For interactivity, write an **island**: a component
 in `src/islands.rs` (or `src/islands/mod.rs`) marked `#[island]`. The server renders its HTML, then
 the browser hydrates it from WebAssembly compiled from the same Rust code. Only pages that render an
 island load anything: a small loader, then the WASM when the first island scrolls into view, and
 each island hydrates when it becomes visible.
+
+Islands work like **React components**: the function runs again whenever its state changes, and the
+page is patched to match (only the text, attributes and nodes that changed). Plain `if`, `for`, `let`
+and `match` in the body are fine: they run on every render.
 
 ```rust
 // src/islands.rs
@@ -543,15 +819,47 @@ use rusty::prelude::*;
 
 #[island]
 pub fn Counter(start: i32) -> View {
-    let count = signal(start);                                   // reactive state (Copy)
-    let double = memo(move || count.get() * 2);                  // derived, cached
-    effect(move || { let _seen = count.get(); });                // browser only; re-runs on change
+    let (count, set_count) = use_state(start);                  // state: a value + a Copy setter
+    let size = if count > 9 { "big" } else { "small" };         // plain Rust, re-runs every render
+    use_effect((count,), move || {                              // browser only, after the render
+        rusty::log(&format!("count is {count}"));
+        move || rusty::log("cleanup")                          // optional cleanup
+    });
     view! {
-        <button on:click={move |_| count.update(|n| *n += 1)}>"+"</button>
-        <output>{count}</output>                                 // updates when `count` changes
-        <span class={move || if count.get() > 9 { "big" } else { "small" }}>{double}</span>
-        <input value={move || count.get().to_string()}
-               on:input={move |ev: Event| count.set(ev.value().parse().unwrap_or(0))} />
+        <button on:click={move |_| set_count.set(count + 1)}>"+"</button>
+        <output>{count}" ("{size}")"</output>
+        if count > 0 {
+            <button on:click={move |_| set_count.set(0)}>"reset"</button>
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, rusty::serde::Serialize, rusty::serde::Deserialize)]
+#[serde(crate = "rusty::serde")]
+pub struct Todo { pub id: u32, pub text: String }
+
+#[island]
+pub fn Todos(initial: Vec<Todo>) -> View {
+    let (todos, set_todos) = use_state(initial);
+    let (draft, set_draft) = use_state(String::new());
+    let next_id = use_ref(1000u32);                             // survives renders, no re-render
+    let new_text = draft.clone();                               // owned copy for the move closure
+    view! {
+        <input value={draft} on:input={move |ev: Event| set_draft.set(ev.value())} />   // controlled
+        <button on:click={move |_| {
+            let id = next_id.get();
+            next_id.set(id + 1);
+            let todo = Todo { id, text: new_text.clone() };
+            set_todos.update(move |list| { let mut l = list.clone(); l.push(todo); l });
+            set_draft.set(String::new());                       // two updates, one re-render
+        }}>"Add"</button>
+        <ul>
+            for todo in todos.iter().cloned() {
+                <li key={todo.id}>{todo.text.clone()}           // key: rows move, not re-render
+                    <button on:click={move |_| set_todos.update(move |l| l.iter().filter(|t| t.id != todo.id).cloned().collect())}>"×"</button>
+                </li>
+            }
+        </ul>
     }
 }
 ```
@@ -566,25 +874,63 @@ pub fn page() -> View {
 }
 ```
 
-- **State:** `signal(v)` returns a `Signal<T>` with `get()`, `set(v)`, `update(|v| ..)`, `with(|v| ..)`.
-  `memo(f)` is a read-only derived value. `effect(f)` runs in the browser only (never on the server),
-  after the island is hydrated, and again whenever a signal it read changes. Create signals inside
-  islands only: outside one, nothing frees them.
-- **Reactive markup** (inside islands): `{signal}`, `{memo}` and `{move || expr}` children, and
-  `attr={move || expr}` / `attr={signal}` attributes, update when the signals they read change.
-  Anything else renders once.
+**Coming from React:**
+
+| React | Rusty |
+|---|---|
+| `const [n, setN] = useState(0)` | `let (n, set_n) = use_state(0);` then `set_n.set(5)` or `set_n.update(\|n\| n + 1)` |
+| `useEffect(() => {..; return cleanup}, [a, b])` | `use_effect((a, b), move \|\| { ..; move \|\| cleanup() })` |
+| `useEffect(f, [])` / no deps array | `use_effect(Mount, f)` / `use_effect((), f)` |
+| `useMemo(() => x, [a])` | `use_memo((a,), \|\| x)` |
+| `useRef(v)` | `use_ref(v)`: `.get()`, `.set(v)`, `.with_mut(\|v\| ..)`; no re-render |
+| `useReducer(reducer, init)` | `use_reducer(\|s: &S, a: A\| next, init)` then `dispatch.dispatch(a)` |
+| `<li key={id}>` | `<li key={id}>` (elements and components) |
+| `onClick={e => ..}` | `on:click={move \|ev: Event\| ..}` |
+| `{cond && <p/>}`, `items.map(..)` | `if cond { <p /> }`, `for item in items.iter() { .. }` |
+| child components with their own state | `#[component]`s rendered inside an island (each has its own hooks) |
+
+What differs:
+
+- **Closures are Rust closures.** Handlers are `move` closures and must own what they use. Setters,
+  `use_ref` and `Signal` handles are `Copy`; clone a `String`/`Vec` into a local before the `view!`
+  (`let text = draft.clone();`) and clone again inside a handler that runs more than once.
+  `set.update(|prev| next)` takes `&T` and returns the new value.
+- **Props travel as JSON.** Island props are serialized into the HTML (`data-props`) and read back in
+  the browser, so every prop type implements serde's `Serialize` and `Deserialize`. For your own types:
+  `#[derive(rusty::serde::Serialize, rusty::serde::Deserialize)] #[serde(crate = "rusty::serde")]`.
+  `#[component]`s inside an island take ordinary props; when all of them are `Clone`, the component
+  re-renders on its own; otherwise (or when it takes a `View` such as `children`) its parent
+  re-renders it.
+- **Dependencies** are a tuple `(a, b)` (or an array `[a, b]`) of `PartialEq` values, `()` for every
+  render, `Mount` for the first render only.
+- **Updates are batched.** Setters schedule one re-render (in a microtask); several calls in one handler
+  cause one render. A component that changes state on every render stops with `RUSTY-H011`.
+- **Rules of hooks.** Call hooks at the top of the component, the same ones in the same order on every
+  render: never inside `if`, loops or closures. A changed order logs `RUSTY-H009` (naming the component)
+  in the browser console and starts that hook's state over. A hook outside a component render (an event
+  handler, an effect, a server-only page) panics with `RUSTY-H010`.
+- **Keys.** Give list items a stable `key=` (elements or components). Keyed rows are moved, not rebuilt,
+  so focus, caret, typed text and component state stay with their row. A `for` loop rendering unkeyed
+  elements inside an island logs a one-time `RUSTY-V022` warning in the browser console; items are then
+  matched by position. Outside islands, `key` renders nothing.
+- **Inputs.** `value={state}` with `on:input` is a controlled input (the live value follows the state);
+  without `value` the input keeps what was typed. Focus and the caret survive re-renders.
 - **Events:** `on:click`, `on:input`, `on:submit`, ... take `move |ev: Event| ...`. `Event` has
   `value()`, `checked()`, `key()`, `prevent_default()` and `stop_propagation()`. Outside an island,
-  `on:` handlers are ignored.
-- **Props** are serialized into the HTML (`data-props`) and read back in the browser, so every prop
-  type implements serde's `Serialize` and `Deserialize`. For your own types:
-  `#[derive(rusty::serde::Serialize, rusty::serde::Deserialize)] #[serde(crate = "rusty::serde")]`.
+  `on:` handlers are ignored. `rusty::log(msg)` writes to the browser console.
+- **Signals still work** (secondary API): `signal(v)`, `memo(f)` and `effect(f)` inside an island are
+  hooks too (the same handle on every render), and reading a signal while rendering re-renders the
+  component when it changes. `{signal}` and `{move || expr}` render their current value. Prefer
+  `use_state`/`use_memo`/`use_effect` in new code.
 - Islands cannot take `children`, be `async` or be generic. Island names must be unique.
 - `src/islands.rs` is also compiled on its own for the browser: it may use `rusty`, `std` and its own
   submodules (`crate::islands::...`), but nothing else from `src/` and no other crates.
 - **Render the same HTML on both sides.** No randomness, clocks or browser-only state while rendering;
-  do that in `effect`. A difference logs `RUSTY-H001` in the browser console (with both HTML
-  versions), and the island is re-rendered in the browser.
+  read those in `use_effect` and keep them in state. The browser's first render must match the server
+  HTML: then the existing nodes are kept as they are. A difference logs `RUSTY-H001` in the browser
+  console (with both HTML versions), and the island is patched to the browser's render.
+- **Effects never run on the server**, where islands render once. Client navigation that removes an
+  island runs its effect cleanups.
 - To check an island, open the page in a browser (`curl` only shows the server HTML), watch the
   console for `RUSTY-H…` errors, and look for `data-hydrated` on the `<rusty-island>` element.
 
@@ -593,6 +939,80 @@ The build needs the `wasm32-unknown-unknown` target (`rustup target add wasm32-u
 binaryen's `wasm-opt` is installed, and prints the WASM size. Assets go to `.rusty/islands/` with
 content hashes in their names, and are served at `/_rusty/islands/`. Without the wasm32 target,
 `rusty dev` warns and serves islands as plain HTML.
+
+## JS islands and npm packages
+
+For browser libraries from npm (charts, maps, editors, date pickers, animation), write a **JS island**:
+a JavaScript or TypeScript module in `js/` that the server-rendered page mounts on an element. The
+server stays Rust: npm packages run only in the browser.
+
+```sh
+rusty add chart.js          # or chart.js@4.6.3; runs npm/pnpm/bun, updates package.json + the lockfile
+```
+
+```ts
+// js/chart.ts: every js/<name>.{js,mjs,jsx,ts,tsx} is an entry, mounted as module="<name>"
+import { Chart, BarController, BarElement, CategoryScale, LinearScale } from "chart.js";
+Chart.register(BarController, BarElement, CategoryScale, LinearScale);
+
+export function mount(el: HTMLElement, props: { labels: string[]; values: number[] }) {
+  const canvas = document.createElement("canvas");
+  el.replaceChildren(canvas);                      // replaces the server-rendered fallback
+  const chart = new Chart(canvas, { type: "bar", data: { labels: props.labels, datasets: [{ data: props.values }] } });
+  return () => chart.destroy();                    // optional cleanup, run on unmount
+}
+```
+
+```rust
+// app/chart/page.rs
+use rusty::prelude::*;
+
+#[derive(rusty::serde::Serialize)]
+#[serde(crate = "rusty::serde")]
+struct ChartProps { labels: Vec<String>, values: Vec<u32> }
+
+pub fn page() -> View {
+    let props = ChartProps { labels: vec!["Mon".into(), "Tue".into()], values: vec![3, 5] };
+    view! {
+        <JsIsland module="chart" props={props} class="h-64">
+            <p>"Loading the chart…"</p>
+        </JsIsland>
+    }
+}
+```
+
+- `<JsIsland module="name" props={value} class="..">fallback</JsIsland>` renders
+  `<rusty-js data-module="name" data-props="{json}" class=".." style="display:block">fallback</rusty-js>`.
+  `module` is required; `props` (any `Serialize` value, default `null`) and `class` are optional. Props
+  are serialized with serde and attribute-escaped like island props. Outside `view!`:
+  `JsIsland::new("chart", &props).class("h-64").children(view! { .. })`.
+- **Only pages that render a `<JsIsland>` load JS island code:** one small loader before `</body>`. When an
+  element comes within 200 px of the viewport, the loader imports its module from `/_rusty/js/` and calls
+  `mount(el, props)`. If the module imports CSS (`import "leaflet/dist/leaflet.css"`), its stylesheet is
+  added first.
+- **Module contract:** `export function mount(el, props)` (required); it may return a cleanup function.
+  `export function unmount(el)` is optional. Client navigation calls both for you: JS islands in content
+  it removes are unmounted (`unmount(el)`, then the cleanup), and those in new content are mounted
+  (islands in kept layouts stay mounted). Custom code can do the same with `window.rustyJs.unmount(root)`
+  and `window.rustyJs.mount(root)`.
+- Files in `js/` whose name starts with `_` (`js/_shared.ts`) are shared modules, not entries. Entry
+  names use letters, digits, `-` and `_` (`RUSTY-E106` otherwise).
+- **Bundling** uses a pinned esbuild ({{esbuild_version}}), downloaded once into the user cache and SHA-256
+  checked before it runs (no Node.js needed to bundle). `rusty dev` bundles on every change in `js/`,
+  `package.json` or the lockfile and reloads the page (the app keeps running); errors show in the
+  browser overlay as `RUSTY-E105` with the file and line. `rusty build` writes minified, content-hashed
+  bundles (shared code in `chunks/`) to `.rusty/js/` with `manifest.json`, served at `/_rusty/js/` by the
+  native server, Workers and the Docker image.
+- **Packages:** `package.json` and the lockfile (`package-lock.json`, `pnpm-lock.yaml` or `bun.lock`) are
+  committed. Builds install exactly what the lockfile says (`npm ci`, `pnpm install --frozen-lockfile`,
+  `bun install --frozen-lockfile`) when `node_modules/` is missing or older than the lockfile. Without a
+  package manager, `rusty add` and builds stop with `RUSTY-E100`. Rusty never contacts the npm registry
+  itself and passes no extra flags: install scripts run only as your package manager's defaults allow
+  (`npm` runs them; `pnpm` 10+ and `bun` block untrusted ones).
+- **Debugging:** open the page in a browser and watch the console for `RUSTY-H007` (module missing, not
+  bundled, or no `mount` export) and `RUSTY-H008` (`mount` threw). `curl` shows only the server HTML.
+- A JS island and an `#[island]` are independent: use `#[island]` for Rust state and reactivity, a JS
+  island for npm libraries.
 
 ## Conventions
 
@@ -604,7 +1024,7 @@ content hashes in their names, and are served at `/_rusty/islands/`. Without the
 
 ## Error codes
 
-`RUSTY-E0xx` codes come from routing, the CLI and the runtime, `RUSTY-V0xx` from `view!`, `#[component]` and `#[island]`,
+`RUSTY-E0xx` and `RUSTY-E1xx` codes come from routing, the CLI and the runtime, `RUSTY-V0xx` from `view!`, `#[component]` and `#[island]`,
 `RUSTY-H0xx` from islands in the browser console.
 Codes are stable: a code never changes its meaning. Every diagnostic names the file and line, a hint and a docs
 anchor into this file (`AGENTS.md#rusty-e005`):
@@ -648,6 +1068,12 @@ The most common:
 | `RUSTY-E090` | `REVALIDATE` or `DYNAMIC` in `page.rs` is not a `pub const` |
 | `RUSTY-E093` | a cached page failed to re-render in the background; the stale copy is still served |
 | `RUSTY-E094` | `rusty docker` found no `Dockerfile` |
+| `RUSTY-E095` | `RUSTY_SECRET` is not set (signed cookies and sessions fail) |
+| `RUSTY-E097` | the session store failed (missing `rusty_sessions` table, or a cookie session over ~3 KB) |
+| `RUSTY-E098` | a cookie was not set: invalid name or attribute, or set inside `<Suspense>` |
+| `RUSTY-E110` | `middleware.rs` outside `app/`'s root; `RUSTY-E112` an invalid `MATCHER` |
+| `RUSTY-E113` | `Next::Rewrite` to something that is not a path on this site |
+| `RUSTY-E114` | `set_response_header` with an invalid name or value, or a framework header |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -656,8 +1082,14 @@ The most common:
 | `RUSTY-E051` | the `wasm32-unknown-unknown` target is missing (islands are not interactive) |
 | `RUSTY-E053` | wasm-bindgen could not be downloaded (set `RUSTY_WASM_BINDGEN_BIN`) |
 | `RUSTY-E056` | `src/islands.rs` does not compile for the browser |
+| `RUSTY-E100` | no package manager (npm, pnpm or bun) for `rusty add` or the `js/` packages |
+| `RUSTY-E105` | a `js/` entry does not bundle (esbuild error at the file and line) |
+| `RUSTY-V020` | `<JsIsland>` misuse: no `module`, or a prop other than `module`, `props`, `class` |
+| `RUSTY-H007` | a JS island's module is missing, not bundled, or has no `mount` export (browser console) |
 | `RUSTY-H001` | hydration mismatch (browser console): server and browser HTML differ |
 | `RUSTY-H002` | an island's props could not be read back in the browser |
+| `RUSTY-H009` | a component changed the order of its hooks (browser console; H010: a hook outside a render, H011: too many re-renders) |
+| `RUSTY-V022` | a `for` loop in an island renders items without `key=` (browser console warning) |
 
 Every code is listed in the [error index](#error-index) at the end of this file.
 
@@ -683,6 +1115,9 @@ docker run --rm -p 3000:3000 {{name}}        # add -v {{name}}-data:/app/data wh
   checkout: `rusty docker` adds `--build-context rusty-src=<checkout> --build-arg RUSTY_SRC=<checkout>`.
 - `rusty docker --json` prints `{"image","build","run","rusty_src"}`.
 
+- JS islands are bundled in the image: an `esbuild` stage (the pinned version, SHA-256 checked) and a
+  `js` stage (`node:22-bookworm-slim`) that installs from the committed lockfile (`npm ci`) and bundles
+  `js/` like `rusty build`, before the app is compiled.
 - Islands are not compiled to WebAssembly in the image yet: pages render, and `#[island]` components
   stay static HTML there (as they do when the wasm32 toolchain is missing). Use `rusty build` + `rusty start`
   or Workers for interactive islands.
@@ -696,7 +1131,7 @@ with the design tokens, `src/components.rs`, `public/` with the fonts, this file
 
 | Template | What it adds |
 |---|---|
-| `minimal` (default) | the welcome page (`src/welcome.rs`, real data from the route table), `app/api/hello/route.rs` and an example island (`src/islands.rs`, `/counter`) |
+| `minimal` (default) | the welcome page (`src/welcome.rs`, real data from the route table), `app/api/hello/route.rs`, an example island (`src/islands.rs`, `/counter`) and an example JS island (`js/chart.ts` with Chart.js from npm, `/chart`, `package.json` + `package-lock.json`) |
 | `blog` | Markdown posts in `content/posts/*.md`, the index at `/`, posts at `/blog/[slug]` with per-post metadata |
 | `api-sqlite` | `migrations/0001_init.sql`, CRUD routes in `app/api/items/`, a page at `/` listing the rows, `rusty::db` on |
 
@@ -742,10 +1177,17 @@ A missing or empty `title` is `400`. To add a column, add `migrations/0002_<name
 | `RUSTY_CACHE_DISK` | the app binary | also store cached pages and data in this directory |
 | `RUSTY_MIGRATE` | the app binary | `0` skips applying `migrations/` at start (apps using `rusty::db`) |
 | `RUSTY_HEALTHCHECK_PATH` | `<app binary> --healthcheck` | the path the health check requests (default `/`) |
-| `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind binary is cached (default: the user cache directory) |
+| `RUSTY_ESBUILD_BIN` | `rusty` | use this esbuild binary instead of downloading the pinned one (not checksum-verified) |
+| `RUSTY_PACKAGE_MANAGER` | `rusty` | `npm`, `pnpm` or `bun`: the package manager for `rusty add` and `js/` installs (default: from the lockfile, else the first installed) |
+| `RUSTY_CACHE_DIR` | `rusty` | where the Tailwind, esbuild and wasm-bindgen binaries are cached (default: the user cache directory) |
 | `RUSTY_TAILWIND_BIN` | `rusty` | use this Tailwind binary instead of downloading one |
 | `RUSTY_WASM_BINDGEN_BIN` | `rusty` | use this wasm-bindgen binary (same version as the `rusty` crate's) instead of downloading one |
 | `RUSTY_WASM_OPT_BIN` | `rusty build` | the `wasm-opt` to run (default: `wasm-opt` on `PATH`, skipped if missing) |
+| `RUSTY_SECRET` | the app (env natively, a Worker secret on Workers) | comma-separated secrets (32+ bytes each, newest first) for signed/encrypted cookies and sessions; `rusty dev` and `rusty preview` make a random one when unset |
+| `RUSTY_MAX_BODY`, `RUSTY_MAX_FILE_SIZE` | the app | largest request body and uploaded file in bytes (`10m` works; default 10 MiB and 5 MiB) |
+| `RUSTY_ALLOWED_ORIGINS` | the app | extra origins (comma-separated, `https://example.com`) whose form posts actions accept |
+| `RUSTY_SESSION_STORE` | the app | `cookie` (default: encrypted cookie) or `db` (`rusty_sessions` table, feature `db`) |
+| `RUSTY_SESSION_MAX_AGE`, `RUSTY_SESSION_IDLE` | the app | session lifetime and idle timeout in seconds (default 30 days and 7 days; idle `0` = off) |
 | `RUSTY_DB` | the app binary, `rusty db migrate` | SQLite file, relative to the project root (default `.rusty/db.sqlite`) |
 | `RUSTY_WORKER_BUILD` | `rusty build --target workers` | the `worker-build` command (default: `worker-build` on PATH) |
 | `RUSTY_WRANGLER` | `rusty preview` | the wrangler command (default: `wrangler` on PATH, else `npx wrangler@4.176.0`) |
@@ -804,6 +1246,30 @@ The port is in use. Fix: stop the other server, or pass `--port 3001`.
 #### RUSTY-E013
 
 No free local port. Fix: free some local ports and run `rusty dev` again.
+
+#### RUSTY-E014
+
+The request body is too large. Fix: send less, or raise RUSTY_MAX_BODY (bytes, or e.g. `20m`; default 10 MiB); on Workers set it as a var.
+
+#### RUSTY-E015
+
+The form could not be read. Fix: post `application/x-www-form-urlencoded` or `multipart/form-data` (UTF-8 text, at most 1000 fields), and make the struct passed to `req.form()` match the fields; read numbers as `String` to validate them yourself.
+
+#### RUSTY-E016
+
+An uploaded file is too large. Fix: upload a smaller file, or raise RUSTY_MAX_FILE_SIZE (bytes, or e.g. `20m`; default 5 MiB) and RUSTY_MAX_BODY with it.
+
+#### RUSTY-E017
+
+A form post was refused as cross-site. Fix: post from a page of this site whose `<form method="post">` the app rendered (it carries `_rusty_csrf`), keep RUSTY_SECRET set and stable, set RUSTY_ALLOWED_ORIGINS behind a proxy that changes Host, or mark a webhook action `#[action(csrf = false)]`.
+
+#### RUSTY-E018
+
+No such Server Action. Fix: post to `?/<name>` of an `#[action]` fn in the page's page.rs, or add `pub async fn action(req: &Request) -> ActionResult` for plain posts.
+
+#### RUSTY-E019
+
+Invalid `#[action]` attribute. Fix: write `#[action]` or `#[action(csrf = false)]`.
 
 #### RUSTY-E020
 
@@ -1005,9 +1471,73 @@ A background revalidation failed. Fix: the stale copy is still served and the ne
 
 No Dockerfile in the project. Fix: copy Dockerfile and .dockerignore from a fresh `rusty new` project into the project root.
 
+#### RUSTY-E095
+
+`RUSTY_SECRET` is not set. Fix: set `RUSTY_SECRET` to a random string of at least 32 bytes (`openssl rand -base64 48`); on Workers `wrangler secret put RUSTY_SECRET`. Signed and encrypted cookies and sessions fail until it is set.
+
+#### RUSTY-E096
+
+`RUSTY_SECRET` is invalid. Fix: every comma-separated secret in `RUSTY_SECRET` must be at least 32 bytes; put the newest first.
+
+#### RUSTY-E097
+
+The session store failed. Fix: for `RUSTY_SESSION_STORE=db` run `rusty db add-sessions` then `rusty db migrate` and enable the `db` feature; keep cookie-store sessions under about 3 KB.
+
+#### RUSTY-E098
+
+A cookie could not be set. Fix: use a cookie name made of letters, digits and `-_.`, no `;` in Path/Domain, `Path=/` and no Domain for `__Host-` names, and set cookies and session values in the page body, not inside `<Suspense>`.
+
 #### RUSTY-E099
 
 An internal I/O error. Fix: check file permissions in the project; report it if it persists.
+
+#### RUSTY-E100
+
+No package manager (npm, pnpm or bun). Fix: install Node.js 22+ (it brings npm) from https://nodejs.org, or pnpm or bun; set RUSTY_PACKAGE_MANAGER to choose one.
+
+#### RUSTY-E101
+
+Installing npm packages failed. Fix: read the package manager's output in the message; after editing package.json by hand, run `rusty add` (or your package manager) to update the lockfile, and commit both.
+
+#### RUSTY-E102
+
+No esbuild binary for this platform. Fix: set RUSTY_ESBUILD_BIN to an esbuild binary.
+
+#### RUSTY-E103
+
+Esbuild could not be downloaded. Fix: check the network (it downloads once from registry.npmjs.org), or set RUSTY_ESBUILD_BIN to a local esbuild binary.
+
+#### RUSTY-E104
+
+Esbuild failed its checksum. Fix: delete the cached download and run again; never skip the checksum.
+
+#### RUSTY-E105
+
+A js/ entry does not bundle. Fix: fix the JavaScript or TypeScript error at the file and line shown; run `rusty add <package>` for a missing import.
+
+#### RUSTY-E106
+
+Invalid js/ entry. Fix: name entries js/<name>.{js,mjs,jsx,ts,tsx} with letters, digits, `-` or `_`, one file per name.
+
+#### RUSTY-E110
+
+`middleware.rs` is not at the root of `app/`. Fix: move it to `app/middleware.rs` and limit it with `pub const MATCHER: &[&str] = &["/section", "/section/*rest"];`.
+
+#### RUSTY-E111
+
+`middleware.rs` has no `pub fn middleware`. Fix: add `pub fn middleware(req: &Request) -> Next` or `pub async fn middleware(req: &Request) -> Result<Next>`.
+
+#### RUSTY-E112
+
+Invalid `MATCHER` in `middleware.rs`. Fix: write `pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last).
+
+#### RUSTY-E113
+
+Invalid rewrite target. Fix: `Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites.
+
+#### RUSTY-E114
+
+A response header could not be set. Fix: `set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework.
 
 #### RUSTY-E500
 
@@ -1089,9 +1619,25 @@ An async island. Fix: islands are synchronous: load data in the page and pass it
 
 #[island] takes no arguments. Fix: write `#[island]` on its own.
 
+#### RUSTY-V020
+
+<JsIsland> misuse. Fix: write `<JsIsland module="chart" props={data} class="..">fallback</JsIsland>`: `module` is required.
+
+#### RUSTY-V021
+
+Invalid #[action]. Fix: put `#[action]` (or `#[action(csrf = false)]`) on a `pub async fn name(req: &Request) -> ActionResult` in page.rs.
+
+#### RUSTY-V022
+
+A list in an island has no keys. Fix: give each item a stable key: `for item in items.iter() { <li key={item.id}>..</li> }` (a browser console warning).
+
+#### RUSTY-V023
+
+`key` without a value. Fix: write `key={item.id}`: a value that identifies the item among its siblings.
+
 #### RUSTY-H001
 
-Hydration mismatch. Fix: render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (use effect()).
+Hydration mismatch. Fix: render the same HTML on the server and in the browser: no randomness, clocks or browser-only state while rendering (read those in use_effect and keep them in state).
 
 #### RUSTY-H002
 
@@ -1112,3 +1658,23 @@ An island panicked. Fix: read the panic message in the console and fix the islan
 #### RUSTY-H006
 
 A signal was written while it is being read. Fix: read the value first (`let v = s.get();`), then `set` it, instead of writing inside `with`/`update`.
+
+#### RUSTY-H007
+
+A JS island module is missing or has no mount export. Fix: check js/<module>.{js,ts} exists, exports `mount(el, props)`, and the bundle built (`rusty dev` shows errors).
+
+#### RUSTY-H008
+
+A JS island's mount() or unmount() threw. Fix: read the error in the console and fix the module in js/.
+
+#### RUSTY-H009
+
+A component changed the order of its hooks. Fix: call hooks (use_state, use_effect, signal, ...) at the top of the component, the same ones in the same order on every render: never inside `if`, loops or closures.
+
+#### RUSTY-H010
+
+A hook was called outside a component render. Fix: call hooks in the body of an #[island] or of a #[component] rendered inside one, not in event handlers, effects or server-only pages.
+
+#### RUSTY-H011
+
+Too many re-renders. Fix: set state in event handlers, not unconditionally while rendering; give use_effect dependencies that stop changing.

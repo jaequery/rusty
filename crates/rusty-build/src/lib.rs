@@ -23,6 +23,7 @@
 //! | `app/**/layout.rs`            | wraps every page below it     |
 //! | `app/not_found.rs`            | 404 page                      |
 //! | `app/**/error.rs`             | page for failed renders below |
+//! | `app/middleware.rs`           | runs before every matched URL |
 //!
 //! `page.rs` and `layout.rs` may also export `metadata()` (see `rusty::Metadata`).
 
@@ -129,6 +130,22 @@ pub struct Route {
     pub error: Option<String>,
     /// For pages: the cache constants it exports (`REVALIDATE`, `DYNAMIC`).
     pub cache: CacheConsts,
+    /// For pages: the Server Actions it exports (`action`, `#[action]` fns).
+    pub actions: Vec<ActionSig>,
+}
+
+/// A Server Action in `page.rs`: `pub async fn action(req: &Request)` (the default) or an
+/// `#[action]` fn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionSig {
+    /// `""` for `action`, else the fn name (posted to as `?/name`).
+    pub name: String,
+    /// The fn name.
+    pub func: String,
+    /// Its signature.
+    pub sig: FnSig,
+    /// `false` with `#[action(csrf = false)]`.
+    pub csrf: bool,
 }
 
 /// The segment config a `page.rs` exports for the page cache.
@@ -149,6 +166,17 @@ pub struct ErrorFile {
     pub abs: PathBuf,
     /// Layouts at or above its folder (relative), outermost first.
     pub layouts: Vec<String>,
+}
+
+/// `app/middleware.rs`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MiddlewareFile {
+    /// Its `middleware` function.
+    pub sig: FnSig,
+    /// Absolute path.
+    pub abs: PathBuf,
+    /// The `MATCHER` patterns, or `None` (every path).
+    pub matcher: Option<Vec<String>>,
 }
 
 /// A `layout.rs` and the part of the URL space it wraps.
@@ -183,6 +211,8 @@ pub struct Scan {
     pub error: Option<(FnSig, PathBuf)>,
     /// Every `error.rs`, by relative file.
     pub errors: BTreeMap<String, ErrorFile>,
+    /// `app/middleware.rs`, if the app has one.
+    pub middleware: Option<MiddlewareFile>,
     /// `metadata` functions exported by layouts, by relative file.
     pub layout_metadata: BTreeMap<String, FnSig>,
     /// Every file under `app/`, relative, sorted.
@@ -191,6 +221,56 @@ pub struct Scan {
     pub public: Vec<String>,
     /// Island asset file names in `.rusty/islands/`: `(js, wasm)`.
     pub islands: Option<(String, String)>,
+    /// Bundled JS entries in `.rusty/js/`, by name: `(name, js file, css file)`.
+    pub js: Vec<(String, String, Option<String>)>,
+}
+
+/// The bundled JS entries (`(name, js, css)` file names in `.rusty/js/`), if `rusty dev` or
+/// `rusty build` bundled `js/`.
+///
+/// `rusty` passes them in `RUSTY_JS` (`name=file.js[,file.css]`, space-separated, or empty
+/// for none). A plain `cargo build` falls back to `.rusty/js/manifest.json` from the last
+/// `rusty` build.
+pub fn js_entries(root: &Path) -> Vec<(String, String, Option<String>)> {
+    println!("cargo:rerun-if-env-changed=RUSTY_JS");
+    if let Ok(value) = std::env::var("RUSTY_JS") {
+        return parse_js_env(&value);
+    }
+    let manifest = root.join(".rusty").join("js").join("manifest.json");
+    let Ok(text) = std::fs::read_to_string(&manifest) else {
+        return Vec::new();
+    };
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(entries) = json["entries"].as_object() {
+        for (name, entry) in entries {
+            if let Some(js) = entry["js"].as_str() {
+                let css = entry["css"].as_str().map(str::to_string);
+                out.push((name.clone(), js.to_string(), css));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Parses `RUSTY_JS`: `chart=chart-1a2b.js map=map-3c4d.js,map-3c4d.css`.
+pub fn parse_js_env(value: &str) -> Vec<(String, String, Option<String>)> {
+    let mut out: Vec<_> = value
+        .split_whitespace()
+        .filter_map(|item| {
+            let (name, files) = item.split_once('=').filter(|(n, _)| !n.is_empty())?;
+            let mut files = files.split(',');
+            let js = files.next().filter(|f| !f.is_empty())?;
+            let css = files.next().filter(|f| !f.is_empty());
+            Some((name.to_string(), js.to_string(), css.map(str::to_string)))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// The island asset file names (`(js, wasm)` in `.rusty/islands/`), if `rusty dev` or
@@ -234,6 +314,7 @@ pub fn generate() {
         }
         scan.description = std::env::var("CARGO_PKG_DESCRIPTION").unwrap_or_default();
         scan.islands = island_assets(&root);
+        scan.js = js_entries(&root);
         scan
     });
     match scanned.map(|scan| codegen(&scan)) {
@@ -297,6 +378,10 @@ pub fn scan(root: &Path) -> Result<Scan, BuildError> {
             args: 0,
         });
         scan.not_found = Some((sig, abs));
+    }
+    let abs = app.join("middleware.rs");
+    if abs.is_file() {
+        scan.middleware = scan_middleware(&abs)?;
     }
     scan.error = scan
         .errors
@@ -371,6 +456,16 @@ fn scan_dir(
     error: Option<&str>,
     scan: &mut Scan,
 ) -> Result<(), BuildError> {
+    let middleware = dir.join("middleware.rs");
+    if dir != root.join("app") && middleware.is_file() {
+        return Err(err(
+                "RUSTY-E110",
+                &rel_of(root, &middleware),
+                0,
+                "middleware.rs only works at the root (app/middleware.rs); move it there and \
+                 limit it to this section with `pub const MATCHER: &[&str] = &[\"/section\", \"/section/*rest\"];`",
+        ));
+    }
     let mut layouts = layouts.to_vec();
     let layout = dir.join("layout.rs");
     if layout.is_file() {
@@ -451,6 +546,7 @@ fn scan_dir(
             revalidate: find_const(&page, &rel, "REVALIDATE")?,
             dynamic: find_const(&page, &rel, "DYNAMIC")?,
         };
+        let actions = find_actions(&page, &rel)?;
         scan.routes.push(Route {
             path: path.clone(),
             kind: Kind::Page,
@@ -463,6 +559,7 @@ fn scan_dir(
             metadata,
             error: error.clone(),
             cache,
+            actions,
         });
     }
     if route.is_file() {
@@ -493,6 +590,7 @@ fn scan_dir(
             metadata: None,
             error: None,
             cache: CacheConsts::default(),
+            actions: Vec::new(),
         });
     }
 
@@ -628,6 +726,7 @@ fn find_fn(
                 "page" => "`page()` or `page(req: &Request)`",
                 "layout" => "`layout(children: View)` or `layout(req: &Request, children: View)`",
                 "metadata" => "`metadata()` or `metadata(req: &Request)`",
+                "middleware" => "`middleware(req: &Request)`",
                 _ => "no arguments or `(req: Request)`",
             };
             return Err(err(
@@ -643,6 +742,108 @@ fn find_fn(
         }));
     }
     Ok(None)
+}
+
+/// The Server Actions of a `page.rs`: `pub [async] fn action(..)` and every fn marked
+/// `#[action]` / `#[rusty::action]`. Each must be `pub` (`RUSTY-E004`) and take no argument
+/// or `req: &Request` (`RUSTY-E009`); the attribute takes nothing or `csrf = <bool>`
+/// (`RUSTY-E019`). A file that does not parse has none (rustc reports the syntax error).
+fn find_actions(path: &Path, rel: &str) -> Result<Vec<ActionSig>, BuildError> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| err("RUSTY-E099", rel, 0, format!("cannot read: {e}")))?;
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in file.items {
+        let syn::Item::Fn(f) = item else { continue };
+        let attr = f.attrs.iter().find(|a| {
+            a.path()
+                .segments
+                .last()
+                .is_some_and(|seg| seg.ident == "action")
+        });
+        let func = f.sig.ident.to_string();
+        if attr.is_none() && func != "action" {
+            continue;
+        }
+        let line = f.sig.ident.span().start().line;
+        if !matches!(f.vis, syn::Visibility::Public(_)) {
+            return Err(err(
+                "RUSTY-E004",
+                rel,
+                line,
+                format!("`fn {func}` is a Server Action and must be public: write `pub async fn {func}`"),
+            ));
+        }
+        let args = f.sig.inputs.len();
+        if args > 1 {
+            return Err(err(
+                "RUSTY-E009",
+                rel,
+                line,
+                format!("`{func}` takes {args} argument(s); a Server Action takes `()` or `(req: &Request)`"),
+            ));
+        }
+        let csrf = match attr {
+            None => true,
+            Some(a) => action_csrf(a).ok_or_else(|| {
+                err(
+                    "RUSTY-E019",
+                    rel,
+                    a.path()
+                        .segments
+                        .last()
+                        .map_or(line, |s| s.ident.span().start().line),
+                    format!("`#[action]` on `{func}` takes no arguments or `csrf = false`"),
+                )
+            })?,
+        };
+        out.push(ActionSig {
+            name: if func == "action" {
+                String::new()
+            } else {
+                func.clone()
+            },
+            func,
+            sig: FnSig {
+                is_async: f.sig.asyncness.is_some(),
+                args,
+            },
+            csrf,
+        });
+    }
+    Ok(out)
+}
+
+/// The `csrf` setting of an `#[action]` / `#[action(csrf = <bool>)]` attribute.
+fn action_csrf(attr: &syn::Attribute) -> Option<bool> {
+    match &attr.meta {
+        syn::Meta::Path(_) => Some(true),
+        syn::Meta::List(list) => {
+            let nv: syn::MetaNameValue = syn::parse2(list.tokens.clone()).ok()?;
+            match (&nv.value, nv.path.is_ident("csrf")) {
+                (
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Bool(b),
+                        ..
+                    }),
+                    true,
+                ) => Some(b.value),
+                _ => None,
+            }
+        }
+        syn::Meta::NameValue(_) => None,
+    }
+}
+
+/// The methods a route answers, as listed in the route table.
+fn route_methods(route: &Route) -> Vec<String> {
+    match route.kind {
+        Kind::Page if route.actions.is_empty() => vec!["GET".into(), "HEAD".into()],
+        Kind::Page => vec!["GET".into(), "HEAD".into(), "POST".into()],
+        Kind::Api => route.methods.iter().map(|(m, _)| m.clone()).collect(),
+    }
 }
 
 /// Whether `path` exports the cache constant `name` (`REVALIDATE` or `DYNAMIC`). It must
@@ -685,9 +886,124 @@ fn find_const(path: &Path, rel: &str, name: &str) -> Result<bool, BuildError> {
     Ok(false)
 }
 
+/// Reads `app/middleware.rs`: its `middleware` function (`RUSTY-E111` when missing) and
+/// `MATCHER` (`RUSTY-E112` unless a `pub const` list of valid route patterns).
+/// Returns `None` when the file does not parse (rustc reports the syntax error).
+fn scan_middleware(abs: &Path) -> Result<Option<MiddlewareFile>, BuildError> {
+    let rel = "app/middleware.rs";
+    let sig = match find_fn(abs, rel, "middleware", &[1])? {
+        Some(sig) => sig,
+        None if parses(abs) => {
+            return Err(err(
+                "RUSTY-E111",
+                rel,
+                1,
+                "missing `pub fn middleware(req: &Request) -> Next` (or `pub async fn middleware(req: &Request) -> Result<Next>`)",
+            ));
+        }
+        None => return Ok(None),
+    };
+    let src = std::fs::read_to_string(abs)
+        .map_err(|e| err("RUSTY-E099", rel, 0, format!("cannot read: {e}")))?;
+    let Ok(file) = syn::parse_file(&src) else {
+        return Ok(None);
+    };
+    let mut matcher = None;
+    for item in &file.items {
+        let (ident, line) = match item {
+            syn::Item::Const(c) => (&c.ident, c.ident.span().start().line),
+            syn::Item::Static(st) => (&st.ident, st.ident.span().start().line),
+            _ => continue,
+        };
+        if ident != "MATCHER" {
+            continue;
+        }
+        let bad = |why: String| err("RUSTY-E112", rel, line, why);
+        let syn::Item::Const(c) = item else {
+            return Err(bad("`MATCHER` must be a `pub const`, not a static".into()));
+        };
+        if !matches!(c.vis, syn::Visibility::Public(_)) {
+            return Err(bad(
+                "`MATCHER` must be public: write `pub const MATCHER`".into()
+            ));
+        }
+        let syn::Expr::Reference(r) = &*c.expr else {
+            return Err(bad(
+                "`MATCHER` must be a list of string literals: `pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\"];`".into(),
+            ));
+        };
+        let syn::Expr::Array(array) = &*r.expr else {
+            return Err(bad(
+                "`MATCHER` must be a list of string literals: `&[\"/admin\", \"/admin/*rest\"]`"
+                    .into(),
+            ));
+        };
+        let mut patterns = Vec::new();
+        for elem in &array.elems {
+            let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(lit),
+                ..
+            }) = elem
+            else {
+                return Err(bad(
+                    "every `MATCHER` entry must be a string literal like \"/admin/*rest\"".into(),
+                ));
+            };
+            let pattern = lit.value();
+            check_matcher_pattern(&pattern).map_err(|why| {
+                err(
+                    "RUSTY-E112",
+                    rel,
+                    lit.span().start().line,
+                    format!("`MATCHER` entry {pattern:?}: {why}"),
+                )
+            })?;
+            patterns.push(pattern);
+        }
+        matcher = Some(patterns);
+    }
+    Ok(Some(MiddlewareFile {
+        sig,
+        abs: abs.to_path_buf(),
+        matcher,
+    }))
+}
+
+/// A `MATCHER` entry uses the route syntax: `/`, `/admin`, `/u/:id`, `/admin/*rest`.
+fn check_matcher_pattern(pattern: &str) -> Result<(), String> {
+    if !pattern.starts_with('/') {
+        return Err("patterns start with `/`".into());
+    }
+    let segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    for (i, seg) in segments.iter().enumerate() {
+        let name = seg.strip_prefix(':').or_else(|| seg.strip_prefix('*'));
+        if let Some(name) = name {
+            let ident = name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !ident {
+                return Err(format!(
+                    "`{seg}`: parameter names must be identifiers like `:id` or `*rest`"
+                ));
+            }
+            if seg.starts_with('*') && i + 1 != segments.len() {
+                return Err(format!("`{seg}`: a catch-all must be the last segment"));
+            }
+        } else if seg.contains(['?', '#', '*', '(', ')', '[', ']']) {
+            return Err(format!(
+                "`{seg}`: use the route syntax (`/admin`, `/u/:id`, `/admin/*rest`), not a regex or a folder name"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The route table served at `/_rusty/routes.json` and printed by `rusty routes --json`.
 ///
-/// `{"app": name, "routes": [...], "not_found": file|null, "error": file|null}`. Each entry has
+/// `{"app": name, "routes": [...], "not_found": file|null, "error": file|null,
+/// "middleware": {"file", "matcher": [patterns]|null, "async"}|null}`. Each entry has
 /// `path` (pattern), `kind` (`page`, `route` or `layout`), `methods`, `params`, `file`, `layouts`
 /// (the chain that wraps it, outermost first) and `async`. Sorted by path, layouts first.
 pub fn routes_json(scan: &Scan) -> String {
@@ -710,33 +1026,25 @@ pub fn routes_json(scan: &Scan) -> String {
         ));
     }
     for route in &scan.routes {
-        let (kind, rank, methods, is_async) = match route.kind {
-            Kind::Page => (
-                "page",
-                1,
-                vec!["GET".to_string(), "HEAD".to_string()],
-                route.page.as_ref().is_some_and(|s| s.is_async),
-            ),
-            Kind::Api => (
-                "route",
-                2,
-                route.methods.iter().map(|(m, _)| m.clone()).collect(),
-                route.methods.iter().any(|(_, s)| s.is_async),
-            ),
+        let methods = route_methods(route);
+        let (kind, rank, is_async) = match route.kind {
+            Kind::Page => ("page", 1, route.page.as_ref().is_some_and(|s| s.is_async)),
+            Kind::Api => ("route", 2, route.methods.iter().any(|(_, s)| s.is_async)),
         };
-        entries.push((
-            route.path.clone(),
-            rank,
-            json!({
-                "path": route.path,
-                "kind": kind,
-                "methods": methods,
-                "params": route.params,
-                "file": route.file,
-                "layouts": route.layouts,
-                "async": is_async,
-            }),
-        ));
+        let mut entry = json!({
+            "path": route.path,
+            "kind": kind,
+            "methods": methods,
+            "params": route.params,
+            "file": route.file,
+            "layouts": route.layouts,
+            "async": is_async,
+        });
+        if !route.actions.is_empty() {
+            // The fn names; `action` is a plain POST, the others `POST ?/<name>`.
+            entry["actions"] = json!(route.actions.iter().map(|a| &a.func).collect::<Vec<_>>());
+        }
+        entries.push((route.path.clone(), rank, entry));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let special = |f: &Option<(FnSig, PathBuf)>, name: &str| {
@@ -749,6 +1057,11 @@ pub fn routes_json(scan: &Scan) -> String {
         "routes": entries.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
         "not_found": special(&scan.not_found, "not_found.rs"),
         "error": special(&scan.error, "error.rs"),
+        "middleware": scan.middleware.as_ref().map(|m| json!({
+            "file": "app/middleware.rs",
+            "matcher": m.matcher,
+            "async": m.sig.is_async,
+        })),
     });
     serde_json::to_string_pretty(&table).unwrap_or_default() + "\n"
 }
@@ -828,12 +1141,27 @@ fn call(module: &str, func: &str, sig: &FnSig, args: &[&str]) -> String {
     s
 }
 
+/// Writes one layout call: `view` (the children) goes in with the layout's boundary
+/// markers (see `rusty::nav`), and comes out wrapped in the layout.
+fn wrap_layout(fns: &mut String, indent: &str, file: &str, module: &str, sig: &FnSig) {
+    let _ = writeln!(
+        fns,
+        "{indent}let view = ::rusty::__private::layout_open({file:?}, view);"
+    );
+    let _ = writeln!(
+        fns,
+        "{indent}let view = ::rusty::__private::layout_close({file:?}, ::rusty::IntoPage::into_page({})?);",
+        call(module, "layout", sig, &["req", "view"])
+    );
+}
+
 /// Generates the Rust source included by `rusty::routes!()`.
 pub fn codegen(scan: &Scan) -> String {
     let mut files: Vec<&PathBuf> = scan.routes.iter().map(|r| &r.abs).collect();
     files.extend(scan.layouts.values().map(|(_, abs)| abs));
     files.extend(scan.not_found.iter().map(|(_, abs)| abs));
     files.extend(scan.errors.values().map(|e| &e.abs));
+    files.extend(scan.middleware.iter().map(|m| &m.abs));
     let mut modules: BTreeMap<PathBuf, String> = BTreeMap::new();
     for abs in files {
         let n = modules.len();
@@ -852,15 +1180,10 @@ pub fn codegen(scan: &Scan) -> String {
 
     for (i, route) in scan.routes.iter().enumerate() {
         let module = module_for(&route.abs);
-        let (methods, is_async): (Vec<String>, bool) = match route.kind {
-            Kind::Page => (
-                vec!["GET".into(), "HEAD".into()],
-                route.page.as_ref().is_some_and(|s| s.is_async),
-            ),
-            Kind::Api => (
-                route.methods.iter().map(|(m, _)| m.clone()).collect(),
-                route.methods.iter().any(|(_, s)| s.is_async),
-            ),
+        let methods = route_methods(route);
+        let is_async = match route.kind {
+            Kind::Page => route.page.as_ref().is_some_and(|s| s.is_async),
+            Kind::Api => route.methods.iter().any(|(_, s)| s.is_async),
         };
         let _ = writeln!(
             infos,
@@ -889,11 +1212,7 @@ pub fn codegen(scan: &Scan) -> String {
                 for layout in route.layouts.iter().rev() {
                     let (lsig, labs) = &scan.layouts[layout];
                     let lmod = module_for(labs);
-                    let _ = writeln!(
-                        fns,
-                        "            let view = ::rusty::IntoPage::into_page({})?;",
-                        call(&lmod, "layout", lsig, &["req", "view"])
-                    );
+                    wrap_layout(&mut fns, "            ", layout, &lmod, lsig);
                 }
                 let _ = writeln!(
                     fns,
@@ -949,6 +1268,28 @@ pub fn codegen(scan: &Scan) -> String {
                         ".with_cache(::rusty::cache::Policy::new({revalidate}, {dynamic}))"
                     );
                 }
+                if !route.actions.is_empty() {
+                    let mut entries = Vec::new();
+                    for (k, a) in route.actions.iter().enumerate() {
+                        let _ = writeln!(fns, "    fn action{i}_{k}<'a>(req: &'a ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::ActionResult>> {{");
+                        let _ = writeln!(
+                            fns,
+                            "        ::std::boxed::Box::pin(async move {{ let _ = req; ::rusty::IntoActionResult::into_action_result({}) }})\n    }}",
+                            call(&module, &a.func, &a.sig, &["req"])
+                        );
+                        entries.push(format!(
+                            "::rusty::Action {{ name: {:?}, run: action{i}_{k}, csrf: {} }}",
+                            a.name, a.csrf
+                        ));
+                    }
+                    let _ = writeln!(
+                        fns,
+                        "    static ACTIONS{i}: [::rusty::Action; {}] = [{}];",
+                        entries.len(),
+                        entries.join(", ")
+                    );
+                    let _ = write!(page, ".with_actions(&ACTIONS{i})");
+                }
                 let _ = writeln!(handlers, "            ::rusty::Handler::Page({page}),");
             }
             Kind::Api => {
@@ -985,12 +1326,7 @@ pub fn codegen(scan: &Scan) -> String {
 
     let wrap_root = |fns: &mut String, indent: &str| {
         if let Some((lsig, labs)) = root_layout {
-            let lmod = module_for(labs);
-            let _ = writeln!(
-                fns,
-                "{indent}let view = ::rusty::IntoPage::into_page({})?;",
-                call(&lmod, "layout", lsig, &["req", "view"])
-            );
+            wrap_layout(fns, indent, "app/layout.rs", &module_for(labs), lsig);
         }
     };
 
@@ -1030,11 +1366,7 @@ pub fn codegen(scan: &Scan) -> String {
             if wrapped {
                 for layout in file.layouts.iter().rev() {
                     let (lsig, labs) = &scan.layouts[layout];
-                    let _ = writeln!(
-                        fns,
-                        "            let view = ::rusty::IntoPage::into_page({})?;",
-                        call(&module_for(labs), "layout", lsig, &["req", "view"])
-                    );
+                    wrap_layout(&mut fns, "            ", layout, &module_for(labs), lsig);
                 }
             }
             let _ = writeln!(
@@ -1050,6 +1382,25 @@ pub fn codegen(scan: &Scan) -> String {
         }
     }
 
+    if let Some(mw) = &scan.middleware {
+        let module = module_for(&mw.abs);
+        let _ = writeln!(fns, "    fn middleware<'a>(req: &'a mut ::rusty::Request) -> ::rusty::BoxFuture<'a, ::rusty::Result<::rusty::Next>> {{");
+        let _ = writeln!(
+            fns,
+            "        ::std::boxed::Box::pin(async move {{ ::rusty::IntoNext::into_next({}) }})\n    }}",
+            call(&module, "middleware", &mw.sig, &["req"])
+        );
+        let _ = write!(
+            extra,
+            ".with_middleware(::rusty::Middleware::new(\"app/middleware.rs\", middleware){})",
+            if mw.matcher.is_some() {
+                format!(".with_matcher({module}::MATCHER)")
+            } else {
+                String::new()
+            }
+        );
+    }
+
     if let Some((js, wasm)) = &scan.islands {
         let _ = write!(
             extra,
@@ -1057,6 +1408,22 @@ pub fn codegen(scan: &Scan) -> String {
             format!("/_rusty/islands/{js}"),
             format!("/_rusty/islands/{wasm}")
         );
+    }
+
+    if !scan.js.is_empty() {
+        let _ = write!(extra, ".with_js_modules(&[");
+        for (name, js, css) in &scan.js {
+            let css = match css {
+                Some(css) => format!("Some({:?})", format!("/_rusty/js/{css}")),
+                None => "None".into(),
+            };
+            let _ = write!(
+                extra,
+                "::rusty::JsModule {{ name: {name:?}, url: {:?}, css: {css} }}, ",
+                format!("/_rusty/js/{js}")
+            );
+        }
+        let _ = write!(extra, "])");
     }
 
     let mut out = String::new();
@@ -1188,6 +1555,33 @@ mod tests {
         assert!(code.contains("::layout(req, view).await"), "{code}");
         assert!(code.contains("::GET().await"), "{code}");
         assert!(code.contains("::rusty::Method::Post"), "{code}");
+        assert!(!code.contains("with_js_modules"), "{code}");
+    }
+
+    #[test]
+    fn js_entries_become_js_modules() {
+        assert_eq!(
+            parse_js_env("map=map-3c4d.js,map-3c4d.css  chart=chart-1a2b.js bad =x.js"),
+            [
+                ("chart".to_string(), "chart-1a2b.js".to_string(), None),
+                (
+                    "map".to_string(),
+                    "map-3c4d.js".to_string(),
+                    Some("map-3c4d.css".to_string())
+                ),
+            ]
+        );
+        assert!(parse_js_env("").is_empty());
+
+        let t = TempApp::new("js");
+        t.file("app/page.rs", PAGE);
+        let mut scan = scan(&t.0).unwrap();
+        scan.js = parse_js_env("chart=chart-1a2b.js map=map.js,map.css");
+        let code = codegen(&scan);
+        assert!(
+            code.contains(".with_js_modules(&[::rusty::JsModule { name: \"chart\", url: \"/_rusty/js/chart-1a2b.js\", css: None }, ::rusty::JsModule { name: \"map\", url: \"/_rusty/js/map.js\", css: Some(\"/_rusty/js/map.css\") }, ])"),
+            "{code}"
+        );
     }
 
     #[test]
@@ -1229,6 +1623,170 @@ mod tests {
         let t = TempApp::new("badname");
         t.file("app/hello world/page.rs", PAGE);
         assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E008");
+    }
+
+    #[test]
+    fn finds_root_middleware_and_its_matcher() {
+        let t = TempApp::new("middleware");
+        t.file("app/page.rs", PAGE).file(
+            "app/middleware.rs",
+            "pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\", \"/u/:id\"];\npub async fn middleware(req: &Request) -> Next { todo!() }",
+        );
+        let found = super::scan(&t.0).unwrap();
+        let mw = found.middleware.as_ref().unwrap();
+        assert_eq!(
+            mw.sig,
+            FnSig {
+                is_async: true,
+                args: 1
+            }
+        );
+        assert_eq!(
+            mw.matcher.as_deref(),
+            Some(&["/admin".to_string(), "/admin/*rest".into(), "/u/:id".into()][..])
+        );
+        let code = codegen(&found);
+        assert!(code.contains("::middleware(req).await"), "{code}");
+        assert!(
+            code.contains(".with_middleware(::rusty::Middleware::new(\"app/middleware.rs\", middleware).with_matcher("),
+            "{code}"
+        );
+        let json: serde_json::Value = serde_json::from_str(&routes_json(&found)).unwrap();
+        assert_eq!(json["middleware"]["file"], "app/middleware.rs");
+        assert_eq!(json["middleware"]["matcher"][1], "/admin/*rest");
+        assert_eq!(json["middleware"]["async"], true);
+
+        let t = TempApp::new("middleware-all");
+        t.file("app/page.rs", PAGE).file(
+            "app/middleware.rs",
+            "pub fn middleware(req: &Request) -> Next { todo!() }",
+        );
+        let found = super::scan(&t.0).unwrap();
+        assert_eq!(found.middleware.as_ref().unwrap().matcher, None);
+        assert!(!codegen(&found).contains("with_matcher"));
+        let json: serde_json::Value = serde_json::from_str(&routes_json(&found)).unwrap();
+        assert_eq!(json["middleware"]["matcher"], serde_json::Value::Null);
+
+        let t = TempApp::new("middleware-none");
+        t.file("app/page.rs", PAGE);
+        let found = super::scan(&t.0).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&routes_json(&found)).unwrap();
+        assert_eq!(json["middleware"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn reports_middleware_errors() {
+        let mw = |name: &str, rel: &str, body: &str| {
+            let t = TempApp::new(name);
+            t.file("app/page.rs", PAGE).file(rel, body);
+            scan(&t.0).unwrap_err()
+        };
+        let ok_fn = "pub fn middleware(req: &Request) -> Next { todo!() }";
+        let e = mw("mw-nested", "app/admin/middleware.rs", ok_fn);
+        assert_eq!(
+            (e.code, e.file.as_str()),
+            ("RUSTY-E110", "app/admin/middleware.rs")
+        );
+        assert_eq!(
+            mw("mw-group", "app/(x)/middleware.rs", ok_fn).code,
+            "RUSTY-E110"
+        );
+        assert_eq!(
+            mw("mw-missing", "app/middleware.rs", "pub fn other() {}").code,
+            "RUSTY-E111"
+        );
+        assert_eq!(
+            mw(
+                "mw-private",
+                "app/middleware.rs",
+                "fn middleware(req: &Request) -> Next { todo!() }"
+            )
+            .code,
+            "RUSTY-E004"
+        );
+        assert_eq!(
+            mw(
+                "mw-arity",
+                "app/middleware.rs",
+                "pub fn middleware() -> Next { todo!() }"
+            )
+            .code,
+            "RUSTY-E009"
+        );
+        for matcher in [
+            "pub const MATCHER: &[&str] = &[\"admin\"];",
+            "pub const MATCHER: &[&str] = &[\"/admin/(.*)\"];",
+            "pub const MATCHER: &[&str] = &[\"/*rest/x\"];",
+            "pub const MATCHER: &[&str] = &[\"/u/:1\"];",
+            "const MATCHER: &[&str] = &[\"/admin\"];",
+            "pub static MATCHER: &[&str] = &[\"/admin\"];",
+            "pub const MATCHER: &[&str] = OTHER;",
+            "pub const MATCHER: &[&str] = &[A];",
+        ] {
+            let e = mw(
+                "mw-matcher",
+                "app/middleware.rs",
+                &format!("{matcher}\n{ok_fn}"),
+            );
+            assert_eq!(e.code, "RUSTY-E112", "{matcher}: {e}");
+        }
+    }
+
+    #[test]
+    fn finds_server_actions() {
+        let t = TempApp::new("actions");
+        t.file(
+            "app/items/page.rs",
+            "pub fn page() -> View { todo!() }\n\
+             pub async fn action(req: &Request) -> ActionResult { todo!() }\n\
+             #[action] pub fn create() -> ActionResult { todo!() }\n\
+             #[rusty::action(csrf = false)] pub async fn hook(req: &Request) -> ActionResult { todo!() }\n\
+             pub fn helper() {}",
+        );
+        let scan = scan(&t.0).unwrap();
+        let names: Vec<(&str, bool)> = scan.routes[0]
+            .actions
+            .iter()
+            .map(|a| (a.name.as_str(), a.csrf))
+            .collect();
+        assert_eq!(names, [("", true), ("create", true), ("hook", false)]);
+        let code = codegen(&scan);
+        assert!(
+            code.contains("static ACTIONS0: [::rusty::Action; 3]"),
+            "{code}"
+        );
+        assert!(code.contains("m0::action(req).await"), "{code}");
+        assert!(code.contains("m0::create()"), "{code}");
+        assert!(code.contains("csrf: false"), "{code}");
+        assert!(code.contains(".with_actions(&ACTIONS0)"), "{code}");
+        assert!(code.contains("\"POST\""), "{code}");
+        assert!(routes_json(&scan).contains("\"actions\""));
+    }
+
+    #[test]
+    fn reports_bad_actions() {
+        let t = TempApp::new("action-private");
+        t.file(
+            "app/page.rs",
+            "pub fn page() -> View { todo!() }\n#[action]\nasync fn save() {}",
+        );
+        let e = scan(&t.0).unwrap_err();
+        assert_eq!((e.code, e.line), ("RUSTY-E004", 3));
+
+        let t = TempApp::new("action-arity");
+        t.file(
+            "app/page.rs",
+            "pub fn page() -> View { todo!() }\npub async fn action(a: &Request, b: u8) {}",
+        );
+        assert_eq!(scan(&t.0).unwrap_err().code, "RUSTY-E009");
+
+        let t = TempApp::new("action-attr");
+        t.file(
+            "app/page.rs",
+            "pub fn page() -> View { todo!() }\n#[action(csrf = \"no\")]\npub async fn save() {}",
+        );
+        let e = scan(&t.0).unwrap_err();
+        assert_eq!((e.code, e.line), ("RUSTY-E019", 2));
     }
 
     #[test]

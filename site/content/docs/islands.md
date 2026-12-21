@@ -1,18 +1,66 @@
 # Islands
 
-> **Status: in progress for v1.** This page describes the decided design. Today every Rusty page is rendered on the server and ships no client JavaScript; the hydration API is not in a released build yet.
+Rusty renders pages on the server. An **island** is a component that also runs in the browser: the server renders its HTML, then the same Rust code, compiled to WebAssembly, hydrates it. The rest of the page stays plain HTML, and pages without an island load no WebAssembly at all.
 
-Rusty v1 renders on the server. Islands add interactivity where a page needs it: a component is compiled to WebAssembly and hydrated in the browser, while the rest of the page stays plain HTML.
+Inside an island, components work like **React components**: the function runs again whenever its state changes, and the page is patched to match. Plain `if`, `for`, `let` and `match` in the body just work.
 
-## The decided design
+## Write an island
 
-- **Opt-in per component.** An interactive component is marked as an island. Everything else stays server-only, with no WebAssembly shipped for it.
-- **Same `view!` markup.** An island is written with the same `view!` macro and `#[component]` functions as the rest of the app, so its first render is ordinary server HTML.
-- **Hydrated in place.** The browser loads the island's WebAssembly and attaches to the server-rendered markup instead of re-rendering the page.
-- **Works without JavaScript.** Before (or without) hydration the island is still the server-rendered HTML.
+Islands live in `src/islands.rs` and are marked `#[island]`:
 
-## Today
+```rust
+use rusty::prelude::*;
 
-- Pages ship no client JavaScript at all. The only inline script Rusty emits is the small swap script for out-of-order [streaming](/docs/streaming).
-- Forms and links work without JavaScript: post to an API route and redirect with `Response::redirect`.
-- If you need a script now, put it in `public/` and load it from your layout with `<script src="/app.js" defer></script>`.
+#[island]
+pub fn Counter(start: i32) -> View {
+    let (count, set_count) = use_state(start);
+    let size = if count > 9 { "big" } else { "small" };   // re-runs on every render
+    view! {
+        <button on:click={move |_| set_count.set(count + 1)}>"+"</button>
+        <output>{count}" ("{size}")"</output>
+    }
+}
+```
+
+Render it from any page like a component: `<Counter start=0 />`. Its props are serialized into the HTML and read back in the browser, so they implement serde's `Serialize` and `Deserialize`.
+
+## Hooks
+
+| React | Rusty |
+|---|---|
+| `useState(0)` | `let (n, set_n) = use_state(0);` then `set_n.set(5)` or `set_n.update(\|n\| n + 1)` |
+| `useEffect(f, [a, b])` | `use_effect((a, b), move \|\| { ..; move \|\| cleanup() })` |
+| `useEffect(f, [])` / every render | `use_effect(Mount, f)` / `use_effect((), f)` |
+| `useMemo(f, [a])` | `use_memo((a,), f)` |
+| `useRef(v)` | `use_ref(v)`: `.get()`, `.set(v)`, `.with_mut(..)`, never re-renders |
+| `useReducer(r, init)` | `use_reducer(\|s: &S, a: A\| next, init)` then `dispatch.dispatch(a)` |
+| `key={id}` | `key={id}` on elements and components |
+
+- Hooks are matched by call order: call them at the top of the component, never inside `if`, loops or closures. A changed order logs `RUSTY-H009` in the browser console, naming the component.
+- Setters are `Copy`. Several updates in one event handler cause one re-render.
+- Effects run in the browser after the render, never on the server. A cleanup runs before the next run and when the island goes away (client navigation included).
+- `#[component]`s rendered inside an island get their own state and re-render on their own.
+
+## Lists and inputs
+
+Give list items a stable `key=`. Keyed rows are moved instead of rebuilt, so focus, the caret, typed text and component state stay with their row:
+
+```rust
+for todo in todos.iter().cloned() {
+    <li key={todo.id}>{todo.text.clone()}</li>
+}
+```
+
+A `for` loop that renders unkeyed items inside an island logs a one-time `RUSTY-V022` warning. `value={state}` with `on:input` is a controlled input; without `value`, an input keeps what was typed. Re-renders keep focus and the caret.
+
+## What differs from React
+
+- Handlers are Rust `move` closures: they own what they use. Clone strings and vectors into locals before `view!`.
+- Dependencies are a tuple `(a, b)` of `PartialEq` values, `()` for every render, `Mount` for the first only.
+- `signal`, `memo` and `effect` (the earlier fine-grained API) still work inside islands, as hooks; prefer `use_state` and friends in new code.
+
+## Hydration
+
+The browser's first render must produce the server's HTML; then the existing DOM is kept as it is. No randomness, clocks or browser-only state while rendering: read those in `use_effect` and keep them in state. A difference logs `RUSTY-H001` with both versions, and the island is patched to the browser's render.
+
+Without JavaScript, an island is its server-rendered HTML. See the project's `AGENTS.md` (Islands) for the full rules, and [JS islands](/docs/js-islands) for npm libraries.

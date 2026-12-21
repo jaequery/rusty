@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::app::Manifest;
+use crate::cookie::Cookie;
 use crate::error::Error;
 use crate::view::View;
 
@@ -71,6 +72,40 @@ pub struct Request {
     pub(crate) manifest: Option<&'static Manifest>,
     /// Runs page-cache refreshes after the response is sent (set by the server adapter).
     pub(crate) background: Option<crate::cache::Background>,
+    /// Cookies to set and the session, shared by every clone of this request.
+    pub(crate) state: SharedState,
+    /// What the action that answered this request hands to the re-rendered page.
+    pub(crate) action: Option<std::sync::Arc<crate::form::ActionData>>,
+}
+
+/// What a request collects while it is answered: cookies set from pages and
+/// handlers, and the loaded session. Shared by the clones of one [`Request`].
+#[derive(Default)]
+pub(crate) struct RequestState {
+    /// Cookies set with [`Request::set_cookie`], added to the response head.
+    pub(crate) set_cookies: Vec<Cookie>,
+    /// Headers set with [`Request::set_response_header`], added to the response head.
+    pub(crate) headers: Vec<(String, String)>,
+    /// The response head was built: later cookies and session changes are dropped.
+    pub(crate) sent: bool,
+    #[cfg(feature = "sessions")]
+    pub(crate) session: Option<crate::session::State>,
+}
+
+impl fmt::Debug for RequestState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestState")
+            .field("set_cookies", &self.set_cookies)
+            .field("headers", &self.headers)
+            .field("sent", &self.sent)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) type SharedState = std::sync::Arc<std::sync::Mutex<RequestState>>;
+
+pub(crate) fn lock_state(state: &SharedState) -> std::sync::MutexGuard<'_, RequestState> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Request {
@@ -93,6 +128,8 @@ impl Request {
             params: Vec::new(),
             manifest: None,
             background: None,
+            state: SharedState::default(),
+            action: None,
         }
     }
 
@@ -165,6 +202,145 @@ impl Request {
         &self.headers
     }
 
+    /// All cookies the client sent, in order, decoded (see [`crate::cookie::parse`]).
+    /// A name may appear more than once.
+    ///
+    /// Like [`Request::header`], reading cookies while a page renders makes that
+    /// response personal: the page cache does not store it.
+    pub fn cookies(&self) -> Vec<(String, String)> {
+        crate::stream::note(|n| n.uncacheable = true);
+        self.cookies_untracked()
+    }
+
+    /// The value of the cookie `name`, decoded. When the client sent the name more
+    /// than once, the first one wins (browsers send the most specific path first).
+    /// Makes a page render personal (never cached), like [`Request::header`].
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        crate::stream::note(|n| n.uncacheable = true);
+        self.cookie_untracked(name)
+    }
+
+    pub(crate) fn cookies_untracked(&self) -> Vec<(String, String)> {
+        crate::cookie::parse(
+            self.headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+                .map(|(_, v)| v.as_str()),
+        )
+    }
+
+    pub(crate) fn cookie_untracked(&self, name: &str) -> Option<String> {
+        self.cookies_untracked()
+            .into_iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)
+    }
+
+    /// The value of a cookie set with [`Cookie::signed`], if its signature is valid
+    /// under `RUSTY_SECRET` (any key in the list). `None` when it is missing,
+    /// changed, or the secret is not set (`RUSTY-E095` is logged).
+    #[cfg(feature = "sessions")]
+    pub fn signed_cookie(&self, name: &str) -> Option<String> {
+        let raw = self.cookie(name)?;
+        crate::cookie::Keys::from_env()
+            .map_err(|e| log_key_error(&e))
+            .ok()?
+            .verify(name, &raw)
+    }
+
+    /// The value of a cookie set with [`Cookie::encrypted`], if it decrypts under
+    /// `RUSTY_SECRET`. `None` when it is missing, changed, not UTF-8, or the secret
+    /// is not set (`RUSTY-E095` is logged).
+    #[cfg(feature = "sessions")]
+    pub fn encrypted_cookie(&self, name: &str) -> Option<String> {
+        let raw = self.cookie(name)?;
+        let plain = crate::cookie::Keys::from_env()
+            .map_err(|e| log_key_error(&e))
+            .ok()?
+            .decrypt(name, &raw)?;
+        String::from_utf8(plain).ok()
+    }
+
+    /// Sets a cookie on this request's response, from a page, a layout, `metadata()`
+    /// or a handler (Next.js `cookies().set`). Setting the same name, path and domain
+    /// again replaces it. Makes a page render personal (never cached).
+    ///
+    /// The cookie is added when the response head is built: in a streamed page that
+    /// is after the shell, so a cookie set inside a `<Suspense>` section is dropped
+    /// (`RUSTY-E098` is logged). Set it in the page body instead.
+    pub fn set_cookie(&self, cookie: Cookie) {
+        crate::stream::note(|n| n.uncacheable = true);
+        let mut state = lock_state(&self.state);
+        if state.sent {
+            eprintln!(
+                "rusty: [RUSTY-E098] cookie `{}` was set after the response head was sent (inside a <Suspense> section?); it was dropped",
+                cookie.name()
+            );
+            return;
+        }
+        state.set_cookies.retain(|c| !c.same_slot(&cookie));
+        state.set_cookies.push(cookie);
+    }
+
+    /// Sets a header on this request's response (replacing one of the same name), from
+    /// `app/middleware.rs` (with [`crate::Next::Continue`], or any other outcome), a
+    /// page, a layout or a handler. Makes a page render personal (never cached).
+    ///
+    /// Like [`Request::set_cookie`], a header set inside a streamed `<Suspense>` section
+    /// comes after the response head and is dropped (`RUSTY-E098` is logged).
+    ///
+    /// A name that is not a header token, a value with a line break or another control
+    /// character, and headers the framework owns (`set-cookie`: use [`Request::set_cookie`],
+    /// `content-length`, `transfer-encoding`, `connection`, ...) are dropped with
+    /// `RUSTY-E114`. The header replaces one of the same name the route set, except
+    /// `vary`, whose values are merged.
+    pub fn set_response_header(&self, name: impl Into<String>, value: impl Into<String>) {
+        crate::stream::note(|n| n.uncacheable = true);
+        let (name, value) = (name.into(), value.into());
+        if let Err(why) = crate::middleware::check_response_header(&name, &value) {
+            eprintln!(
+                "rusty: [RUSTY-E114] response header `{}` was not set: {why}",
+                name.escape_debug()
+            );
+            return;
+        }
+        let mut state = lock_state(&self.state);
+        if state.sent {
+            eprintln!(
+                "rusty: [RUSTY-E098] response header `{}` was set after the response head was sent (inside a <Suspense> section?); it was dropped",
+                name.escape_debug()
+            );
+            return;
+        }
+        state
+            .headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case(&name));
+        state.headers.push((name, value));
+    }
+
+    /// Whether this request's path matches a route pattern (`/admin`, `/u/:id`,
+    /// `/admin/*rest`), the way the router and `MATCHER` match it: empty segments are
+    /// ignored and segments are percent-decoded. Use it in `app/middleware.rs` instead of
+    /// comparing [`Request::path`], which is the raw path (`//admin`, `/%61dmin` reach the
+    /// `/admin` route too).
+    pub fn matches(&self, pattern: &str) -> bool {
+        let segments: Vec<&str> = self.path.split('/').filter(|s| !s.is_empty()).collect();
+        crate::app::match_pattern(&crate::app::parse_pattern(pattern), &segments).is_some()
+    }
+
+    /// Serves `path` (and `query`, if given) instead: `Next::Rewrite` from middleware.
+    pub(crate) fn rewrite(&mut self, path: &str, query: Option<&str>) {
+        self.path = path.to_string();
+        if let Some(query) = query {
+            self.query = query.to_string();
+        }
+    }
+
+    /// Deletes the cookie `name` (with `Path=/`) on this request's response.
+    pub fn delete_cookie(&self, name: &str) {
+        self.set_cookie(Cookie::removal(name));
+    }
+
     /// The same request as a `GET` (the page cache renders `HEAD` as `GET`).
     pub(crate) fn as_get(&self) -> Request {
         let mut req = self.clone();
@@ -195,7 +371,8 @@ impl Request {
         std::str::from_utf8(&self.body).map_err(|e| Error::bad_request(e.to_string()))
     }
 
-    /// The body parsed as JSON (400 if it does not parse).
+    /// The body parsed as JSON (400 if it does not parse). For HTML forms use
+    /// [`Request::form`] and [`Request::multipart`].
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|e| Error::bad_request(e.to_string()))
     }
@@ -203,6 +380,14 @@ impl Request {
     /// The app's route table and files, as generated at build time.
     pub fn manifest(&self) -> &'static Manifest {
         self.manifest.unwrap_or(&Manifest::EMPTY)
+    }
+}
+
+#[cfg(feature = "sessions")]
+fn log_key_error(err: &Error) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("rusty: {}", err.message());
     }
 }
 
@@ -300,6 +485,33 @@ impl Response {
         self
     }
 
+    /// Adds a header, keeping any existing ones with the same name.
+    pub fn append_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// Adds a `Set-Cookie` header (several cookies give several headers). A cookie
+    /// whose name or attributes cannot be sent safely is dropped and `RUSTY-E098` is
+    /// logged; its value is percent-encoded, never interpreted.
+    pub fn set_cookie(self, cookie: Cookie) -> Self {
+        match cookie.to_header_value() {
+            Ok(value) => self.append_header("set-cookie", value),
+            Err(why) => {
+                eprintln!(
+                    "rusty: [RUSTY-E098] cookie `{}` was not set: {why}",
+                    cookie.name().escape_debug()
+                );
+                self
+            }
+        }
+    }
+
+    /// Deletes the cookie `name` (with `Path=/`): `Set-Cookie: name=; Max-Age=0`.
+    pub fn delete_cookie(self, name: &str) -> Self {
+        self.set_cookie(Cookie::removal(name))
+    }
+
     /// Sets the body.
     pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
         self.body = body.into();
@@ -317,6 +529,15 @@ impl Response {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
+    }
+
+    /// Every value of a header, matched case-insensitively: `header_values("set-cookie")`.
+    pub fn header_values(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect()
     }
 
     /// All headers.

@@ -16,6 +16,7 @@ Routes come from files. `rusty_build::generate()` (called from `build.rs`) scans
 | `app/api/**/route.rs` | API handlers: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS` |
 | `app/not_found.rs` | the 404 page (inside the root layout) |
 | `app/**/error.rs` | shown when a page at or below that folder fails |
+| `app/middleware.rs` | runs before route matching (root only; see [Middleware](/docs/middleware)) |
 
 - Static segments win over `[param]`, which wins over `[...rest]`. A trailing slash is ignored.
 - A folder has either a `page.rs` or a `route.rs`, never both (`RUSTY-E006`).

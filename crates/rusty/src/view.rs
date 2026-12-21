@@ -244,17 +244,6 @@ pub trait Component {
 pub trait AttrValue {
     /// Appends ` name="value"` (or nothing) to `buf`. `name` includes the leading space.
     fn write_attr(self, name: &str, buf: &mut String);
-
-    /// Like [`write_attr`](AttrValue::write_attr), for an element that may carry a hydration
-    /// marker (`slot`). Reactive values (closures, signals) override it; others need not.
-    #[doc(hidden)]
-    fn write_attr_el(self, name: &str, buf: &mut String, slot: &mut Option<u32>)
-    where
-        Self: Sized,
-    {
-        let _ = slot;
-        self.write_attr(name, buf);
-    }
 }
 
 fn write_kv(name: &str, value: &str, buf: &mut String) {

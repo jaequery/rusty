@@ -63,7 +63,18 @@ async fn fetch(
 ) -> worker::Result<worker::Response> {
     // An isolate's bindings never change between requests; keep the latest.
     ENV.with(|e| *e.borrow_mut() = Some(env));
-    let mut request = from_worker(req).await?;
+    let mut request = match from_worker(req).await? {
+        Ok(request) => request,
+        Err(request) => {
+            let limit = crate::form::max_body();
+            worker::console_error!(
+                "rusty: [RUSTY-E014] {} {}: request body is over the {limit}-byte limit (RUSTY_MAX_BODY)",
+                request.method(),
+                request.path()
+            );
+            return into_worker(StreamResponse::full(crate::form::body_too_large(limit)));
+        }
+    };
     // Stale cached pages are re-rendered after the response, kept alive by waitUntil.
     let ctx = std::rc::Rc::new(ctx);
     request.background = Some(crate::cache::Background::new(move |job| {
@@ -72,7 +83,8 @@ async fn fetch(
     into_worker(app().handle_stream(request).await)
 }
 
-async fn from_worker(mut req: worker::Request) -> worker::Result<Request> {
+/// The request, or (`Err`) the request without its body when the body is over `RUSTY_MAX_BODY`.
+async fn from_worker(mut req: worker::Request) -> worker::Result<Result<Request, Request>> {
     // The URL exactly as the runtime serialized it (no second parse), minus the
     // origin and fragment: the same `path?query` the native server passes on.
     let url = req.inner().url();
@@ -91,9 +103,38 @@ async fn from_worker(mut req: worker::Request) -> worker::Result<Request> {
         request = request.with_header(name, value);
     }
     if has_body {
-        request = request.with_body(req.bytes().await?);
+        match read_body(&mut req).await? {
+            Some(body) => request = request.with_body(body),
+            None => return Ok(Err(request)),
+        }
     }
-    Ok(request)
+    Ok(Ok(request))
+}
+
+/// The body, read up to `RUSTY_MAX_BODY` (`None` when it is longer).
+async fn read_body(req: &mut worker::Request) -> worker::Result<Option<Vec<u8>>> {
+    let limit = crate::form::max_body();
+    let declared = req
+        .headers()
+        .get("content-length")?
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    if declared.is_some_and(|n| n > limit as u64) {
+        return Ok(None);
+    }
+    let mut body = Vec::new();
+    let mut stream = match req.stream() {
+        Ok(stream) => stream,
+        // No body at all.
+        Err(_) => return Ok(Some(body)),
+    };
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if body.len() + chunk.len() > limit {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
 }
 
 fn into_worker(response: StreamResponse) -> worker::Result<worker::Response> {

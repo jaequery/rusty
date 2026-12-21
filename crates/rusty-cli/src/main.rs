@@ -60,6 +60,18 @@ enum Command {
         /// Print a JSON report with coded diagnostics on stdout (native target)
         #[arg(long)]
         json: bool,
+        /// Also write the whole app as static files (HTML, Markdown twins, 404.html, assets) for any file server
+        #[arg(long = "static")]
+        static_export: bool,
+        /// With --static: the output folder (replaced)
+        #[arg(long, default_value = "dist", requires = "static_export")]
+        out: std::path::PathBuf,
+        /// With --static: write /docs/intro as docs/intro/index.html instead of docs/intro.html
+        #[arg(long, requires = "static_export")]
+        trailing_slash: bool,
+        /// With --static: the Host header pages are rendered with (for absolute URLs)
+        #[arg(long, default_value = "localhost", requires = "static_export")]
+        host: String,
     },
     /// Print the route table (the same JSON as /_rusty/routes.json with --json)
     Routes {
@@ -154,14 +166,35 @@ fn main() -> ExitCode {
         Command::Build {
             target: Target::Native,
             json,
-        } => build::run(json),
+            static_export,
+            out,
+            trailing_slash,
+            host,
+        } => build::run(
+            json,
+            static_export.then_some(build::StaticExport {
+                out,
+                trailing_slash,
+                host,
+            }),
+        ),
+        Command::Build {
+            target: Target::Workers,
+            static_export: true,
+            ..
+        } => Err(
+            "[RUSTY-E121] `--static` writes plain files; it does not combine with `--target workers`"
+                .into(),
+        ),
         Command::Build {
             target: Target::Workers,
             json: false,
+            ..
         } => workers::build().map(|_| ()),
         Command::Build {
             target: Target::Workers,
             json: true,
+            ..
         } => Err("`--json` is not supported with `--target workers` yet".into()),
         Command::Routes { json } => routes::run(json),
         Command::Doctor { json } => doctor::run(json),

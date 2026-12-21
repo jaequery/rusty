@@ -248,7 +248,7 @@ pub fn resolve<'t>(
     }
     let shown = path.split(['?', '#']).next().unwrap_or(path);
     let mut msg = format!("[RUSTY-E120] no route matches `{shown}`");
-    if let Some(s) = suggest(shown, table.iter().map(TableRoute::display)) {
+    if let Some(s) = suggest_route(shown, user, table) {
         msg.push_str(&format!("; did you mean `{s}`?"));
     } else if table.is_empty() {
         msg.push_str("; the app has no routes yet");
@@ -257,6 +257,53 @@ pub fn resolve<'t>(
         " (routes come from app/**/page.rs and route.rs; run `rusty routes` to list them)",
     );
     Err(msg)
+}
+
+/// The route closest to what the user wrote. Each route is compared with its dynamic
+/// segments filled from the user's own segments, so `/blgo/hello` is close to `/blog/[slug]`.
+fn suggest_route(shown: &str, user: &[UserSeg], table: &[TableRoute]) -> Option<String> {
+    let user_text = |s: &UserSeg| match s {
+        UserSeg::Text(t) => t.clone(),
+        UserSeg::Param(p) => format!("[{p}]"),
+        UserSeg::Rest(p) => format!("[...{p}]"),
+    };
+    let mut best: Option<(usize, String)> = None;
+    for route in table {
+        // Characters copied from the user's path match by construction: the limit counts the rest.
+        let mut filled = 0;
+        let mut aligned = String::new();
+        for (i, seg) in route.segs.iter().enumerate() {
+            aligned.push('/');
+            match (seg, user.get(i)) {
+                (RouteSeg::Static(t), _) => aligned.push_str(t),
+                (RouteSeg::Param(_), Some(u @ UserSeg::Text(_))) => {
+                    let v = user_text(u);
+                    filled += v.chars().count();
+                    aligned.push_str(&v);
+                }
+                (RouteSeg::Param(p), _) => aligned.push_str(&format!("[{p}]")),
+                (RouteSeg::Rest(_), Some(UserSeg::Text(_))) => {
+                    let rest = user[i..]
+                        .iter()
+                        .map(user_text)
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    filled += rest.chars().count();
+                    aligned.push_str(&rest);
+                }
+                (RouteSeg::Rest(p), _) => aligned.push_str(&format!("[...{p}]")),
+            }
+        }
+        if aligned.is_empty() {
+            aligned.push('/');
+        }
+        let d = distance(shown, &aligned);
+        let limit = ((aligned.chars().count() - filled) / 2).max(2);
+        if d <= limit && best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+            best = Some((d, route.display()));
+        }
+    }
+    best.map(|(_, display)| display)
 }
 
 /// The closest candidate to `target`, if it is close enough to be a likely typo.
@@ -505,6 +552,10 @@ mod tests {
         let e = route_of("/blgo/[slug]").unwrap_err();
         assert!(e.starts_with("[RUSTY-E120]"), "{e}");
         assert!(e.contains("did you mean `/blog/[slug]`"), "{e}");
+        let e = route_of("/blgo/hello").unwrap_err();
+        assert!(e.contains("did you mean `/blog/[slug]`"), "{e}");
+        let e = route_of("/doc/a/b").unwrap_err();
+        assert!(e.contains("did you mean `/docs/[...rest]`"), "{e}");
         let e = route_of("/blog/[id]").unwrap_err();
         assert!(e.contains("did you mean `/blog/[slug]`"), "{e}");
         assert!(route_of("/docs").is_err());

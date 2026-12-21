@@ -472,16 +472,45 @@ pub fn lint_links(root: &Path, scan: &Scan) -> Vec<LinkLint> {
     out
 }
 
+/// The route closest to the concrete `path`, in folder syntax (`/blog/[slug]`). Dynamic
+/// segments are filled from `path` before comparing, so `/blgo/hello` is close to `/blog/:slug`.
 fn nearest(path: &str, patterns: &[String]) -> Option<String> {
-    let mut best: Option<(usize, &String)> = None;
+    let user = segments(path);
+    let mut best: Option<(usize, usize, String)> = None;
     for p in patterns {
-        let d = distance(path, p);
-        if best.is_none_or(|(bd, _)| d < bd) {
-            best = Some((d, p));
+        // Characters copied from `path` match by construction: the limit counts the rest.
+        let mut filled = 0;
+        let mut aligned = String::new();
+        let mut shown = String::new();
+        for (i, seg) in segments(p).iter().enumerate() {
+            aligned.push('/');
+            shown.push('/');
+            if let Some(name) = seg.strip_prefix(':') {
+                let v = user.get(i).copied().unwrap_or(seg);
+                filled += v.len();
+                aligned.push_str(v);
+                shown.push_str(&format!("[{name}]"));
+            } else if let Some(name) = seg.strip_prefix('*') {
+                let rest = user.get(i..).map(|r| r.join("/")).unwrap_or_default();
+                filled += rest.len();
+                aligned.push_str(if rest.is_empty() { seg } else { &rest });
+                shown.push_str(&format!("[...{name}]"));
+            } else {
+                aligned.push_str(seg);
+                shown.push_str(seg);
+            }
+        }
+        if aligned.is_empty() {
+            aligned.push('/');
+            shown.push('/');
+        }
+        let d = distance(path, &aligned);
+        let limit = ((aligned.len() - filled) / 2).max(2);
+        if d <= limit && best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
+            best = Some((d, limit, shown));
         }
     }
-    let (d, p) = best?;
-    (d <= (path.len().max(p.len()) / 2).max(2)).then(|| p.clone())
+    best.map(|(_, _, shown)| shown)
 }
 
 fn distance(a: &str, b: &str) -> usize {
@@ -551,6 +580,27 @@ mod tests {
         assert_eq!(raw("type"), "r#type");
         assert_eq!(camel("catch_all"), "CatchAll");
         assert_eq!(camel("_404"), "R404");
+    }
+
+    #[test]
+    fn suggests_routes_for_concrete_paths() {
+        let patterns: Vec<String> = ["/", "/api/hello", "/blog/:slug", "/docs/*rest"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            nearest("/blgo/hello", &patterns).as_deref(),
+            Some("/blog/[slug]")
+        );
+        assert_eq!(
+            nearest("/doc/a/b", &patterns).as_deref(),
+            Some("/docs/[...rest]")
+        );
+        assert_eq!(
+            nearest("/api/helo", &patterns).as_deref(),
+            Some("/api/hello")
+        );
+        assert_eq!(nearest("/completely/unrelated/path", &patterns), None);
     }
 
     #[test]

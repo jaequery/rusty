@@ -8,6 +8,7 @@
 <li>The client keeps every layout both pages share and replaces what is below the deepest one. It updates <code>&lt;title&gt;</code>, the <code>metadata()</code> tags (description, canonical, Open Graph…) and <code>&lt;html lang&gt;</code>, then pushes the URL.</li>
 <li>It scrolls to the top (or to the <code>#fragment</code>), moves focus to <code>&lt;main&gt;</code>, and announces the new title to screen readers. Browsers with View Transitions animate the swap, unless the visitor prefers reduced motion.</li>
 </ol>
+<p>Build internal links with <code>href!</code> or the generated <code>routes</code> module (see <a href="/docs/routing#typed-links">Routing</a>): they are checked at compile time, so a soft navigation never lands on a 404 because a page moved.</p>
 <h2 id="layouts-that-stay">Layouts that stay</h2>
 <p>Each layout's children are wrapped in two comment markers:</p>
 <pre><code class="language-html">&lt;!--rusty-layout:app/dashboard/layout.rs:3f1c9a…--&gt;  …the page…  &lt;!--/rusty-layout:app/dashboard/layout.rs:3f1c9a…--&gt;

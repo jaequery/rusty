@@ -1,3 +1,5 @@
 /target
 /.rusty
 /.wrangler
+# `rusty build --target workers` writes deploy/; this site deploys its static export (dist/) instead.
+/deploy

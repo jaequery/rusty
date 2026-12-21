@@ -7,8 +7,11 @@
 # OG image) and
 # served by `python3 -m http.server`). For minimal, also `rusty build` (npm ci from
 # the lockfile, the pinned esbuild, hashed JS bundles) and the release binary must serve
-# the JS island page, its bundle, and no JavaScript on `/`. Needs npm and the wasm32
-# target. CI runs it; it also works locally.
+# the JS island page, its bundle, and no JavaScript on `/`. Every template's `npm run build`
+# (the Fredrin hosting step) must refuse a missing Worker bundle with RUSTY-E107; when
+# worker-build is installed (or RUSTY_CHECK_WORKERS=1), `rusty build --target workers` must
+# write deploy/ and `npm run build` must copy it to a deployable dist/. Needs npm and the
+# wasm32 target. CI runs it; it also works locally.
 #
 #   bash scripts/check-templates.sh            # all templates
 #   bash scripts/check-templates.sh blog       # one
@@ -138,6 +141,26 @@ for t in "${TEMPLATES[@]}"; do
   esac
 
   kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
+
+  # Fredrin hosting runs only `npm run build` (plain Node): without a committed deploy/ it fails.
+  if npm run build > npm-build.log 2>&1; then fail "npm run build passed with no deploy/"; fi
+  grep -q 'RUSTY-E107' npm-build.log || { cat npm-build.log >&2; fail "npm run build without deploy/ is not RUSTY-E107"; }
+  echo "npm run build without deploy/: RUSTY-E107"
+  if [ "${RUSTY_CHECK_WORKERS:-}" = "1" ] || command -v worker-build > /dev/null; then
+    "$RUSTY" build --target workers > workers.log 2>&1 || { tail -n 30 workers.log >&2; fail "rusty build --target workers"; }
+    [ -f deploy/rusty-bundle.json ] && [ -f deploy/worker/index.js ] && [ -f deploy/worker/index_bg.wasm ] || fail "deploy/ is missing the bundle"
+    [ ! -e deploy/worker/.gitignore ] || fail "deploy/worker/.gitignore would keep the Worker out of git"
+    grep -q '"main": "dist/worker/index.js"' wrangler.jsonc || fail "wrangler.jsonc does not serve dist/"
+    if grep -q '"command"' wrangler.jsonc; then fail "wrangler.jsonc has a build command"; fi
+    rm -rf dist
+    npm run build > npm-build.log 2>&1 || { cat npm-build.log >&2; fail "npm run build with deploy/"; }
+    [ -f dist/worker/index.js ] && [ -f dist/worker/index_bg.wasm ] && [ -f dist/assets/_rusty/globals.css ] \
+      || fail "npm run build did not make a deployable dist/: $(cd dist && find . -type f | sort | head -n 20 | tr '\n' ' ')"
+    echo "// edited" >> app/page.rs
+    if node scripts/hosting-build.mjs --check > npm-build.log 2>&1; then fail "a stale deploy/ passed --check"; fi
+    grep -q 'RUSTY-E108' npm-build.log || fail "a stale deploy/ is not RUSTY-E108"
+    echo "rusty build --target workers → deploy/; npm run build → dist/worker + dist/assets; stale bundle RUSTY-E108"
+  fi
 
   if [ -d js ]; then
     "$RUSTY" build > build.log 2>&1 || { tail -n 30 build.log >&2; fail "rusty build"; }

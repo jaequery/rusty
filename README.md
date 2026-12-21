@@ -51,7 +51,7 @@ pub async fn page(req: &Request) -> View {
 | `rusty routes [--json]` | the route table (`--json` = `/_rusty/routes.json`) |
 | `rusty doctor [--json]` | read-only health check; exit 0 or 1 |
 | `rusty capture <url> [--json]` | save a site's look (screenshots, layout outline, design tokens, Tailwind `@theme`) to `design/refs/<domain>/`; needs Chrome or Chromium |
-| `rusty build --target workers` | a Cloudflare Worker (wasm32) in `.rusty/workers/`, plus `wrangler.jsonc` |
+| `rusty build --target workers` | a Cloudflare Worker (wasm32) in `deploy/` (commit it; `npm run build` deploys it without Rust), plus `wrangler.jsonc` |
 | `rusty preview --target workers [--port 8787]` | the Worker under `wrangler dev`, with a local D1 database |
 | `rusty db migrate` | apply `migrations/*.sql` to the native SQLite database (the app also applies them on start) |
 | `rusty docker [--json]` | print the `docker build` / `docker run` commands for the project's multi-stage `Dockerfile` |

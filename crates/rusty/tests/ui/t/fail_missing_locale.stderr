@@ -1,0 +1,5 @@
+error: [RUSTY-E153] message `home.only_en` (in messages/en.toml) is missing from messages/fr.toml (locale `fr`): add it there
+ --> tests/ui/t/fail_missing_locale.rs:4:16
+  |
+4 |     let _ = t!("home.only_en");
+  |                ^^^^^^^^^^^^^^

@@ -1,0 +1,17 @@
+# English messages. Every key here must exist in every messages/*.toml (t! checks it).
+[nav]
+home = "Home"
+about = "About"
+language = "Français"
+
+[home]
+eyebrow = "One app, two languages"
+title = "Hello from {{name}}."
+lead = "This page is served at / in English and at /fr in French. Its text comes from messages/en.toml and messages/fr.toml through t!, checked when the app compiles."
+languages = { one = "Available in {count} language.", other = "Available in {count} languages." }
+cta = "Read about the setup"
+
+[about]
+title = "How it works"
+body = "rusty.toml lists the locales. The language comes from the URL, then the rusty-locale cookie, then your browser's Accept-Language. Links keep it, and every page gets hreflang tags for search engines."
+back = "Back home"

@@ -24,7 +24,9 @@ crates/
     src/nav.rs      client navigation: layout boundary markers, script injection, `/_rusty/nav.js`
     src/nav.js      the client navigation runtime (plain JS, served comment-stripped)
     src/db.rs       `rusty::db` behind the `db` feature: rusqlite natively, D1 (`env.DB`) on wasm32
-    src/href.rs     `Href` (typed links: encoding, AttrValue/IntoView), `FromRequest` (page args)
+    src/href.rs     `Href` (typed links: encoding, AttrValue/IntoView, `.locale()`), `FromRequest` (page args)
+    src/i18n.rs     `I18n` (locales from rusty.toml), prefix split/localize, detection (path → `rusty-locale`
+                    cookie → Accept-Language → default), the current-locale scope, plural rules, hreflang tags
     src/form.rs     forms: urlencoded/multipart parsing, body/file limits, `ActionResult`, `ActionData`,
                     `FieldErrors`, view helpers (`value`, `invalid`, `field_error`)
     src/csrf.rs     Server Action CSRF: Origin/Sec-Fetch-Site checks, signed `__Host-rusty-csrf` token,
@@ -39,10 +41,13 @@ crates/
                     memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
     src/export.rs   `rusty::export` (not wasm32): `prerender` into the page cache, `render`/`export` static files
   rusty-macros/     proc macros: view! (src/view.rs), #[component] (src/component.rs), #[island] (src/island.rs),
-                    href! (src/href.rs: reads the route table, RUSTY-E130..E132)
+                    href! (src/href.rs: reads the route table, RUSTY-E130..E132, `locale =`),
+                    t! (src/t.rs: reads rusty.toml + messages/*.toml through rusty-build, RUSTY-E151..E157)
   rusty-build/      build.rs codegen: scans app/, checks signatures with syn, writes rusty_routes.rs
     src/errors.rs   the error index: every RUSTY-* code with its title and hint
     src/typed.rs    typed routes: the generated `routes` module, `rusty_routes.txt`, RUSTY-E133, the link lint
+    src/i18n.rs     `[i18n]` in rusty.toml (RUSTY-E150), messages/<locale>.toml catalogs (E151), app/<locale>/ (E156);
+                    shared with rusty-macros (`find_config` walks up, or `RUSTY_I18N_ROOT`)
   rusty-cli/        the `rusty` binary: new, dev (proxy + live reload + overlay), build [--target workers|--static],
                     start, preview (wrangler dev), db migrate|add-sessions, routes, doctor, capture, docker, add, remove
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
@@ -301,6 +306,24 @@ utilities, and fill it with the person's own content.
      precedence); `export::export` writes only when there is no problem (`RUSTY-E121` structural or a
      visitor read, `RUSTY-E122` bad param sets, `RUSTY-E123` non-200, `RUSTY-E124` unsafe or unwritable `--out`).
 
+17. Internationalization (`crates/rusty/src/i18n.rs`, `crates/rusty-build/src/i18n.rs`, `crates/rusty-macros/src/t.rs`):
+   - `rusty-build` reads `[i18n]` from `rusty.toml` (`Scan.i18n`), checks it and every `messages/<locale>.toml`
+     (when `messages/` exists) and generates `.with_i18n(&I18n::new(..))`; routes.json gains an `i18n` key and
+     `/llms.txt` a Locales section.
+   - `App::respond_with` → `resolve_locale`: a leading locale segment is taken off `req.path` (`req.locale`,
+     `req.locale_in_path`), else `I18n::detect` (untracked cookie/header reads). `locale_redirect` answers `307`
+     for unprefixed GET/HEAD non-API URLs when `prefix_default`. Middleware and routing run inside
+     `i18n::WithLocale` (a thread-local `(config, locale)`); `render_shell` puts it in the `Registry` so `Scoped`
+     sets it for the shell, `<Suspense>` sections and background refreshes. Localized API URLs are 404s.
+   - Pages: `localize_document` sets `<html lang>` and injects `hreflang`/`og:locale`; unprefixed pages send
+     `Vary: Accept, Cookie, Accept-Language`. Page cache key `page:{html|md}:{locale}:{path}?{query}`;
+     `path_tag` strips the prefix. `export::urls` expands page targets per locale.
+   - Links: generated page link fns and `href!` call `finish_page` (current locale); `href!(.., locale = "fr")`
+     → `finish_page_in` (checked, `RUSTY-E157`); `Href::locale`.
+   - `t!` expands to a `match` on `i18n::locale_or(default)` holding every locale's `format!`, plural forms via
+     `i18n::plural`, and `include_bytes!` of the catalogs so edits rebuild. Under `hydrate` the current locale is
+     `<html lang>`.
+
 ## Rules
 
 - Stable Rust only. Before every commit, run and pass:
@@ -328,6 +351,8 @@ utilities, and fill it with the person's own content.
   component API (`use_state`, `use_effect`, `use_memo`, `use_ref`, `use_reducer`, `Deps`/`Mount`, `key=`),
   typed routes (the generated `routes` module and its naming, `XParams` structs, `href!`, `Href`,
   `FromRequest`, `$OUT_DIR/rusty_routes.txt`, `RUSTY_ROUTES_TABLE`),
+  i18n (`rusty.toml` `[i18n]`, `messages/<locale>.toml`, `t!`, `I18n`, `Request::locale`, `Href::locale`,
+  the `rusty-locale` cookie, `/{locale}/…` URLs, `href!(.., locale =)`, the `i18n` key of routes.json),
   and middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
   `Request::matches`, the `middleware` key of `/_rusty/routes.json`), and static generation
   (`generate_static_params`, `Params`, `rusty::export`, the `--prerender`/`--export` binary flags,
@@ -402,6 +427,9 @@ utilities, and fill it with the person's own content.
   the script on every page and `/_rusty/nav.js`, buffered `x-rusty-nav` requests with their `<head>`).
   Static generation has its own binary, `tests/static_export.rs` (`app/static/`, `app/api/feed.json/`:
   sync and async `generate_static_params`, prerender then `HIT`, the export file tree, every `RUSTY-E121` refusal).
+  Locales have their own binaries, `tests/i18n.rs` (`rusty.toml`, `messages/`, `app/intl/`: prefixed routing,
+  detection order, `t!`, links, hreflang, the cache per locale, sections, llms.txt) and `tests/i18n_prefixed.rs`
+  (`prefix_default` redirects); `crates/rusty/tests/i18n_ui.rs` is the trybuild UI test of `t!` errors (`tests/ui/t/`).
   Forms and Server Actions have their own binary, `tests/actions.rs` (`app/actions/`: parsing, multipart
   uploads, 413s, 303, 422 re-render, named actions, CSRF rejections and acceptance, cached pages).
 - `crates/rusty/src/nav.rs`: boundary hashing and script injection. The client runtime is checked in a real

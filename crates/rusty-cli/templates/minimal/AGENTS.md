@@ -24,7 +24,7 @@ from the `{{template}}` template (see [Templates](#templates)).
 | `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). The app also applies them when it starts. |
 | `rusty db add-sessions` | Adds a migration creating the `rusty_sessions` table, for `RUSTY_SESSION_STORE=db` (see "Cookies and sessions"). |
 | `rusty docker [--json]` | Prints the `docker build` and `docker run` commands for this project's `Dockerfile` (runs nothing). See "Docker". |
-| `rusty new <name> --template T` | Creates a project from `minimal` (default), `blog` or `api-sqlite`. See "Templates". |
+| `rusty new <name> --template T` | Creates a project from `minimal` (default), `blog`, `api-sqlite` or `i18n`. See "Templates". |
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
@@ -106,7 +106,12 @@ href!("/blog/[slug]", slug)                      // shorthand for `slug = slug`
 href!("/docs/[...rest]", rest = &parts)
 href!("/search", query = [("q", term)], fragment = "results")
 href!("/blog/hello#comments")                    // a concrete path is checked too
+href!("/about", locale = "fr")                   // another locale (apps with [i18n] in rusty.toml)
+routes::about().locale("fr")                     // same, on any Href
 ```
+
+In an app with locales, page links keep the current request's locale (`/fr/about` while rendering a
+French page); API links never get a prefix.
 
 Each item names the route: `routes::<static segments>::<last segment>`, `home` for `/`, `-` becomes `_`.
 Both return `rusty::Href`: use it as an attribute (`<a href={routes::about()}>`), as text, with `Display`, or
@@ -123,6 +128,48 @@ pub async fn page(params: SlugParams) -> Result<View> { .. }          // or page
 
 Taking the struct of another route fails the build (`RUSTY-E133`). `params.href()` links back to the page.
 `rusty doctor` warns (`RUSTY-E134`) about `href="/…"` strings in `view!` that match no route or public file.
+
+## Internationalization (i18n)
+
+Locales are declared in `rusty.toml` next to Cargo.toml; the build bakes them into `app()`:
+
+```toml
+[i18n]
+locales = ["en", "fr"]           # the first is the default
+default_locale = "en"            # optional
+prefix_default = false           # optional: true serves the default under /en/ and redirects `/` (307)
+base_url = "https://example.com" # optional: absolute hreflang URLs
+```
+
+- Every page is served under `/{locale}/…` too (`app/about/page.rs` → `/about` and `/fr/about`). Do not
+  create `app/fr/` folders (`RUSTY-E156`). API routes are never localized (`/fr/api/x` is a 404).
+- `req.locale()` is the active locale: the path, else the `rusty-locale` cookie, else `Accept-Language`,
+  else the default. `req.path()` has no locale prefix. It never makes a page personal: the page cache keys
+  by locale. A language switcher sets the cookie: `req.set_cookie(Cookie::new("rusty-locale", "fr"))`.
+- Messages live in `messages/<locale>.toml`, one file per locale, same keys in each:
+
+```toml
+# messages/en.toml
+[home]
+title = "Welcome"
+greeting = "Hello, {name}!"
+items = { one = "{count} item", other = "{count} items" }   # plural forms: zero one two few many other
+```
+
+```rust
+view! {
+    <h1>{t!("home.title")}</h1>
+    <p>{t!("home.greeting", name = user.name)}</p>
+    <p>{t!("home.items", count = cart.len())}</p>
+    <a href={routes::home().locale("fr")}>"Français"</a>
+}
+```
+
+`t!` is checked at compile time against every locale: unknown key `RUSTY-E152`, key missing from a locale
+`RUSTY-E153`, placeholder/argument mismatch `RUSTY-E154`, plural message without `count` `RUSTY-E155`.
+It returns a `String`, escaped by `view!`. When you add a message, add it to every `messages/*.toml`.
+Every page automatically gets `<html lang>`, `hreflang` alternates (+ `x-default`) and `og:locale`;
+`/fr/llms.txt` lists French URLs; `rusty build --static` writes every locale (`fr/about.html`).
 
 ## Function signatures
 
@@ -1178,6 +1225,7 @@ The most common:
 | `RUSTY-E122` | a `generate_static_params` param set does not fit the route, or the function failed |
 | `RUSTY-E130` | `href!` to a path no route matches (names the nearest route); `RUSTY-E131` a missing or unknown parameter |
 | `RUSTY-E134` | `rusty doctor`: an `href="/…"` string that matches no route (a warning) |
+| `RUSTY-E152` | `t!` with an unknown key; `RUSTY-E153` a key missing from a locale; `RUSTY-E154` placeholder mismatch |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -1238,6 +1286,7 @@ with the design tokens, `src/components.rs`, `public/` with the fonts, this file
 | `minimal` (default) | the welcome page (`src/welcome.rs`, real data from the route table), `app/api/hello/route.rs`, an example island (`src/islands.rs`, `/counter`) and an example JS island (`js/chart.ts` with Chart.js from npm, `/chart`, `package.json` + `package-lock.json`) |
 | `blog` | Markdown posts in `content/posts/*.md`, the index at `/`, posts at `/blog/[slug]` with per-post metadata |
 | `api-sqlite` | `migrations/0001_init.sql`, CRUD routes in `app/api/items/`, a page at `/` listing the rows, `rusty::db` on |
+| `i18n` | `rusty.toml` with `en` and `fr`, `messages/en.toml` + `messages/fr.toml`, `/` and `/about` in both languages (`/fr`, `/fr/about`) read with `t!`, a language switcher in the root layout |
 
 **blog.** A post is `content/posts/<slug>.md`, served at `/blog/<slug>`. It starts with front matter:
 
@@ -1268,6 +1317,10 @@ The body, in Markdown.
 
 A missing or empty `title` is `400`. To add a column, add `migrations/0002_<name>.sql` with
 `ALTER TABLE items ADD COLUMN ...`, then update `Item` and `COLUMNS` in `src/items.rs`.
+
+**i18n.** See "Internationalization (i18n)" above. The root layout's switcher links the current page in
+the other language (`Href::from_encoded(req.path()).locale(other)`). To add a language, list it in
+`rusty.toml` and copy `messages/en.toml` to `messages/<tag>.toml`.
 
 ## Environment
 
@@ -1682,6 +1735,38 @@ A page takes the params struct of another route. Fix: take the struct generated 
 #### RUSTY-E134
 
 A link string matches no route (a `rusty doctor` warning). Fix: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere.
+
+#### RUSTY-E150
+
+Invalid `[i18n]` in rusty.toml. Fix: write `[i18n]` with `locales = ["en", "fr"]` (language tags), and optionally `default_locale` (one of them), `prefix_default = true|false` and `base_url = "https://example.com"`.
+
+#### RUSTY-E151
+
+A messages file is missing or invalid. Fix: give every locale a `messages/<locale>.toml` of strings and tables; placeholders are `{name}` (write `{{` for a brace) and a plural message is a table with `other` (plus `zero`, `one`, `two`, `few`, `many`).
+
+#### RUSTY-E152
+
+`t!` names no message. Fix: use a key that exists in `messages/<locale>.toml`, dotted through its tables (`home.title` for `[home] title = "…"`); the error names the nearest key.
+
+#### RUSTY-E153
+
+A message is missing from a locale. Fix: add the key to every `messages/<locale>.toml` file the error lists.
+
+#### RUSTY-E154
+
+`t!` arguments do not match the message's placeholders. Fix: pass one `name = value` for every `{name}` the message uses in any locale, and nothing else (`count` is also allowed for plural messages).
+
+#### RUSTY-E155
+
+A plural message without `count`. Fix: write `t!("cart.items", count = n)`: the number picks the `one`/`other`/... form by the locale's plural rules.
+
+#### RUSTY-E156
+
+An app/ folder is named like a locale. Fix: rename the folder: `/fr/…` URLs serve every page in French, so `app/fr/` would never be reached.
+
+#### RUSTY-E157
+
+Invalid `t!` call or locale. Fix: write `t!("key")` with a string literal key in a crate with `[i18n]` in rusty.toml, and give `href!(.., locale = "fr")` a locale listed there (page links only). `t!` inside `src/islands.rs` reads the same files (rusty.toml is found from the islands crate's folder upward).
 
 #### RUSTY-E500
 

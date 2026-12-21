@@ -1,0 +1,11 @@
+error: [RUSTY-E155] `home.items` is a plural message (messages/en.toml:5): pass the number that picks the form, `t!("home.items", count = n)`
+ --> tests/ui/t/fail_plural.rs:5:16
+  |
+5 |     let _ = t!("home.items");
+  |                ^^^^^^^^^^^^
+
+error: [RUSTY-E157] t! takes a string literal key first: `t!("home.title")`
+ --> tests/ui/t/fail_plural.rs:6:16
+  |
+6 |     let _ = t!(title);
+  |                ^^^^^

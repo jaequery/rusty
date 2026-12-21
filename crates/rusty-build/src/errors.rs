@@ -138,6 +138,15 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E132", "invalid href! call", "write `href!(\"/path\")` or `href!(\"/blog/[slug]\", slug = value)` with a string literal starting with `/`, in a crate whose build.rs calls `rusty_build::generate()`"),
     e("RUSTY-E133", "a page takes the params struct of another route", "take the struct generated for this page's own route (`crate::routes::blog::SlugParams` for app/blog/[slug]/page.rs), or `req: &Request`"),
     e("RUSTY-E134", "a link string matches no route", "a warning from `rusty doctor`: use `href!(..)` or `routes::..` for internal links, fix the path, or ignore it for links served elsewhere"),
+    // Internationalization: `rusty.toml` `[i18n]`, `messages/*.toml`, `t!`.
+    e("RUSTY-E150", "invalid [i18n] in rusty.toml", "write `[i18n]` with `locales = [\"en\", \"fr\"]` (language tags), and optionally `default_locale` (one of them), `prefix_default = true|false` and `base_url = \"https://example.com\"`"),
+    e("RUSTY-E151", "a messages file is missing or invalid", "give every locale a messages/<locale>.toml of strings and tables; placeholders are `{name}` (write `{{` for a brace) and a plural message is a table with `other` (plus `zero`, `one`, `two`, `few`, `many`)"),
+    e("RUSTY-E152", "t! names no message", "use a key that exists in messages/<locale>.toml, dotted through its tables (`home.title` for `[home] title = \"…\"`); the error names the nearest key"),
+    e("RUSTY-E153", "a message is missing from a locale", "add the key to every messages/<locale>.toml file the error lists"),
+    e("RUSTY-E154", "t! arguments do not match the message's placeholders", "pass one `name = value` for every `{name}` the message uses in any locale, and nothing else (`count` is also allowed for plural messages)"),
+    e("RUSTY-E155", "a plural message without `count`", "write `t!(\"cart.items\", count = n)`: the number picks the `one`/`other`/... form by the locale's plural rules"),
+    e("RUSTY-E156", "an app/ folder is named like a locale", "rename the folder: `/fr/…` URLs serve every page in French, so app/fr/ would never be reached"),
+    e("RUSTY-E157", "invalid t! call or locale", "write `t!(\"key\")` with a string literal key in a crate with `[i18n]` in rusty.toml, and give `href!(.., locale = \"fr\")` a locale listed there (page links only)"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),
     // view! and #[component].

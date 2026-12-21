@@ -108,6 +108,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E101", "middleware.rs has no `pub fn middleware`", "add `pub fn middleware(req: &Request) -> Next` or `pub async fn middleware(req: &Request) -> Result<Next>`"),
     e("RUSTY-E102", "invalid MATCHER in middleware.rs", "write `pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last)"),
     e("RUSTY-E103", "invalid rewrite target", "`Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites"),
+    e("RUSTY-E104", "a response header could not be set", "`set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),
     // view! and #[component].

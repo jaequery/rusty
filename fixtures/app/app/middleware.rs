@@ -8,12 +8,15 @@ pub const MATCHER: &[&str] = &[
     "/admin/*rest",
     "/mw/*rest",
     "/stream",
+    "/api/posts/*rest",
     "/_rusty/*rest",
 ];
 
 pub async fn middleware(req: &Request) -> Result<Next> {
-    let path = req.path().to_string();
-    if path == "/admin" || path.starts_with("/admin/") {
+    // Branch with `req.matches` (how the router sees the path), never by comparing
+    // `req.path()`: `//admin` and `/%61dmin` reach the `/admin` route too.
+    if req.matches("/admin") || req.matches("/admin/*rest") {
+        let path = req.path();
         let session = req.session().await?;
         if session.get::<bool>("admin") != Some(true) {
             return Ok(Next::Redirect(format!("/login?next={path}")));
@@ -21,6 +24,13 @@ pub async fn middleware(req: &Request) -> Result<Next> {
         req.set_response_header("x-admin", "yes");
         return Ok(Next::Continue);
     }
+    if req.matches("/api/posts/:id") {
+        if req.query_param("deny").is_some() {
+            return Err(Error::new(401, "sign in first"));
+        }
+        return Ok(Next::Continue);
+    }
+    let path = req.path().to_string();
     match path.as_str() {
         "/mw/teapot" => Ok(Next::Respond(
             Response::text("short and stout").status(418),
@@ -40,6 +50,15 @@ pub async fn middleware(req: &Request) -> Result<Next> {
             Ok(Next::Rewrite(format!("/mw/variant/{bucket}")))
         }
         "/mw/escape" => Ok(Next::Rewrite("//evil.example/".into())),
+        "/mw/badheader" => {
+            req.set_response_header("x-bad", "a\r\nset-cookie: evil=1");
+            req.set_response_header("set-cookie", "evil=1");
+            Ok(Next::Continue)
+        }
+        "/mw/vary" => {
+            req.set_response_header("vary", "Cookie");
+            Ok(Next::Continue)
+        }
         "/mw/forbidden" => Err(Error::new(403, "no entry")),
         "/mw/panic" => panic!("middleware panicked"),
         p if p.starts_with("/_rusty") => Ok(Next::Respond(Response::text("never").status(500))),

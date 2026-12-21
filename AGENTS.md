@@ -71,7 +71,7 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    matches routes. Middleware runs once per request before the page cache: `Redirect`/`Respond` return
    early; `Rewrite` validates the target (`RUSTY-E103`) and changes `req.path`/query before matching (it
    does not run again, so no loops); `Err` → `error.rs`/`not_found.rs`; panic → 500. Headers from
-   `Request::set_response_header` (in `RequestState.headers`) and cookies are added by `apply_head` to
+   `Request::set_response_header` (in `RequestState.headers`; checked, `RUSTY-E104`; `vary` merged) and cookies are added by `apply_head` to
    every outcome and are never part of a stored cache entry; a session loaded or cookie set by middleware
    still makes `render_cacheable` refuse to store (BYPASS). `App::handle` (static > `:param` > `*catch_all`), renders pages
    and layouts, calls API handlers, and renders `not_found.rs` / `error.rs`. It catches panics. It is
@@ -221,7 +221,7 @@ utilities, and fill it with the person's own content.
   `x-rusty-cache` values, `revalidate_path`/`revalidate_tag`/`cached`/`fetch`), the cookie and session API
   (`Cookie`, `Request::cookie/set_cookie/signed_cookie/encrypted_cookie/session`, `Response::set_cookie`,
   `rusty::session`, the `__Host-rusty-session` cookie and `rusty_sessions` table, `RUSTY_SECRET` format)
-  and `rusty::auth`, and middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
+  and `rusty::auth`, and middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`, `Request::matches`,
   the `middleware` key of `/_rusty/routes.json`). Change them deliberately and update both AGENTS.md files.
 - Error messages start with a stable code: `RUSTY-E0xx`/`RUSTY-E1xx` (routing/CLI/runtime), `RUSTY-V0xx` (`view!`
   and the component macros), `RUSTY-H0xx` (islands, logged in the browser console).

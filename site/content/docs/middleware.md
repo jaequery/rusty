@@ -33,13 +33,17 @@ A logged-out visitor of `/admin` or anything below it gets a `307` to `/login`; 
 
 `middleware` takes `req: &Request`, may be `async`, and returns `Next` or `Result<Next>`. An `Err` renders `error.rs` (or `not_found.rs` for `Error::not_found()`); a panic is a 500.
 
-Headers set with `req.set_response_header(name, value)` and cookies set with `req.set_cookie(..)` are added to the response whatever the outcome, so security headers or a visitor cookie need no route code.
+Headers set with `req.set_response_header(name, value)` and cookies set with `req.set_cookie(..)` are added to the response whatever the outcome, so security headers or a visitor cookie need no route code. A header replaces the route's header of the same name, except `vary`, whose values are merged. Invalid names, values with line breaks, `set-cookie` (use `set_cookie`) and framework headers such as `content-length` are dropped with `RUSTY-E104`.
+
+On a URL served by an API route, an `Err` from middleware is answered as JSON, like a handler's error: `{"error":{"status":401,"message":"…"}}`.
 
 A rewrite is matched once more against the routes, and middleware does not run again for it, so a rewrite cannot loop. Its target must be a path on this site: `//host`, a full URL, a `#fragment` or `/_rusty/*` are `RUSTY-E103` and a 500. Use a redirect for other sites.
 
 ## Choosing paths
 
 `MATCHER` lists route patterns in the same syntax as the route table: `/pricing`, `/u/:id`, `/admin/*rest`. A `*rest` segment needs at least one segment, so `/admin/*rest` does not match `/admin` itself: list both. Without `MATCHER`, middleware runs for every path. It must be a `pub const` list of string literals; the build checks every pattern (`RUSTY-E102`).
+
+To treat paths differently inside one middleware, use `req.matches("/admin/*rest")`, which matches the way the router does. Never compare `req.path()` as a string: it is the raw path, and `//admin` or `/%61dmin` reach the `/admin` route too.
 
 Framework and static files never reach middleware, even when a pattern matches them: `/_rusty/*` (the navigation script, island assets, the route table), `/llms.txt`, `/AGENTS.md` and everything in `public/`. Middleware runs for every method, and for URLs with no route, before the 404 page.
 

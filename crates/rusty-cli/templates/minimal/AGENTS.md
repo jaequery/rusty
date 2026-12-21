@@ -121,7 +121,7 @@ Route handlers return anything that implements `IntoResponse`: `Response`, `Json
 `{"error":{"status":..,"message":..}}`).
 
 `Request` gives `method()`, `path()`, `param(name)`, `query_param(name)`, `header(name)`, `cookie(name)`,
-`cookies()`, `body()`, `text()`, `json::<T>()`, `manifest()` (the route table), `set_response_header(k, v)`, and `set_cookie(Cookie)`,
+`cookies()`, `body()`, `text()`, `json::<T>()`, `manifest()` (the route table), `matches(pattern)`, `set_response_header(k, v)`, and `set_cookie(Cookie)`,
 `signed_cookie(name)`, `encrypted_cookie(name)` and `session().await` (see "Cookies and sessions").
 `Response` has `html`, `text`, `json`, `redirect`, `new(status)`, `.status(n)`, `.header(k, v)`
 (replaces), `.append_header(k, v)`, `.set_cookie(Cookie)` and `.delete_cookie(name)`.
@@ -531,6 +531,8 @@ use rusty::prelude::*;
 pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];
 
 pub async fn middleware(req: &Request) -> Result<Next> {
+    // To treat paths differently inside, use `req.matches("/admin/users/*rest")`, never
+    // `req.path() == ..`: `req.path()` is raw, and `//admin` or `/%61dmin` reach `/admin` too.
     let session = req.session().await?;
     if session.get::<bool>("admin") != Some(true) {
         return Ok(Next::Redirect(format!("/login?next={}", req.path())));
@@ -546,8 +548,11 @@ pub async fn middleware(req: &Request) -> Result<Next> {
   Middleware does not run again for it, so rewrites cannot loop. A target that is not a path on this site
   (`//host`, a full URL, a `#fragment`, `/_rusty/*`) is `RUSTY-E103` and a 500.
 - Headers set with `req.set_response_header(k, v)` and cookies set with `req.set_cookie(..)` (or session
-  changes) are added to the response, whatever the outcome. `Err(..)` (or `?`) renders `error.rs`, or
-  `not_found.rs` for `Error::not_found()`; a panic is a 500.
+  changes) are added to the response, whatever the outcome. A header replaces the route's header of the
+  same name, except `vary`, which is merged. Invalid names, values with line breaks, `set-cookie` and
+  framework headers (`content-length`, `transfer-encoding`, `connection`) are dropped with `RUSTY-E104`.
+- `Err(..)` (or `?`) renders `error.rs`, or `not_found.rs` for `Error::not_found()`; on a URL an API route
+  serves it is JSON like a handler's error (`{"error":{"status","message"}}`). A panic is a 500.
 - Signature: `middleware(req: &Request)`, sync or async, returning `Next` or `Result<Next>` (`RUSTY-E101` when
   missing, `RUSTY-E009` for other arguments). `MATCHER` must be a `pub const` list of string literals
   (`RUSTY-E102`); `rusty routes` and `/_rusty/routes.json` show it.
@@ -812,6 +817,7 @@ The most common:
 | `RUSTY-E098` | a cookie was not set: invalid name or attribute, or set inside `<Suspense>` |
 | `RUSTY-E100` | `middleware.rs` outside `app/`'s root; `RUSTY-E102` an invalid `MATCHER` |
 | `RUSTY-E103` | `Next::Rewrite` to something that is not a path on this site |
+| `RUSTY-E104` | `set_response_header` with an invalid name or value, or a framework header |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -1207,6 +1213,10 @@ Invalid `MATCHER` in `middleware.rs`. Fix: write `pub const MATCHER: &[&str] = &
 #### RUSTY-E103
 
 Invalid rewrite target. Fix: `Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites.
+
+#### RUSTY-E104
+
+A response header could not be set. Fix: `set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework.
 
 #### RUSTY-E500
 

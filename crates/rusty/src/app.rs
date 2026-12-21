@@ -483,21 +483,10 @@ impl App {
         let outcome = AssertUnwindSafe((mw.run)(req)).catch_unwind().await;
         let next = match outcome {
             Ok(Ok(next)) => next,
-            Ok(Err(err)) if err.status() == 404 => {
-                return Some(StreamResponse::full(self.render_not_found(req).await));
-            }
-            Ok(Err(err)) => {
-                log_error(req, mw.file, &err);
-                return Some(StreamResponse::full(
-                    self.render_error(req, err, None).await,
-                ));
-            }
+            Ok(Err(err)) => return Some(self.middleware_failed(req, mw.file, err).await),
             Err(panic) => {
                 let err = Error::internal(panic_message(&panic));
-                log_error(req, mw.file, &err);
-                return Some(StreamResponse::full(
-                    self.render_error(req, err, None).await,
-                ));
+                return Some(self.middleware_failed(req, mw.file, err).await);
             }
         };
         match next {
@@ -510,20 +499,41 @@ impl App {
                     None
                 }
                 Err(why) => {
+                    // `why` never contains the target: it may carry cookie or request data.
                     eprintln!(
                         "rusty: [RUSTY-E103] {} {} ({}): {why}",
                         req.method(),
                         req.path(),
                         mw.file
                     );
-                    // The target stays in the log: it may carry request data.
                     let err = Error::internal("[RUSTY-E103] invalid rewrite target");
-                    Some(StreamResponse::full(
-                        self.render_error(req, err, None).await,
-                    ))
+                    Some(self.middleware_failed(req, mw.file, err).await)
                 }
             },
         }
+    }
+
+    /// The response when middleware failed: JSON (like a handler's `Err`) for a URL an
+    /// API route serves, else `not_found.rs` for a 404 or the app's `error.rs`.
+    async fn middleware_failed(&self, req: &Request, file: &str, err: Error) -> StreamResponse {
+        if err.status() != 404 {
+            log_error(req, file, &err);
+        }
+        let api = self
+            .match_route(req.path())
+            .is_some_and(|(info, _)| info.kind == RouteKind::Api);
+        if api {
+            let err = if err.status() >= 500 && !crate::dev::is_dev() {
+                Error::new(err.status(), "Internal Server Error")
+            } else {
+                err
+            };
+            return StreamResponse::full(crate::http::IntoResponse::into_response(err));
+        }
+        if err.status() == 404 {
+            return StreamResponse::full(self.render_not_found(req).await);
+        }
+        StreamResponse::full(self.render_error(req, err, None).await)
     }
 
     /// `/llms.txt`, `/_rusty/routes.json` and `/_rusty/nav.js`.
@@ -948,6 +958,20 @@ async fn apply_head(state: &SharedState, response: StreamResponse) -> StreamResp
     }
     let (mut head, body) = response.into_parts();
     for (name, value) in headers {
+        // `vary` is merged, so `Vary: Accept` (Markdown negotiation) is kept.
+        let value = match head.header_value(&name) {
+            Some(old) if name.eq_ignore_ascii_case("vary") => {
+                let mut tokens: Vec<String> =
+                    old.split(',').map(|t| t.trim().to_string()).collect();
+                for t in value.split(',').map(str::trim) {
+                    if !t.is_empty() && !tokens.iter().any(|o| o.eq_ignore_ascii_case(t)) {
+                        tokens.push(t.to_string());
+                    }
+                }
+                tokens.join(", ")
+            }
+            _ => value,
+        };
         head = head.header(name, value);
     }
     for cookie in cookies {

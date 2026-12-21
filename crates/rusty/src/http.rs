@@ -285,9 +285,22 @@ impl Request {
     ///
     /// Like [`Request::set_cookie`], a header set inside a streamed `<Suspense>` section
     /// comes after the response head and is dropped (`RUSTY-E098` is logged).
+    ///
+    /// A name that is not a header token, a value with a line break or another control
+    /// character, and headers the framework owns (`set-cookie`: use [`Request::set_cookie`],
+    /// `content-length`, `transfer-encoding`, `connection`, ...) are dropped with
+    /// `RUSTY-E104`. The header replaces one of the same name the route set, except
+    /// `vary`, whose values are merged.
     pub fn set_response_header(&self, name: impl Into<String>, value: impl Into<String>) {
         crate::stream::note(|n| n.uncacheable = true);
         let (name, value) = (name.into(), value.into());
+        if let Err(why) = crate::middleware::check_response_header(&name, &value) {
+            eprintln!(
+                "rusty: [RUSTY-E104] response header `{}` was not set: {why}",
+                name.escape_debug()
+            );
+            return;
+        }
         let mut state = lock_state(&self.state);
         if state.sent {
             eprintln!(
@@ -300,6 +313,16 @@ impl Request {
             .headers
             .retain(|(k, _)| !k.eq_ignore_ascii_case(&name));
         state.headers.push((name, value));
+    }
+
+    /// Whether this request's path matches a route pattern (`/admin`, `/u/:id`,
+    /// `/admin/*rest`), the way the router and `MATCHER` match it: empty segments are
+    /// ignored and segments are percent-decoded. Use it in `app/middleware.rs` instead of
+    /// comparing [`Request::path`], which is the raw path (`//admin`, `/%61dmin` reach the
+    /// `/admin` route too).
+    pub fn matches(&self, pattern: &str) -> bool {
+        let segments: Vec<&str> = self.path.split('/').filter(|s| !s.is_empty()).collect();
+        crate::app::match_pattern(&crate::app::parse_pattern(pattern), &segments).is_some()
     }
 
     /// Serves `path` (and `query`, if given) instead: `Next::Rewrite` from middleware.

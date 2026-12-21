@@ -6,6 +6,8 @@
 //! pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];
 //!
 //! pub async fn middleware(req: &Request) -> Result<Next> {
+//!     // MATCHER already limits it to /admin; inside, branch with `req.matches`,
+//!     // never by comparing `req.path()` (it is the raw path: `//admin`, `/%61dmin`).
 //!     let session = req.session().await?;
 //!     if session.get::<bool>("admin") != Some(true) {
 //!         return Ok(Next::Redirect(format!("/login?next={}", req.path())));
@@ -110,28 +112,58 @@ fn is_internal(path: &str) -> bool {
 }
 
 /// Checks a rewrite target: a same-site path (`/x`, `/x?q`), not `//host`, not a
-/// framework path. Returns `(path, query)`.
-pub(crate) fn rewrite_target(target: &str) -> std::result::Result<(&str, Option<&str>), String> {
+/// framework path. Returns `(path, query)`. The error never contains the target (it
+/// may carry cookie or request data, and is logged).
+pub(crate) fn rewrite_target(
+    target: &str,
+) -> std::result::Result<(&str, Option<&str>), &'static str> {
     let (path, query) = match target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (target, None),
     };
     if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {
-        return Err(format!(
-            "`Next::Rewrite({target:?})` must be a path on this site starting with `/`; use `Next::Redirect` for other sites"
-        ));
+        return Err("`Next::Rewrite` must be a path on this site starting with `/`; use `Next::Redirect` for other sites");
     }
     if path.contains('#') || query.is_some_and(|q| q.contains('#')) {
-        return Err(format!(
-            "`Next::Rewrite({target:?})` must not contain a fragment"
-        ));
+        return Err("`Next::Rewrite` must not contain a fragment");
     }
     if is_internal(path) {
-        return Err(format!(
-            "`Next::Rewrite({target:?})`: `/_rusty/*` is reserved for the framework"
-        ));
+        return Err("`Next::Rewrite`: `/_rusty/*` is reserved for the framework");
     }
     Ok((path, query))
+}
+
+/// Whether `name: value` can be sent as a response header set by
+/// [`Request::set_response_header`]: a token name that the framework does not own,
+/// and a value without control characters (other than tab).
+pub(crate) fn check_response_header(
+    name: &str,
+    value: &str,
+) -> std::result::Result<(), &'static str> {
+    let token = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+    if !token {
+        return Err("the name is not a valid header name");
+    }
+    if value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+        return Err("the value contains a line break or another control character");
+    }
+    const RESERVED: &[&str] = &[
+        "set-cookie",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "upgrade",
+        "trailer",
+        "te",
+    ];
+    if RESERVED.iter().any(|r| name.eq_ignore_ascii_case(r)) {
+        return Err("the framework sets this header (use `set_cookie` for cookies)");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -175,6 +207,17 @@ mod tests {
     }
 
     #[test]
+    fn checks_response_headers() {
+        assert!(check_response_header("x-frame-options", "DENY").is_ok());
+        assert!(check_response_header("x-a", "tab\tok").is_ok());
+        assert!(check_response_header("x-a", "a\r\nset-cookie: x=1").is_err());
+        assert!(check_response_header("bad name", "v").is_err());
+        assert!(check_response_header("", "v").is_err());
+        assert!(check_response_header("Set-Cookie", "a=1").is_err());
+        assert!(check_response_header("content-length", "1").is_err());
+    }
+
+    #[test]
     fn checks_rewrite_targets() {
         assert_eq!(rewrite_target("/a/b"), Ok(("/a/b", None)));
         assert_eq!(rewrite_target("/a?x=1"), Ok(("/a", Some("x=1"))));
@@ -187,7 +230,8 @@ mod tests {
             "/a#frag",
             "/_rusty/nav.js",
         ] {
-            assert!(rewrite_target(bad).is_err(), "{bad}");
+            let why = rewrite_target(bad).unwrap_err();
+            assert!(bad.len() < 3 || !why.contains(bad), "{why}");
         }
     }
 }

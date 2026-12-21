@@ -145,7 +145,7 @@ async fn framework_files_are_skipped() {
         table["middleware"],
         rusty::json!({
             "file": "app/middleware.rs",
-            "matcher": ["/admin", "/admin/*rest", "/mw/*rest", "/stream", "/_rusty/*rest"],
+            "matcher": ["/admin", "/admin/*rest", "/mw/*rest", "/stream", "/api/posts/*rest", "/_rusty/*rest"],
             "async": true,
         })
     );
@@ -175,8 +175,17 @@ async fn admin_is_gated_by_a_session_flag() {
         assert_eq!(res.header_value("x-admin"), Some("yes"));
         assert_eq!(res.header_value("x-rusty-cache"), Some("BYPASS"));
     }
-    // Still a redirect without the session.
-    assert_eq!(get("/admin").await.status_code(), 307);
+    // Still a redirect without the session, however the path is spelled.
+    for path in [
+        "/admin",
+        "/admin/",
+        "//admin",
+        "/%61dmin",
+        "/admin//",
+        "//admin//x",
+    ] {
+        assert_eq!(get(path).await.status_code(), 307, "{path}");
+    }
     // A section under /admin with no page: the gate runs, then the 404.
     let res = send(Request::get("/admin/missing").with_header("cookie", session.as_str())).await;
     assert_eq!(res.status_code(), 404);
@@ -253,4 +262,26 @@ async fn streamed_pages_get_middleware_headers() {
         html.push_str(&String::from_utf8_lossy(&chunk));
     }
     assert!(html.contains("<footer>end</footer>"), "{html}");
+}
+
+#[tokio::test]
+async fn unsafe_response_headers_are_dropped_and_vary_is_merged() {
+    // No page there: the 404 still goes through middleware.
+    let res = get("/mw/badheader").await;
+    assert_eq!(res.status_code(), 404);
+    assert_eq!(res.header_value("x-bad"), None);
+    assert!(res.header_values("set-cookie").is_empty());
+
+    // `Vary: Accept` (Markdown negotiation) survives a middleware `vary`.
+    let res = get("/mw/vary").await;
+    assert_eq!(res.header_value("vary"), Some("Accept, Cookie"));
+}
+
+#[tokio::test]
+async fn errors_on_api_routes_are_json() {
+    let res = get("/api/posts/7?deny").await;
+    assert_eq!(res.status_code(), 401);
+    assert_eq!(res.header_value("content-type"), Some("application/json"));
+    assert!(res.body_text().contains("sign in first"));
+    assert_eq!(get("/api/posts/7").await.status_code(), 200);
 }

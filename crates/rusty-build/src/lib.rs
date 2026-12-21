@@ -33,6 +33,8 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub mod errors;
+#[doc(hidden)]
+pub mod view;
 
 /// HTTP methods a `route.rs` may export.
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];

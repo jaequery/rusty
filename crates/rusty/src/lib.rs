@@ -52,6 +52,7 @@ mod dev;
 mod error;
 mod fiber;
 pub mod form;
+mod hot;
 mod http;
 mod island;
 mod js;
@@ -138,6 +139,7 @@ macro_rules! routes {
 
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::hot::template;
     #[cfg(feature = "hydrate")]
     pub use crate::island::hydrate_island;
     #[cfg(not(feature = "hydrate"))]

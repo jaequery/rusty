@@ -448,6 +448,10 @@ impl App {
             );
             return StreamResponse::full(crate::form::body_too_large(max_body));
         }
+        // `rusty dev`'s template patches: before middleware and routing.
+        if let Some(response) = crate::hot::endpoint(&req) {
+            return StreamResponse::full(response);
+        }
         let csrf = crate::csrf::context(&req);
         if matches!(req.method(), Method::Get | Method::Head) {
             if let Some(response) = self.agent_file(&req) {

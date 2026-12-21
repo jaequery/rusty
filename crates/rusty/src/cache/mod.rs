@@ -366,6 +366,11 @@ pub(crate) fn now_us() -> Option<u64> {
 pub(crate) async fn lookup(key: &str) -> Option<Hit> {
     let now = now_us()?;
     let entry = get(key).await?;
+    // Under `rusty dev`, a hot-patched template drops every page rendered before it.
+    if entry.created <= crate::hot::epoch_us() {
+        remove(key).await;
+        return None;
+    }
     // A revalidation drops what was rendered before it, and what started in the same
     // microsecond (at worst one extra render).
     for tag in &entry.tags {

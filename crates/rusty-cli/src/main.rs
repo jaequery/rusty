@@ -7,8 +7,11 @@ mod dev;
 mod diag;
 mod docker;
 mod doctor;
+mod esbuild;
 mod islands;
+mod js;
 mod new;
+mod npm;
 mod project;
 mod routes;
 mod tailwind;
@@ -49,7 +52,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Build CSS (minified), islands (WASM) and a release binary, or a Cloudflare Worker with `--target workers`
+    /// Build CSS (minified), JS bundles (js/), islands (WASM) and a release binary, or a Cloudflare Worker with `--target workers`
     Build {
         /// What to build for: the native server, or Cloudflare Workers (wasm32)
         #[arg(long, value_enum, default_value_t = Target::Native)]
@@ -75,6 +78,20 @@ enum Command {
         /// Print JSON: `image`, `build`, `run`, `rusty_src`
         #[arg(long)]
         json: bool,
+    },
+    /// Add npm packages for the browser (package.json + lockfile, via npm, pnpm or bun)
+    ///
+    /// Import them from entries in js/ and mount those with <JsIsland module=".." /> in a page.
+    Add {
+        /// Packages: `name` or `name@version`
+        #[arg(required = true)]
+        packages: Vec<String>,
+    },
+    /// Remove npm packages added with `rusty add`
+    Remove {
+        /// Package names
+        #[arg(required = true)]
+        packages: Vec<String>,
     },
     /// Run the release binary from `rusty build`
     Start {
@@ -147,6 +164,8 @@ fn main() -> ExitCode {
         Command::Routes { json } => routes::run(json),
         Command::Doctor { json } => doctor::run(json),
         Command::Docker { json } => docker::run(json),
+        Command::Add { packages } => npm::add(&packages),
+        Command::Remove { packages } => npm::remove(&packages),
         Command::Start { port } => build::start(port),
         Command::Preview {
             target: Target::Workers,

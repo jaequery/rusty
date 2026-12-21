@@ -740,8 +740,20 @@ impl App {
             Ok(ActionResult::Redirect(location)) => {
                 // `fetch` cannot follow a redirect to another origin: the client navigation
                 // runtime gets the location in a header and goes there itself.
+                // Only an http(s) URL is handed over: anything else (`javascript:`, `data:`)
+                // would run in this origin if the client assigned it.
                 let response = if crate::nav::is_nav(&req) && !is_local_path(&location) {
-                    Response::new(204).header("x-rusty-location", location)
+                    let head = Response::new(204);
+                    if is_http_url(&location) {
+                        head.header("x-rusty-location", location)
+                    } else {
+                        eprintln!(
+                            "rusty: [RUSTY-E500] POST {} ({}): redirect to a non-http(s) location refused",
+                            req.path(),
+                            info.file
+                        );
+                        head
+                    }
                 } else {
                     Response::new(303).header("location", location)
                 };
@@ -1130,6 +1142,12 @@ fn is_local_path(location: &str) -> bool {
         Some(rest) => !rest.starts_with('/') && !rest.starts_with('\\'),
         None => location.starts_with('?'),
     }
+}
+
+/// Whether `location` is an absolute `http:` / `https:` URL.
+fn is_http_url(location: &str) -> bool {
+    let l = location.trim_start().to_ascii_lowercase();
+    l.starts_with("http://") || l.starts_with("https://")
 }
 
 /// The action named by the query: `?/create` (SvelteKit style) gives `create`.

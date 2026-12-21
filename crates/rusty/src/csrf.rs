@@ -28,6 +28,36 @@ use crate::stream::StreamResponse;
 
 /// The cookie holding the visitor's signed token.
 pub const COOKIE_NAME: &str = "__Host-rusty-csrf";
+/// The cookie name on a loopback host (`localhost`, `127.0.0.1`, `[::1]`): browsers refuse
+/// `__Host-` (always `Secure`) cookies over plain `http://`, which `rusty dev` and local
+/// previews use. Sent without `Secure` there.
+pub const LOCAL_COOKIE_NAME: &str = "rusty-csrf";
+
+/// Whether the request names only loopback hosts (local development over plain http). A
+/// proxy that forwards `X-Forwarded-Host: example.com` to an app on `127.0.0.1` is not.
+fn is_loopback(hosts: &[String]) -> bool {
+    !hosts.is_empty()
+        && hosts.iter().all(|h| {
+            let name = match h.strip_prefix('[') {
+                Some(v6) => v6.split(']').next().unwrap_or(""),
+                None => h.split(':').next().unwrap_or(""),
+            };
+            name == "localhost"
+                || name.ends_with(".localhost")
+                || name
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+}
+
+/// The token cookie's name for a request to `hosts`.
+fn cookie_name(hosts: &[String]) -> &'static str {
+    if is_loopback(hosts) {
+        LOCAL_COOKIE_NAME
+    } else {
+        COOKIE_NAME
+    }
+}
 /// The hidden form field carrying the masked token.
 pub const FIELD: &str = "_rusty_csrf";
 /// The request header that may carry the masked token instead (for `fetch`).
@@ -122,9 +152,12 @@ fn check_token(req: &Request, fields: &[(String, String)]) -> Result<(), Error> 
         eprintln!("rusty: {}", e.message());
         reject("RUSTY_SECRET is not set or invalid, so the form token cannot be checked")
     })?;
-    let expected = cookie_token(&keys, req.cookie_untracked(COOKIE_NAME).as_deref())
-        .ok_or_else(|| {
-            reject("the `__Host-rusty-csrf` cookie is missing or invalid; reload the page and submit again")
+    let name = cookie_name(&hosts(req));
+    let expected =
+        cookie_token(&keys, name, req.cookie_untracked(name).as_deref()).ok_or_else(|| {
+            reject(format!(
+                "the `{name}` cookie is missing or invalid; reload the page and submit again"
+            ))
         })?;
     let sent = req
         .header_untracked(HEADER)
@@ -158,21 +191,20 @@ mod token {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
 
-    use super::COOKIE_NAME;
     use crate::secret::{random_bytes, Keys};
 
     pub(super) type Token = [u8; 32];
 
     /// The visitor's token, if the cookie carries one signed under `RUSTY_SECRET`.
-    pub(super) fn cookie_token(keys: &Keys, cookie: Option<&str>) -> Option<Token> {
-        let value = keys.verify(COOKIE_NAME, cookie?)?;
+    pub(super) fn cookie_token(keys: &Keys, name: &str, cookie: Option<&str>) -> Option<Token> {
+        let value = keys.verify(name, cookie?)?;
         URL_SAFE_NO_PAD.decode(value).ok()?.try_into().ok()
     }
 
     /// A new token and the cookie value carrying it.
-    pub(super) fn new_token(keys: &Keys) -> (Token, String) {
+    pub(super) fn new_token(keys: &Keys, name: &str) -> (Token, String) {
         let token: Token = random_bytes();
-        let value = keys.sign(COOKIE_NAME, &URL_SAFE_NO_PAD.encode(token));
+        let value = keys.sign(name, &URL_SAFE_NO_PAD.encode(token));
         (token, value)
     }
 
@@ -213,9 +245,10 @@ pub(crate) struct Ctx {
 }
 
 pub(crate) fn context(req: &Request) -> Ctx {
+    let hosts = hosts(req);
     Ctx {
-        cookie: req.cookie_untracked(COOKIE_NAME),
-        hosts: hosts(req),
+        cookie: req.cookie_untracked(cookie_name(&hosts)),
+        hosts,
     }
 }
 
@@ -241,10 +274,11 @@ pub(crate) fn apply(ctx: Ctx, response: StreamResponse) -> StreamResponse {
     let Ok(keys) = crate::secret::Keys::from_env() else {
         return rebuild(head, body);
     };
-    let (token, new_cookie) = match token::cookie_token(&keys, ctx.cookie.as_deref()) {
+    let name = cookie_name(&ctx.hosts);
+    let (token, new_cookie) = match token::cookie_token(&keys, name, ctx.cookie.as_deref()) {
         Some(token) => (token, None),
         None => {
-            let (token, value) = token::new_token(&keys);
+            let (token, value) = token::new_token(&keys, name);
             (token, Some(value))
         }
     };
@@ -254,7 +288,14 @@ pub(crate) fn apply(ctx: Ctx, response: StreamResponse) -> StreamResponse {
     );
     let finish = |mut head: crate::http::Response| {
         if let Some(value) = new_cookie.clone() {
-            head = head.set_cookie(Cookie::new(COOKIE_NAME, value));
+            let cookie = Cookie::new(name, value);
+            // Plain http on a loopback host: a `Secure` cookie would be refused.
+            let cookie = if name == LOCAL_COOKIE_NAME {
+                cookie.secure(false)
+            } else {
+                cookie
+            };
+            head = head.set_cookie(cookie);
         }
         if head.header_value("cache-control").is_none() {
             head = head.header("cache-control", "private");
@@ -502,6 +543,32 @@ mod tests {
         }
         let html = "<script>x</SCRIPT><form method=post>";
         assert!(inject(html, IN, &hosts()).unwrap().ends_with(IN));
+    }
+
+    #[test]
+    fn loopback_hosts_use_the_local_cookie() {
+        for h in [
+            "localhost:3000",
+            "127.0.0.1:8787",
+            "[::1]:3000",
+            "app.localhost",
+        ] {
+            assert_eq!(cookie_name(&[normalize_host(h)]), LOCAL_COOKIE_NAME, "{h}");
+        }
+        for h in [
+            "example.com",
+            "localhost.example.com",
+            "128.0.0.1",
+            "evil-localhost.com",
+        ] {
+            assert_eq!(cookie_name(&[normalize_host(h)]), COOKIE_NAME, "{h}");
+        }
+        assert_eq!(cookie_name(&[]), COOKIE_NAME);
+        let proxied = [
+            normalize_host("127.0.0.1:3000"),
+            normalize_host("example.com"),
+        ];
+        assert_eq!(cookie_name(&proxied), COOKIE_NAME);
     }
 
     #[test]

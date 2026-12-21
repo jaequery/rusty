@@ -110,7 +110,12 @@ async function post(form, sub, url, enctype) {
   }
   try {
     const away = r.headers.get("x-rusty-location");
-    if (away) return L.assign(away);
+    if (away) {
+      let to = null;
+      try { to = new URL(away, L.href); } catch { to = null; }
+      if (to && /^https?:$/.test(to.protocol)) return L.assign(to.href);
+      return;
+    }
     const type = r.headers.get("content-type") || "";
     if (type.startsWith("text/html")) {
       const html = await r.text();

@@ -205,9 +205,10 @@ utilities, and fill it with the person's own content.
      reading at the same limit). A `POST` to a page with actions goes to `run_action`: the action from
      `?/name`, else the `_action` field, else `""` (`RUSTY-E018` when missing); then `csrf::check` unless the
      action opted out (`Sec-Fetch-Site`, `Origin` vs `Host`/`X-Forwarded-Host`/`RUSTY_ALLOWED_ORIGINS`, the
-     masked token from `_rusty_csrf` or `x-rusty-csrf` against the signed cookie; `RUSTY-E017`, fails closed
+     masked token from `_rusty_csrf` or `x-rusty-csrf` against the signed cookie, `__Host-rusty-csrf`, or
+     `rusty-csrf` without `Secure` when every host header is loopback; `RUSTY-E017`, fails closed
      without `RUSTY_SECRET`). `Redirect` → `303` (for `x-rusty-nav` requests to another origin: `204` +
-     `x-rusty-location`), `Render` → `render_page` with `Request::action` set and the status replaced,
+     `x-rusty-location`, only for http(s) URLs; `nav.js` checks the scheme again), `Render` → `render_page` with `Request::action` set and the status replaced,
      `Response` as is, `Err` → `page_failed`.
    - After `apply_cookies`, `csrf::apply` writes the hidden field into same-origin `method=post` forms of
      every non-HEAD, non-Markdown HTML response (buffered: only if there is such a form; streamed: each

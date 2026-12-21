@@ -55,10 +55,18 @@ pub fn saved() -> ActionResult {
     ActionResult::ok().message("Saved!")
 }
 
-/// `POST /actions?/away`: a redirect to another origin.
+/// `POST /actions?/away`: a redirect to another origin (`next`, as a careless app
+/// might pass it on).
 #[action]
-pub fn away() -> ActionResult {
-    ActionResult::redirect("https://pay.example/checkout")
+pub fn away(req: &Request) -> ActionResult {
+    let next = req
+        .form_fields()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(k, _)| k == "next")
+        .map(|(_, v)| v)
+        .unwrap_or_else(|| "https://pay.example/checkout".into());
+    ActionResult::redirect(next)
 }
 
 /// `POST /actions?/upload`: echoes what it received.

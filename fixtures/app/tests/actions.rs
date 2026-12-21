@@ -174,6 +174,20 @@ async fn named_actions_by_query_or_field() {
         res.header_value("x-rusty-location"),
         Some("https://pay.example/checkout")
     );
+    // Only http(s) URLs are handed to the client runtime: a `javascript:` location (an
+    // app passing a request value on) must never reach `location.assign`.
+    for next in [
+        "javascript:alert(1)",
+        " JavaScript:alert(1)",
+        "data:text/html,x",
+        "vbscript:x",
+    ] {
+        let body = format!("next={}", next.replace(' ', "+").replace(':', "%3A"));
+        let res =
+            send(post("/actions?/away", Some(&v), &body).with_header("x-rusty-nav", "1")).await;
+        assert_eq!(res.header_value("x-rusty-location"), None, "{next}");
+        assert_eq!(res.header_value("location"), None, "{next}");
+    }
 }
 
 #[tokio::test]

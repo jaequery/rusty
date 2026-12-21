@@ -99,7 +99,7 @@ Sizes are bytes or `20m`-style. A form has at most 1000 fields or parts.
 
 ## Cross-site protection
 
-Every HTML response gets a hidden `_rusty_csrf` field inside each `<form method="post">` that posts to this site, and the visitor gets a `__Host-rusty-csrf` cookie holding a random token signed with `RUSTY_SECRET`. The field is that token masked with a fresh pad on every response. An action runs only when:
+Every HTML response gets a hidden `_rusty_csrf` field inside each `<form method="post">` that posts to this site, and the visitor gets a `__Host-rusty-csrf` cookie holding a random token signed with `RUSTY_SECRET` (on `localhost` and `127.0.0.1`, where `rusty dev` and previews run over plain http and browsers refuse `__Host-` cookies, it is `rusty-csrf` without `Secure`). The field is that token masked with a fresh pad on every response. An action runs only when:
 
 - the field (or an `x-rusty-csrf` header) matches the cookie, compared in constant time;
 - `Origin`, when the browser sends it, is this host (`Host` or `X-Forwarded-Host`), or is listed in `RUSTY_ALLOWED_ORIGINS`;

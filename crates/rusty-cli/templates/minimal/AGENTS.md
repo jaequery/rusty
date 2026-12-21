@@ -596,7 +596,8 @@ pub async fn archive(req: &Request) -> Result<ActionResult> { Ok(ActionResult::o
 - **Cross-site posts are refused** (`403`, `RUSTY-E017`). Every HTML response gets a hidden
   `_rusty_csrf` field inside each `<form method="post">` that posts to this site (never in forms to other
   origins, never in a cached page), and the visitor gets a `__Host-rusty-csrf` cookie (a random token signed
-  with `RUSTY_SECRET`). An action runs only if the field (or an `x-rusty-csrf` header) matches the cookie,
+  with `RUSTY_SECRET`; on `localhost`/`127.0.0.1` it is `rusty-csrf` without `Secure`, since browsers refuse
+  `__Host-` cookies over plain http). An action runs only if the field (or an `x-rusty-csrf` header) matches the cookie,
   `Origin` (when sent) is this host, and `Sec-Fetch-Site` (when sent) is `same-origin`. You write nothing
   for it. Needs `RUSTY_SECRET` in production (without it every action is refused). Behind a proxy that
   rewrites `Host`, forward `X-Forwarded-Host` or list your origins in `RUSTY_ALLOWED_ORIGINS`. A webhook that

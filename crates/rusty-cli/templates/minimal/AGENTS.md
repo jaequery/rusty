@@ -35,6 +35,7 @@ The first build compiles dependencies (about a minute); later rebuilds take abou
 app/                      routes (one folder per URL segment)
   layout.rs               root layout: <html>, <head>, <body>; wraps every page
   page.rs                 GET /
+  middleware.rs           optional: runs before routes (auth gates, redirects, rewrites, headers)
   globals.css             Tailwind v4 input (@import "tailwindcss" + @theme tokens)
   api/hello/route.rs      GET /api/hello (JSON)
   counter/page.rs         GET /counter: an example page with an island
@@ -73,6 +74,7 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 | `app/api/**/route.rs` | API handlers: `GET`, `POST`, `PUT`, `PATCH`, `DELETE` (and `HEAD`, `OPTIONS`) |
 | `action` / `#[action]` fns in `page.rs` | Server Actions: `POST` to the page (`?/name` for named ones), see "Forms and Server Actions" |
 | `app/not_found.rs` | the 404 page (inside the root layout) |
+| `app/middleware.rs` | runs before route matching for the paths in its `MATCHER` (root only; see "Middleware") |
 | `app/**/error.rs` | shown when a page at or below that folder fails (inside the layouts at or above it), and in place of a failed `<Suspense>` section (without layouts). The nearest one wins. |
 
 - Static segments win over `[param]`, which wins over `[...rest]`. A trailing slash is ignored.
@@ -104,6 +106,11 @@ pub fn page() -> View                                // or page(req: &Request)
 // error.rs
 pub fn page(err: &Error) -> View                     // or page(req: &Request, err: &Error)
 
+// middleware.rs (root only; see "Middleware")
+pub fn middleware(req: &Request) -> Next
+pub async fn middleware(req: &Request) -> Result<Next>  // Err renders error.rs
+pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];  // optional; default: every path
+
 // page.rs and layout.rs may also export (sync or async, with or without `req`):
 pub fn metadata() -> Metadata
 pub async fn metadata(req: &Request) -> Result<Metadata>
@@ -126,7 +133,7 @@ Route handlers return anything that implements `IntoResponse`: `Response`, `Json
 
 `Request` gives `method()`, `path()`, `param(name)`, `query_param(name)`, `header(name)`, `cookie(name)`,
 `cookies()`, `body()`, `text()`, `json::<T>()`, `form::<T>()`, `form_fields()`, `multipart()`,
-`action_data()`, `manifest()` (the route table), and `set_cookie(Cookie)`,
+`action_data()`, `manifest()` (the route table), `matches(pattern)`, `set_response_header(k, v)`, and `set_cookie(Cookie)`,
 `signed_cookie(name)`, `encrypted_cookie(name)` and `session().await` (see "Cookies and sessions").
 `Response` has `html`, `text`, `json`, `redirect`, `new(status)`, `.status(n)`, `.header(k, v)`
 (replaces), `.append_header(k, v)`, `.set_cookie(Cookie)` and `.delete_cookie(name)`.
@@ -375,7 +382,7 @@ owner's permission). It sends no cookies and downloads no assets.
 | any page with `Accept: text/markdown` | the page converted to Markdown (headings, links, lists, tables, code), `content-type: text/markdown`. Pages send `Vary: Accept`. |
 
 `/_rusty/routes.json` looks like this. `kind` is `page`, `route` (API) or `layout`; `layouts` is the chain that wraps
-the entry, outermost first:
+the entry, outermost first. `middleware` is `null`, or `{"file": "app/middleware.rs", "matcher": [..] or null, "async": bool}`:
 
 ```json
 {
@@ -386,7 +393,8 @@ the entry, outermost first:
     { "path": "/api/hello", "kind": "route", "methods": ["GET"], "params": [], "file": "app/api/hello/route.rs", "layouts": [], "async": true }
   ],
   "not_found": null,
-  "error": null
+  "error": null,
+  "middleware": null
 }
 ```
 
@@ -519,6 +527,57 @@ pub async fn page(req: &Request) -> Result<View> {
 **Passwords** (feature `auth`: `features = ["workers", "auth"]`): `rusty::auth::hash_password(&pw)?` returns
 an Argon2id PHC string to store; `rusty::auth::verify_password(&pw, &hash)` returns `bool`. Never store or log
 plain passwords, and call `session.regenerate_id()?` after a successful sign-in.
+
+## Middleware
+
+`app/middleware.rs` runs before route matching, once per request, for every URL its `MATCHER` covers: protect
+whole sections (`/admin/*`, `/app/*`), redirect old URLs, rewrite, or add headers in one place. Root only: a
+`middleware.rs` in a sub-folder is `RUSTY-E110`; narrow the root one with `MATCHER` instead.
+
+```rust
+// app/middleware.rs
+use rusty::prelude::*;
+
+// Optional. Route syntax: `/path`, `:param`, `*rest` (one or more segments, last).
+// `/admin/*rest` does not match `/admin` itself: list both. Without MATCHER: every path.
+pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];
+
+pub async fn middleware(req: &Request) -> Result<Next> {
+    // To treat paths differently inside, use `req.matches("/admin/users/*rest")`, never
+    // `req.path() == ..`: `req.path()` is raw, and `//admin` or `/%61dmin` reach `/admin` too.
+    let session = req.session().await?;
+    if session.get::<bool>("admin") != Some(true) {
+        return Ok(Next::Redirect(format!("/login?next={}", req.path())));
+    }
+    req.set_response_header("x-frame-options", "DENY");
+    Ok(Next::Continue)
+}
+```
+
+- `Next::Continue`: go on to the route. `Next::Redirect(url)`: `307` to `url`. `Next::Respond(response)`: send
+  it, no route runs (`Response::text("Forbidden").status(403)`). `Next::Rewrite("/other?x=1")`: serve that route
+  while the browser keeps its URL; params come from the new path, its query (if any) replaces the old one.
+  Middleware does not run again for it, so rewrites cannot loop. A target that is not a path on this site
+  (`//host`, a full URL, a `#fragment`, `/_rusty/*`) is `RUSTY-E113` and a 500.
+- Headers set with `req.set_response_header(k, v)` and cookies set with `req.set_cookie(..)` (or session
+  changes) are added to the response, whatever the outcome. A header replaces the route's header of the
+  same name, except `vary`, which is merged. Invalid names, values with line breaks, `set-cookie` and
+  framework headers (`content-length`, `transfer-encoding`, `connection`) are dropped with `RUSTY-E114`.
+- `Err(..)` (or `?`) renders `error.rs`, or `not_found.rs` for `Error::not_found()`; on a URL an API route
+  serves it is JSON like a handler's error (`{"error":{"status","message"}}`). A panic is a 500.
+- Signature: `middleware(req: &Request)`, sync or async, returning `Next` or `Result<Next>` (`RUSTY-E111` when
+  missing, `RUSTY-E009` for other arguments). `MATCHER` must be a `pub const` list of string literals
+  (`RUSTY-E112`); `rusty routes` and `/_rusty/routes.json` show it.
+- Never runs for framework files (`/_rusty/*`, `/llms.txt`) or static files (`public/`, `/AGENTS.md`), which
+  are served before it, even when `MATCHER` matches them. It runs on every method, and for URLs with no route
+  (before the 404).
+- **Page cache:** middleware runs before the cache lookup, so a gate also protects cached pages, and a
+  redirect or `Respond` is never cached. Headers it sets are added to every response (a `HIT` too) and never
+  stored. If it loads the session or sets a cookie, the page renders `BYPASS` (never stored). A rewrite
+  is cached under the rewritten path, so choosing a variant from a cookie (`/` → `/variant/b`) keeps one
+  copy per variant.
+- Same code natively and on Workers; `App::handle` and `App::handle_stream` both run it (streamed pages
+  get its headers and cookies in their head).
 
 ## Forms and Server Actions
 
@@ -965,7 +1024,7 @@ pub fn page() -> View {
 
 ## Error codes
 
-`RUSTY-E0xx` codes come from routing, the CLI and the runtime, `RUSTY-V0xx` from `view!`, `#[component]` and `#[island]`,
+`RUSTY-E0xx` and `RUSTY-E1xx` codes come from routing, the CLI and the runtime, `RUSTY-V0xx` from `view!`, `#[component]` and `#[island]`,
 `RUSTY-H0xx` from islands in the browser console.
 Codes are stable: a code never changes its meaning. Every diagnostic names the file and line, a hint and a docs
 anchor into this file (`AGENTS.md#rusty-e005`):
@@ -1012,6 +1071,9 @@ The most common:
 | `RUSTY-E095` | `RUSTY_SECRET` is not set (signed cookies and sessions fail) |
 | `RUSTY-E097` | the session store failed (missing `rusty_sessions` table, or a cookie session over ~3 KB) |
 | `RUSTY-E098` | a cookie was not set: invalid name or attribute, or set inside `<Suspense>` |
+| `RUSTY-E110` | `middleware.rs` outside `app/`'s root; `RUSTY-E112` an invalid `MATCHER` |
+| `RUSTY-E113` | `Next::Rewrite` to something that is not a path on this site |
+| `RUSTY-E114` | `set_response_header` with an invalid name or value, or a framework header |
 | `RUSTY-V002` | unquoted text in `view!` |
 | `RUSTY-V005` | mismatched closing tag |
 | `RUSTY-V014` | `<Suspense>` misuse: no children, or a prop other than `fallback` |
@@ -1456,6 +1518,26 @@ A js/ entry does not bundle. Fix: fix the JavaScript or TypeScript error at the 
 #### RUSTY-E106
 
 Invalid js/ entry. Fix: name entries js/<name>.{js,mjs,jsx,ts,tsx} with letters, digits, `-` or `_`, one file per name.
+
+#### RUSTY-E110
+
+`middleware.rs` is not at the root of `app/`. Fix: move it to `app/middleware.rs` and limit it with `pub const MATCHER: &[&str] = &["/section", "/section/*rest"];`.
+
+#### RUSTY-E111
+
+`middleware.rs` has no `pub fn middleware`. Fix: add `pub fn middleware(req: &Request) -> Next` or `pub async fn middleware(req: &Request) -> Result<Next>`.
+
+#### RUSTY-E112
+
+Invalid `MATCHER` in `middleware.rs`. Fix: write `pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last).
+
+#### RUSTY-E113
+
+Invalid rewrite target. Fix: `Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites.
+
+#### RUSTY-E114
+
+A response header could not be set. Fix: `set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework.
 
 #### RUSTY-E500
 

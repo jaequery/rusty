@@ -31,6 +31,8 @@
 //!   with feature `sessions` (default) [`Cookie::signed`] / [`Cookie::encrypted`] use
 //!   `RUSTY_SECRET`, and [`Request::session`] gives a [`session::Session`].
 //!   Feature `auth` adds Argon2id password hashing in `auth`.
+//! * `app/middleware.rs` runs before route matching for auth gates, redirects, rewrites
+//!   and response headers; see [`Next`].
 //!
 //! The core of this crate is runtime-agnostic. The `native` feature (on by default)
 //! adds the tokio + hyper server in `native`; the `workers` feature adds the
@@ -55,6 +57,7 @@ mod island;
 mod js;
 mod markdown;
 mod metadata;
+mod middleware;
 mod nav;
 mod reactive;
 mod reconcile;
@@ -89,6 +92,7 @@ pub use island::{log, Event, IslandAssets, ISLANDS_URL_PREFIX};
 pub use js::{JsIsland, JsModule, JS_URL_PREFIX};
 pub use markdown::html_to_markdown;
 pub use metadata::{Icon, IntoMetadata, Metadata, OpenGraph, Twitter};
+pub use middleware::{IntoNext, Middleware, MiddlewareFn, Next};
 pub use nav::{NAV_HEADER, NAV_SCRIPT_PATH};
 pub use reactive::{effect, memo, signal, untrack, Memo, Signal};
 pub use rusty_macros::{action, component, island, view};
@@ -109,8 +113,8 @@ pub mod prelude {
         action, component, effect, island, json, memo, raw, signal, suspense, use_effect, use_memo,
         use_reducer, use_ref, use_state, view, ActionData, ActionResult, Component, Cookie, Error,
         Event, FieldErrors, FilePart, Icon, IntoResponse, IntoView, JsIsland, Json, Memo, Metadata,
-        Method, Mount, Multipart, OpenGraph, Ref, Request, Response, Result, SameSite, SetState,
-        Signal, Twitter, View,
+        Method, Mount, Multipart, Next, OpenGraph, Ref, Request, Response, Result, SameSite,
+        SetState, Signal, Twitter, View,
     };
 }
 

@@ -20,7 +20,7 @@ const fn e(code: &'static str, title: &'static str, hint: &'static str) -> Error
     ErrorInfo { code, title, hint }
 }
 
-/// Every code Rusty emits. `RUSTY-E0xx`: routing, the CLI and the runtime.
+/// Every code Rusty emits. `RUSTY-E0xx`/`RUSTY-E1xx`: routing, the CLI and the runtime.
 /// `RUSTY-V0xx`: the `view!`, `#[component]` and `#[island]` macros.
 /// `RUSTY-H0xx`: islands in the browser (logged to the browser console).
 pub const ERRORS: &[ErrorInfo] = &[
@@ -120,6 +120,12 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E105", "a js/ entry does not bundle", "fix the JavaScript or TypeScript error at the file and line shown; run `rusty add <package>` for a missing import"),
     e("RUSTY-E106", "invalid js/ entry", "name entries js/<name>.{js,mjs,jsx,ts,tsx} with letters, digits, `-` or `_`, one file per name"),
 
+    // Middleware (rusty-build, runtime).
+    e("RUSTY-E110", "middleware.rs is not at the root of app/", "move it to app/middleware.rs and limit it with `pub const MATCHER: &[&str] = &[\"/section\", \"/section/*rest\"];`"),
+    e("RUSTY-E111", "middleware.rs has no `pub fn middleware`", "add `pub fn middleware(req: &Request) -> Next` or `pub async fn middleware(req: &Request) -> Result<Next>`"),
+    e("RUSTY-E112", "invalid MATCHER in middleware.rs", "write `pub const MATCHER: &[&str] = &[\"/admin\", \"/admin/*rest\"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last)"),
+    e("RUSTY-E113", "invalid rewrite target", "`Next::Rewrite` takes a path on this site starting with `/` (not `//host`, a full URL, a `#fragment` or `/_rusty/*`); use `Next::Redirect` for other sites"),
+    e("RUSTY-E114", "a response header could not be set", "`set_response_header` takes a header-token name and a value without line breaks; use `set_cookie` for cookies, and leave `content-length`, `transfer-encoding` and `connection` to the framework"),
     // Runtime.
     e("RUSTY-E500", "a page or handler failed at runtime", "read the message and the file in the log line; return `Err(Error::new(status, ..))` for expected failures"),
     // view! and #[component].

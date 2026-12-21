@@ -15,6 +15,7 @@ use crate::http::{lock_state, percent_decode, Method, Request, Response, SharedS
 use crate::island::IslandAssets;
 use crate::js::JsModule;
 use crate::metadata::{inject_head, Metadata};
+use crate::middleware::{Middleware, Next};
 use crate::nav::Scripts;
 use crate::stream::{
     self, BodyStream, Mode, Registry, RenderNotes, Scoped, SectionErrors, SharedRegistry,
@@ -201,7 +202,7 @@ impl Manifest {
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Segment {
+pub(crate) enum Segment {
     Static(String),
     Param(String),
     CatchAll(String),
@@ -217,7 +218,7 @@ impl Segment {
     }
 }
 
-fn parse_pattern(pattern: &str) -> Vec<Segment> {
+pub(crate) fn parse_pattern(pattern: &str) -> Vec<Segment> {
     pattern
         .split('/')
         .filter(|s| !s.is_empty())
@@ -233,7 +234,7 @@ fn parse_pattern(pattern: &str) -> Vec<Segment> {
         .collect()
 }
 
-fn match_pattern(pattern: &[Segment], path: &[&str]) -> Option<Vec<(String, String)>> {
+pub(crate) fn match_pattern(pattern: &[Segment], path: &[&str]) -> Option<Vec<(String, String)>> {
     let mut params = Vec::new();
     for (i, seg) in pattern.iter().enumerate() {
         match seg {
@@ -276,6 +277,7 @@ pub struct App {
     spa: bool,
     llms_txt: Option<&'static str>,
     routes_json: Option<&'static str>,
+    middleware: Option<Middleware>,
 }
 
 impl App {
@@ -313,6 +315,7 @@ impl App {
             spa: true,
             llms_txt: None,
             routes_json: None,
+            middleware: None,
         }
     }
 
@@ -327,6 +330,13 @@ impl App {
     /// `RUSTY_EXPOSE_ROUTES=1`. Set by the generated `app()`.
     pub fn with_routes_json(mut self, json: &'static str) -> Self {
         self.routes_json = Some(json);
+        self
+    }
+
+    /// Runs `middleware` (from `app/middleware.rs`) before route matching. Set by the
+    /// generated `app()`; see [`crate::Next`].
+    pub fn with_middleware(mut self, middleware: Middleware) -> Self {
+        self.middleware = Some(middleware);
         self
     }
 
@@ -449,6 +459,31 @@ impl App {
             }
         }
         let markdown = wants_markdown(&req);
+        let response = match self.run_middleware(&mut req).await {
+            Some(early) => early,
+            None => self.route(req, allow_stream).await,
+        };
+        let response = apply_head(&state, response).await;
+        // The form token goes in after the page cache: a stored page never holds one.
+        let response = if is_head || markdown {
+            response
+        } else {
+            crate::csrf::apply(csrf, response)
+        };
+        if !is_head {
+            return response;
+        }
+        let (head, body) = response.into_parts();
+        match body {
+            // Pages answer HEAD buffered (and empty) themselves.
+            Some(body) => StreamResponse::streaming(head, body),
+            None => StreamResponse::full(head.body(Vec::new())),
+        }
+    }
+
+    /// Matches `req` to a route and answers it (after middleware).
+    async fn route(&self, mut req: Request, allow_stream: bool) -> StreamResponse {
+        let markdown = wants_markdown(&req);
         let mut is_page = false;
         let segments: Vec<String> = req
             .path()
@@ -504,27 +539,71 @@ impl App {
                 }
             }
         };
-        let response = if is_page {
+        if is_page {
             negotiate(response, markdown).await
         } else {
             response
-        };
-        let response = apply_cookies(&state, response).await;
-        // The form token goes in after the page cache: a stored page never holds one.
-        let response = if is_head || markdown {
-            response
-        } else {
-            crate::csrf::apply(csrf, response)
-        };
-        if !is_head {
-            return response;
         }
-        let (head, body) = response.into_parts();
-        match body {
-            // Pages answer HEAD buffered (and empty) themselves.
-            Some(body) => StreamResponse::streaming(head, body),
-            None => StreamResponse::full(head.body(Vec::new())),
+    }
+
+    /// Runs `app/middleware.rs` when it applies to `req`. `None`: go on to the route
+    /// (`req` may have been rewritten). `Some`: the response to send instead.
+    async fn run_middleware(&self, req: &mut Request) -> Option<StreamResponse> {
+        let mw = self.middleware.filter(|mw| mw.applies(req.path()))?;
+        let outcome = AssertUnwindSafe((mw.run)(req)).catch_unwind().await;
+        let next = match outcome {
+            Ok(Ok(next)) => next,
+            Ok(Err(err)) => return Some(self.middleware_failed(req, mw.file, err).await),
+            Err(panic) => {
+                let err = Error::internal(panic_message(&panic));
+                return Some(self.middleware_failed(req, mw.file, err).await);
+            }
+        };
+        match next {
+            Next::Continue => None,
+            Next::Redirect(location) => Some(StreamResponse::full(Response::redirect(&location))),
+            Next::Respond(response) => Some(StreamResponse::full(response)),
+            Next::Rewrite(target) => match crate::middleware::rewrite_target(&target) {
+                Ok((path, query)) => {
+                    req.rewrite(path, query);
+                    None
+                }
+                Err(why) => {
+                    // `why` never contains the target: it may carry cookie or request data.
+                    eprintln!(
+                        "rusty: [RUSTY-E113] {} {} ({}): {why}",
+                        req.method(),
+                        req.path(),
+                        mw.file
+                    );
+                    let err = Error::internal("[RUSTY-E113] invalid rewrite target");
+                    Some(self.middleware_failed(req, mw.file, err).await)
+                }
+            },
         }
+    }
+
+    /// The response when middleware failed: JSON (like a handler's `Err`) for a URL an
+    /// API route serves, else `not_found.rs` for a 404 or the app's `error.rs`.
+    async fn middleware_failed(&self, req: &Request, file: &str, err: Error) -> StreamResponse {
+        if err.status() != 404 {
+            log_error(req, file, &err);
+        }
+        let api = self
+            .match_route(req.path())
+            .is_some_and(|(info, _)| info.kind == RouteKind::Api);
+        if api {
+            let err = if err.status() >= 500 && !crate::dev::is_dev() {
+                Error::new(err.status(), "Internal Server Error")
+            } else {
+                err
+            };
+            return StreamResponse::full(crate::http::IntoResponse::into_response(err));
+        }
+        if err.status() == 404 {
+            return StreamResponse::full(self.render_not_found(req).await);
+        }
+        StreamResponse::full(self.render_error(req, err, None).await)
     }
 
     /// `/llms.txt`, `/_rusty/routes.json` and `/_rusty/nav.js`.
@@ -1049,16 +1128,18 @@ fn seal_head(req: &Request) {
     lock_state(&req.state).sent = true;
 }
 
-/// Saves the session and adds the cookies set while answering the request to the
-/// response head. Later cookies and session changes (from a streamed `<Suspense>`
-/// section) are dropped with `RUSTY-E098`.
-async fn apply_cookies(state: &SharedState, response: StreamResponse) -> StreamResponse {
+/// Saves the session and adds the cookies and response headers set while answering
+/// the request (by middleware, a page or a handler) to the response head. Later cookies,
+/// headers and session changes (from a streamed `<Suspense>` section) are dropped with
+/// `RUSTY-E098`.
+async fn apply_head(state: &SharedState, response: StreamResponse) -> StreamResponse {
     #[cfg(feature = "sessions")]
     let session_cookies = crate::session::commit(state).await;
-    let cookies = {
+    let (cookies, headers) = {
         let mut state = lock_state(state);
         state.sent = true;
         let cookies = std::mem::take(&mut state.set_cookies);
+        let headers = std::mem::take(&mut state.headers);
         // The session cookie the framework computed wins over one set by hand.
         #[cfg(feature = "sessions")]
         let cookies = {
@@ -1067,12 +1148,29 @@ async fn apply_cookies(state: &SharedState, response: StreamResponse) -> StreamR
             cookies.extend(session_cookies);
             cookies
         };
-        cookies
+        (cookies, headers)
     };
-    if cookies.is_empty() {
+    if cookies.is_empty() && headers.is_empty() {
         return response;
     }
     let (mut head, body) = response.into_parts();
+    for (name, value) in headers {
+        // `vary` is merged, so `Vary: Accept` (Markdown negotiation) is kept.
+        let value = match head.header_value(&name) {
+            Some(old) if name.eq_ignore_ascii_case("vary") => {
+                let mut tokens: Vec<String> =
+                    old.split(',').map(|t| t.trim().to_string()).collect();
+                for t in value.split(',').map(str::trim) {
+                    if !t.is_empty() && !tokens.iter().any(|o| o.eq_ignore_ascii_case(t)) {
+                        tokens.push(t.to_string());
+                    }
+                }
+                tokens.join(", ")
+            }
+            _ => value,
+        };
+        head = head.header(name, value);
+    }
     for cookie in cookies {
         head = head.set_cookie(cookie);
     }

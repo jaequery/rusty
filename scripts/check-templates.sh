@@ -67,8 +67,9 @@ for t in "${TEMPLATES[@]}"; do
       curl -s -D head.txt "$URL/" > page.html
       token=$(sed -n 's/.*name="_rusty_csrf" value="\([^"]*\)".*/\1/p' page.html | head -n 1)
       [ -n "$token" ] || fail "no _rusty_csrf token in the form on /"
-      cookie=$(tr -d '\r' < head.txt | sed -n 's/^[Ss]et-[Cc]ookie: \(__Host-rusty-csrf=[^;]*\);.*/\1/p')
-      [ -n "$cookie" ] || fail "no __Host-rusty-csrf cookie from /"
+      # `rusty-csrf` on a loopback host like this one (`__Host-rusty-csrf` elsewhere).
+      cookie=$(tr -d '\r' < head.txt | sed -n 's/^[Ss]et-[Cc]ookie: \(\(__Host-\)\{0,1\}rusty-csrf=[^;]*\);.*/\1/p')
+      [ -n "$cookie" ] || fail "no rusty-csrf token cookie from /"
       [ "$(status -H "cookie: $cookie" -X POST "$URL/" --data-urlencode "_rusty_csrf=$token" --data-urlencode 'title=  ')" = "422" ] || fail "empty title is not 422"
       curl -s -H "cookie: $cookie" -X POST "$URL/" --data-urlencode "_rusty_csrf=$token" --data-urlencode 'title=  ' | grep -q 'Give the item a title' || fail "no inline field error"
       [ "$(status -H "cookie: $cookie" -X POST "$URL/" --data-urlencode "_rusty_csrf=$token" --data-urlencode 'title=from the form')" = "303" ] || fail "form post is not 303"

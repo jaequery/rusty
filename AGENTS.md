@@ -39,6 +39,9 @@ crates/
 fixtures/app/       a small Rusty app exercising routing, layouts and handlers (tests/app.rs)
 scripts/check-templates.sh   CI: `rusty new` every template, build, serve, GET / = 200 plus per-template checks
 scripts/export-site.sh       exports site/ to static files in site/dist/ (committed): what Fredrin hosting serves
+bench/              Rusty vs Next.js on the same five pages (bench/rusty: own [workspace]; bench/next: pinned
+                    Next.js); bench/run.sh → bench/results/latest.{json,md}, shown on /docs/benchmarks.
+                    Manual only (`bench` workflow is workflow_dispatch); see bench/README.md
 package.json, wrangler.jsonc Fredrin hosting for this repo: `npm run build` copies site/dist/ to dist/, served as
                              Workers static assets (the hosting builder runs JS pipelines only, no Rust)
 site/               Rusty's own site (home, docs from site/content/*.md, templates, changelog), built with

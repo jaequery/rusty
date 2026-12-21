@@ -91,7 +91,7 @@ The app is compiled with that table. For those images, `<Image>` renders a `<pic
 </picture>
 ```
 
-The browser picks the format, so nothing is resized at request time and every file is cached forever. That is what makes images work in a static export (the copies are written to `dist/_rusty/images/`) and on Workers (they ship as static assets). An `<Image>` with another `quality`, or with a remote `src`, still uses the optimizer.
+The browser picks the format, so nothing is resized at request time and every file is cached forever. That is what makes images work in a static export (the copies are written to `dist/_rusty/images/`) and on Workers (they ship as static assets). An `<Image>` with another `quality`, or with a remote `src`, still uses the optimizer, so in a static export (which has no server) give it the default quality and a local file.
 
 `rusty dev` records only sizes and previews (`.rusty/images/manifest.dev.json`), so editing an image does not wait for encoders. An image added while `rusty dev` runs is served through the optimizer at once, and gets its preview at the next rebuild.
 

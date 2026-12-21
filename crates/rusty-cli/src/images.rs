@@ -201,10 +201,11 @@ pub fn prepare(root: &Path, variants: bool) -> std::io::Result<Prepared> {
     }
     out.images = images.len();
     let doc = json!({ "version": 1, "quality": quality, "images": images });
-    std::fs::write(
-        &manifest,
-        serde_json::to_string_pretty(&doc).unwrap_or_default(),
-    )?;
+    // Unchanged: left alone, so cargo does not rerun the build script for nothing.
+    let text = serde_json::to_string_pretty(&doc).unwrap_or_default();
+    if std::fs::read_to_string(&manifest).ok().as_deref() != Some(text.as_str()) {
+        std::fs::write(&manifest, text)?;
+    }
     if variants {
         prune(&dir, &doc);
     }

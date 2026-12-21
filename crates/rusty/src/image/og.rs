@@ -65,9 +65,14 @@ pub fn render_png(markup: &str, size: (u32, u32)) -> Result<Vec<u8>, String> {
         font_family: "Inter".into(),
         ..Default::default()
     };
+    // `<image href>` may only embed `data:` URLs: never read local files or other URLs
+    // (a href built from request data must not reach the disk).
     let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _, _| None),
+        },
         font: fonts(),
-        ..Default::default()
     };
     let tree = usvg::Tree::from_str(&svg, &options, &resolvers)
         .map_err(|e| format!("the view is not valid SVG: {e}"))?;
@@ -105,6 +110,14 @@ mod tests {
         // The text drew white pixels: the bundled font loaded.
         assert!(decoded.pixels().iter().any(|p| p.red() > 200));
         assert!(render_png("<rect", (10, 10)).is_err());
+        // Local files are never read.
+        let png = render_png(
+            "<image href=\"/etc/hostname\" width=\"10\" height=\"10\"/><image href=\"Cargo.toml\" width=\"10\" height=\"10\"/>",
+            (10, 10),
+        )
+        .unwrap();
+        let decoded = resvg::tiny_skia::Pixmap::decode_png(&png).unwrap();
+        assert!(decoded.pixels().iter().all(|p| p.alpha() == 0));
         assert!(render_png("<rect/>", (0, 10)).is_err());
     }
 }

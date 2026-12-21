@@ -41,7 +41,9 @@ pub struct Probe {
     pub blur: String,
 }
 
-fn decode(bytes: &[u8], max_pixels: u64) -> Result<DynamicImage, Error> {
+/// The decoded (and EXIF-oriented) image, plus the source's format when the original bytes
+/// can stand in for a full-size copy of that format (JPEG, PNG or WebP, not rotated).
+fn decode(bytes: &[u8], max_pixels: u64) -> Result<(DynamicImage, Option<Format>), Error> {
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| unreadable(e.to_string()))?;
@@ -59,6 +61,12 @@ fn decode(bytes: &[u8], max_pixels: u64) -> Result<DynamicImage, Error> {
             format!("[RUSTY-E152] the image is {w}x{h} pixels, over the limit of {max_pixels} (RUSTY_IMAGE_MAX_PIXELS)"),
         ));
     }
+    let source = match reader.format() {
+        Some(::image::ImageFormat::Jpeg) => Some(Format::Jpeg),
+        Some(::image::ImageFormat::Png) => Some(Format::Png),
+        Some(::image::ImageFormat::WebP) => Some(Format::Webp),
+        _ => None,
+    };
     let mut reader = reader;
     let mut limits = Limits::default();
     limits.max_alloc = Some(max_pixels.saturating_mul(16).max(64 << 20));
@@ -70,8 +78,9 @@ fn decode(bytes: &[u8], max_pixels: u64) -> Result<DynamicImage, Error> {
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| unreadable(e.to_string()))?;
+    let source = source.filter(|_| orientation == ::image::metadata::Orientation::NoTransforms);
     img.apply_orientation(orientation);
-    Ok(img)
+    Ok((img, source))
 }
 
 fn unreadable(detail: String) -> Error {
@@ -100,7 +109,8 @@ pub fn optimize(
     accepts: Accepts,
     max_pixels: u64,
 ) -> Result<Optimized, Error> {
-    let img = decode(bytes, max_pixels)?;
+    let (img, source) = decode(bytes, max_pixels)?;
+    let full = img.width();
     let alpha = has_alpha(&img);
     let format = format.unwrap_or(if accepts.avif {
         Format::Avif
@@ -112,7 +122,21 @@ pub fn optimize(
         Format::Jpeg
     });
     let img = resize(img, width);
-    encode(&img, format, quality, alpha)
+    let out = encode(&img, format, quality, alpha)?;
+    Ok(no_larger(out, bytes, source, full))
+}
+
+/// A full-size copy in the source's own format that came out larger than the source (an
+/// already well-compressed JPEG, say) is replaced by the source bytes.
+fn no_larger(copy: Optimized, original: &[u8], source: Option<Format>, full: u32) -> Optimized {
+    if copy.width == full && Some(copy.format) == source && copy.bytes.len() >= original.len() {
+        Optimized {
+            bytes: original.to_vec(),
+            ..copy
+        }
+    } else {
+        copy
+    }
 }
 
 /// Every copy `rusty build` writes for one image: each width in `widths` in each format
@@ -126,14 +150,16 @@ pub fn variants(
     quality: u8,
     max_pixels: u64,
 ) -> Result<Vec<Optimized>, Error> {
-    let img = decode(bytes, max_pixels)?;
+    let (img, source) = decode(bytes, max_pixels)?;
+    let full = img.width();
     let alpha = has_alpha(&img);
     let fallback = if alpha { Format::Png } else { Format::Jpeg };
     let mut out = Vec::new();
     for &w in widths {
         let resized = resize(img.clone(), w);
         for format in [Format::Avif, Format::Webp, fallback] {
-            out.push(encode(&resized, format, quality, alpha)?);
+            let copy = encode(&resized, format, quality, alpha)?;
+            out.push(no_larger(copy, bytes, source, full));
         }
     }
     Ok(out)
@@ -226,7 +252,7 @@ fn encode(
 /// # Errors
 /// As [`optimize`].
 pub fn probe(bytes: &[u8], max_pixels: u64) -> Result<Probe, Error> {
-    let img = decode(bytes, max_pixels)?;
+    let (img, _) = decode(bytes, max_pixels)?;
     let (width, height) = (img.width(), img.height());
     let alpha = has_alpha(&img);
     let blur = if alpha {
@@ -346,6 +372,17 @@ mod tests {
         .unwrap();
         assert_eq!(out.width, 320);
         assert_eq!(&out.bytes[..4], b"\x89PNG");
+        // A full-size JPEG of a JPEG is never larger than the original.
+        let out = optimize(
+            &src,
+            3840,
+            100,
+            Some(Format::Jpeg),
+            Accepts::default(),
+            1 << 30,
+        )
+        .unwrap();
+        assert!(out.bytes.len() <= src.len());
     }
 
     #[test]

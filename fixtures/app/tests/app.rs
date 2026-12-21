@@ -77,7 +77,7 @@ async fn params_are_escaped() {
 async fn static_segment_beats_dynamic_and_trailing_slash_matches() {
     let html = plain(&get("/blog/").await.body_text());
     assert!(
-        html.contains("<div data-layout=\"blog\"><h1>Blog index</h1></div>"),
+        html.contains("<div data-layout=\"blog\"><h1>Blog index</h1><nav"),
         "{html}"
     );
 }
@@ -89,6 +89,103 @@ async fn catch_all_and_route_groups() {
     let about = get("/about").await;
     assert_eq!(about.status_code(), 200);
     assert!(about.body_text().contains("<h1>About</h1>"));
+}
+
+#[test]
+fn generated_routes_build_encoded_links() {
+    use rusty_fixture_app::routes;
+    // Static, route group (`app/(info)/about`), dynamic, catch-all and API routes.
+    assert_eq!(routes::home(), "/");
+    assert_eq!(routes::about(), "/about");
+    assert_eq!(routes::blog(), "/blog");
+    assert_eq!(routes::blog::slug("hello world"), "/blog/hello%20world");
+    assert_eq!(routes::blog::slug("a/b?c#d"), "/blog/a%2Fb%3Fc%23d");
+    assert_eq!(routes::docs::rest(["a", "b c"]), "/docs/a/b%20c");
+    assert_eq!(routes::docs::rest(&vec!["x".to_string()]), "/docs/x");
+    assert_eq!(routes::api::posts::id(7), "/api/posts/7");
+    assert_eq!(routes::mw::variant::bucket("b"), "/mw/variant/b");
+    assert_eq!(
+        routes::blog::slug("x").query("page", 2).fragment("top"),
+        "/blog/x?page=2#top"
+    );
+    let params = routes::blog::SlugParams { slug: "x y".into() };
+    assert_eq!(params.href(), "/blog/x%20y");
+    // A link converts into the String a redirect takes.
+    let target: String = routes::about().into();
+    assert_eq!(target, "/about");
+}
+
+#[test]
+fn href_macro_checks_and_encodes() {
+    use rusty::href;
+    let slug = "hello world";
+    assert_eq!(href!("/"), "/");
+    assert_eq!(href!("/about"), "/about");
+    assert_eq!(href!("/about#team"), "/about#team");
+    assert_eq!(href!("/blog/[slug]", slug = slug), "/blog/hello%20world");
+    assert_eq!(href!("/blog/[slug]", slug), "/blog/hello%20world");
+    assert_eq!(href!("/blog/first-post"), "/blog/first-post");
+    assert_eq!(
+        href!("/docs/[...rest]", rest = &["guide", "a/b"]),
+        "/docs/guide/a%2Fb"
+    );
+    assert_eq!(href!("/api/posts/[id]", id = 42), "/api/posts/42");
+    assert_eq!(
+        href!(
+            "/blog/[slug]",
+            slug = 1,
+            query = [("q", "a b"), ("n", "1")],
+            fragment = "c"
+        ),
+        "/blog/1?q=a%20b&n=1#c"
+    );
+    assert_eq!(
+        href!("/blog?sort=new#top", query = [("page", 2)]),
+        "/blog?sort=new&page=2#top"
+    );
+}
+
+#[tokio::test]
+async fn typed_links_resolve_and_typed_params_reach_pages() {
+    // Every link the blog index renders (static, group, dynamic, catch-all, query) is served.
+    let html = get("/blog").await.body_text();
+    let mut links = Vec::new();
+    let mut rest = html.as_str();
+    while let Some(i) = rest.find("<a href=\"") {
+        rest = &rest[i + 9..];
+        let end = rest.find('"').unwrap();
+        links.push(rest[..end].replace("&amp;", "&"));
+    }
+    assert_eq!(
+        links,
+        [
+            "/blog/hello%20world",
+            "/blog/a&b%2Fc",
+            "/blog/first-post#comments",
+            "/about",
+            "/docs/guide/two%20words",
+            "/?q=x%20y&page=2#top",
+            "/api/posts/7",
+        ]
+    );
+    for link in &links {
+        let path = link.split('#').next().unwrap();
+        let res = get(path).await;
+        assert_eq!(res.status_code(), 200, "{link}: {}", res.body_text());
+    }
+    // The page and its metadata took `SlugParams` (decoded), the catch-all `RestParams`.
+    let html = get("/blog/a&b%2Fc").await.body_text();
+    assert!(html.contains("<p class=\"slug\">a&amp;b/c</p>"), "{html}");
+    assert!(
+        html.contains("<title>a&amp;b/c · Fixture</title>"),
+        "{html}"
+    );
+    let html = get("/docs/guide/two%20words").await.body_text();
+    assert!(html.contains("<p>docs: guide/two words</p>"), "{html}");
+    assert!(
+        html.contains("<a class=\"self\" href=\"/docs/guide/two%20words\">"),
+        "{html}"
+    );
 }
 
 #[tokio::test]

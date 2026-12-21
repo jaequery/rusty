@@ -7,6 +7,7 @@
 //! Use them through the `rusty` crate (`use rusty::prelude::*;`), not directly.
 
 mod component;
+mod href;
 mod island;
 mod view;
 
@@ -45,6 +46,25 @@ pub fn view(input: TokenStream) -> TokenStream {
 ///
 /// Every argument becomes a prop. Props are converted with `Into`, so a `String`
 /// prop accepts a `&str` literal. A `children: View` argument receives the nested markup.
+/// A link to a route of this app, checked at compile time against `app/`.
+///
+/// ```ignore
+/// href!("/about")
+/// href!("/blog/[slug]", slug = post.slug)          // a value for each `[param]`
+/// href!("/docs/[...rest]", rest = &["guide", "intro"])
+/// href!("/search", query = [("q", term)])          // and `fragment = "results"`
+/// href!("/blog/hello#comments")                    // a concrete path works too
+/// ```
+///
+/// Expands to a [`rusty::Href`]; every value is percent-encoded. An unknown route is
+/// `RUSTY-E120` (with the nearest route), a missing or unknown parameter `RUSTY-E121`,
+/// anything else `RUSTY-E122`. The route table comes from `rusty_build::generate()` in the
+/// app's build.rs.
+#[proc_macro]
+pub fn href(input: TokenStream) -> TokenStream {
+    href::expand(input.into()).into()
+}
+
 #[proc_macro_attribute]
 pub fn component(attr: TokenStream, item: TokenStream) -> TokenStream {
     if !attr.is_empty() {

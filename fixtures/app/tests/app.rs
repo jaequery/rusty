@@ -369,7 +369,11 @@ async fn pages_answer_markdown_when_asked() {
         res.header_value("content-type"),
         Some("text/markdown; charset=utf-8")
     );
-    assert_eq!(res.header_value("vary"), Some("Accept"));
+    // The fixture has locales: an unprefixed page also varies on its locale's sources.
+    assert_eq!(
+        res.header_value("vary"),
+        Some("Accept, Cookie, Accept-Language")
+    );
     let md = res.body_text();
     assert!(md.starts_with("# Home\n\n- /\n"), "{md}");
     assert!(md.contains("\n- /blog/:slug\n"), "{md}");
@@ -381,7 +385,10 @@ async fn pages_answer_markdown_when_asked() {
         html.header_value("content-type"),
         Some("text/html; charset=utf-8")
     );
-    assert_eq!(html.header_value("vary"), Some("Accept"));
+    assert_eq!(
+        html.header_value("vary"),
+        Some("Accept, Cookie, Accept-Language")
+    );
     let browser = send(Request::get("/").with_header(
         "accept",
         "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -650,7 +657,10 @@ async fn cache_miss_then_hit_serves_the_stored_copy() {
         second.header_value("content-type"),
         Some("text/html; charset=utf-8")
     );
-    assert_eq!(second.header_value("vary"), Some("Accept"));
+    assert_eq!(
+        second.header_value("vary"),
+        Some("Accept, Cookie, Accept-Language")
+    );
 
     // The query string is part of the key.
     let other = get("/cache/static?page=2").await;

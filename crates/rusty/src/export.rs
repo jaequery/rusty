@@ -151,9 +151,39 @@ struct Target {
     segments: Vec<String>,
 }
 
+/// The URLs of `route` in every locale of the app (pages only; API URLs have none): the
+/// unprefixed URL is the default locale's, unless `prefix_default`.
+async fn urls(app: &App, i: usize) -> Result<Option<Vec<Target>>, Problem> {
+    let targets = route_urls(app, i).await?;
+    let config = match (app.i18n(), &targets) {
+        (Some(config), Some(_)) if app.manifest().routes[i].kind == RouteKind::Page => config,
+        _ => return Ok(targets),
+    };
+    let targets = targets.unwrap_or_default();
+    let mut out = Vec::new();
+    for t in targets {
+        for locale in config.locales() {
+            if config.prefix(locale).is_empty() {
+                out.push(Target {
+                    url: t.url.clone(),
+                    segments: t.segments.clone(),
+                });
+            } else {
+                let mut segments = vec![locale.to_string()];
+                segments.extend(t.segments.iter().cloned());
+                out.push(Target {
+                    url: config.localize(&t.url, locale),
+                    segments,
+                });
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
 /// The URLs of `route`: its path, or one per param set from `generate_static_params()`.
 /// `Ok(None)`: a dynamic route without it.
-async fn urls(app: &App, i: usize) -> Result<Option<Vec<Target>>, Problem> {
+async fn route_urls(app: &App, i: usize) -> Result<Option<Vec<Target>>, Problem> {
     let route = &app.manifest().routes[i];
     let pattern = parse_pattern(route.path);
     if route.params.is_empty() {
@@ -449,12 +479,30 @@ pub async fn render(app: &App, opts: &Options) -> Site {
         "404.html".into(),
         Content::Bytes(not_found.body_bytes().to_vec()),
     );
-    let mut framework = vec!["/llms.txt"];
+    let mut framework = vec!["/llms.txt".to_string()];
+    if let Some(config) = app.i18n() {
+        for locale in config.locales() {
+            let prefix = config.prefix(locale);
+            if !prefix.is_empty() {
+                framework.push(format!("{prefix}/llms.txt"));
+            }
+        }
+        if config.prefixes_default() {
+            // Every page lives under a locale: the root sends visitors to the default one.
+            let to = config.localize("/", config.default_locale());
+            let html = format!(
+                "<!DOCTYPE html><html lang=\"{l}\"><head><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0; url={to}\"><link rel=\"canonical\" href=\"{to}\"><title>{l}</title></head><body><a href=\"{to}\">{to}</a></body></html>",
+                l = crate::escape(config.default_locale()),
+                to = crate::escape(&to),
+            );
+            files.insert("index.html".into(), Content::Bytes(html.into_bytes()));
+        }
+    }
     if app.spa_enabled() {
-        framework.push(crate::nav::NAV_SCRIPT_PATH);
+        framework.push(crate::nav::NAV_SCRIPT_PATH.to_string());
     }
     for path in framework {
-        let (response, _, _) = app.respond_static(request(path, &opts.host)).await;
+        let (response, _, _) = app.respond_static(request(&path, &opts.host)).await;
         if response.status_code() == 200 {
             files.insert(
                 path.trim_start_matches('/').to_string(),

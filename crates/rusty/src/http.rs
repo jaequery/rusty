@@ -80,6 +80,8 @@ pub struct Request {
     pub(crate) locale: Option<&'static str>,
     /// Whether the locale came from the path (`/fr/about`), not from detection.
     pub(crate) locale_in_path: bool,
+    /// The app's locales, when it has any.
+    pub(crate) i18n: Option<&'static crate::i18n::I18n>,
 }
 
 /// What a request collects while it is answered: cookies set from pages and
@@ -142,6 +144,7 @@ impl Request {
             action: None,
             locale: None,
             locale_in_path: false,
+            i18n: None,
         }
     }
 
@@ -418,6 +421,11 @@ impl Request {
             .or_else(crate::i18n::current_locale)
             .or_else(|| crate::i18n::config().map(|c| c.default_locale()))
             .unwrap_or("en")
+    }
+
+    /// The app's locales and this request's locale, when the app has locales.
+    pub(crate) fn active_locale(&self) -> Option<crate::i18n::Active> {
+        Some((self.i18n?, self.locale?))
     }
 
     /// The app's route table and files, as generated at build time.

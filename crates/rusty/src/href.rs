@@ -44,7 +44,10 @@ impl Href {
     /// for a language switcher: `routes::home().locale("fr")`. An unknown locale, or an app
     /// without locales, leaves the link as it is (in debug builds an unknown locale panics).
     pub fn locale(self, locale: &str) -> Self {
-        let Some(config) = crate::i18n::config() else {
+        let Some(config) = crate::i18n::current()
+            .map(|(c, _)| c)
+            .or_else(crate::i18n::config)
+        else {
             return self;
         };
         let Some(locale) = config.find(locale) else {
@@ -270,9 +273,9 @@ pub mod private {
 
     /// Finishes a link to a page: in the current locale, for an app with locales.
     pub fn finish_page(buf: String) -> Href {
-        match (crate::i18n::config(), crate::i18n::current_locale()) {
-            (Some(config), Some(locale)) => Href(config.localize(&buf, locale)),
-            _ => Href(buf),
+        match crate::i18n::current() {
+            Some((config, locale)) => Href(config.localize(&buf, locale)),
+            None => Href(buf),
         }
     }
 

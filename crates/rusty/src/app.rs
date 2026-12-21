@@ -605,7 +605,7 @@ impl App {
             return (StreamResponse::full(redirect), state);
         }
         let markdown = wants_markdown(&req);
-        let locale = req.locale;
+        let locale = req.active_locale();
         let early = crate::i18n::WithLocale::new(locale, self.run_middleware(&mut req)).await;
         {
             // Name middleware as the reader, for `rusty build --static`.
@@ -618,7 +618,7 @@ impl App {
             Some(early) => early,
             None => {
                 // Middleware may have rewritten the path into another locale.
-                let locale = req.locale;
+                let locale = req.active_locale();
                 crate::i18n::WithLocale::new(locale, self.route(req, allow_stream)).await
             }
         };
@@ -812,6 +812,7 @@ impl App {
     fn resolve_locale(&self, req: &mut Request) {
         req.locale = None;
         req.locale_in_path = false;
+        req.i18n = self.i18n;
         let Some(config) = self.i18n else {
             return;
         };
@@ -1216,7 +1217,7 @@ impl App {
 /// Renders a page's shell with `reg` as its `<Suspense>` registry: the page in its
 /// layouts, the merged metadata in `<head>`, and the doctype. A panic becomes a 500.
 async fn render_shell(page: Page, req: &Request, reg: &SharedRegistry) -> Result<String> {
-    stream::set_locale(reg, req.locale);
+    stream::set_locale(reg, req.active_locale());
     let render = async {
         let metadata = async {
             match page.metadata {
@@ -1252,7 +1253,7 @@ async fn render_shell(page: Page, req: &Request, reg: &SharedRegistry) -> Result
 /// For an app with locales: `<html lang>`, and the `hreflang` / `og:locale` tags of a
 /// whole document (a fragment without `<html>` is left alone).
 fn localize_document(html: &mut String, req: &Request, og_locale_set: bool) {
-    let (Some(locale), Some(config)) = (req.locale, crate::i18n::config()) else {
+    let Some((config, locale)) = req.active_locale() else {
         return;
     };
     if !html.contains("<html") {

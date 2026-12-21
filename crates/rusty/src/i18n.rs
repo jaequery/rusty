@@ -203,15 +203,23 @@ pub fn config() -> Option<&'static I18n> {
     *CONFIG.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The app's locales and the active one, while a request is answered.
+pub(crate) type Active = (&'static I18n, &'static str);
+
 thread_local! {
-    static CURRENT: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static CURRENT: Cell<Option<Active>> = const { Cell::new(None) };
+}
+
+/// The app's config and locale of the request answered on this thread.
+pub(crate) fn current() -> Option<Active> {
+    CURRENT.with(Cell::get)
 }
 
 /// The locale of the request being answered on this thread (set while pages, layouts,
 /// middleware, handlers and `<Suspense>` sections run). In the browser (islands), the
 /// page's `<html lang>`. `None` outside a request, or when the app has no locales.
 pub fn current_locale() -> Option<&'static str> {
-    if let Some(l) = CURRENT.with(Cell::get) {
+    if let Some((_, l)) = current() {
         return Some(l);
     }
     #[cfg(feature = "hydrate")]
@@ -244,9 +252,9 @@ pub fn locale_or(default: &'static str) -> &'static str {
 }
 
 /// Runs `f` with `locale` as the current locale (restored afterwards).
-pub(crate) fn with_locale<R>(locale: Option<&'static str>, f: impl FnOnce() -> R) -> R {
-    let prev = CURRENT.with(|c| c.replace(locale));
-    struct Restore(Option<&'static str>);
+pub(crate) fn with_locale<R>(active: Option<Active>, f: impl FnOnce() -> R) -> R {
+    let prev = CURRENT.with(|c| c.replace(active));
+    struct Restore(Option<Active>);
     impl Drop for Restore {
         fn drop(&mut self) {
             CURRENT.with(|c| c.set(self.0));
@@ -258,12 +266,12 @@ pub(crate) fn with_locale<R>(locale: Option<&'static str>, f: impl FnOnce() -> R
 
 /// Polls `inner` with `locale` as the current locale.
 pub(crate) struct WithLocale<F> {
-    locale: Option<&'static str>,
+    locale: Option<Active>,
     inner: Pin<Box<F>>,
 }
 
 impl<F: Future> WithLocale<F> {
-    pub(crate) fn new(locale: Option<&'static str>, inner: F) -> Self {
+    pub(crate) fn new(locale: Option<Active>, inner: F) -> Self {
         WithLocale {
             locale,
             inner: Box::pin(inner),

@@ -14,7 +14,7 @@ verified:
 - `dev.rs` proxies to the app, watches files and rebuilds; `hot.rs` patches markup-only edits without cargo.
 - `build.rs` makes the native release and the static export; `workers.rs` makes the Worker.
 - `js.rs` bundles `js/` entries after `npm.rs` installs from the lockfile; `images.rs` records and resizes the images in `public/`.
-- `tailwind.rs`, `esbuild.rs` and `islands.rs` fetch pinned, checksum-verified tools into the user cache.
+- `tailwind.rs`, `esbuild.rs` and `islands.rs` fetch pinned, checksum-verified tools into the user cache, for the machine they run on: see [the released CLI is musl everywhere](../traps/the-released-cli-is-musl-everywhere.md).
 - `test.rs` runs `cargo test` and turns failures into coded diagnostics; `db.rs` applies migrations to the native SQLite file.
 - `routes.rs` prints the route table from the scan the build uses. `docker.rs` only prints the commands to run.
 - `capture/` saves a site's look as a reference pack, never its content.

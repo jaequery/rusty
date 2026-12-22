@@ -11,4 +11,5 @@ resource: crates/rusty-cli/src/
 - `build.rs` makes the native release and the static export; `workers.rs` makes the Worker.
 - `tailwind.rs`, `esbuild.rs` and `islands.rs` fetch pinned, checksum-verified tools into the user cache.
 - `doctor.rs` checks a project; `hosting.rs` checks the rules of Fredrin hosting.
+- `release.rs` knows the command's version and commit, writes the git dependency of new apps, and refuses to build an app of another version. `rusty-build` compares again from the app's side.
 - `diag.rs` turns compiler and CLI errors into the diagnostics `--json` prints.

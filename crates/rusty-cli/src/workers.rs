@@ -66,6 +66,7 @@ pub fn build() -> Result<PathBuf> {
 /// [`build`] for the project in `root`.
 pub fn build_in(root: &Path) -> Result<PathBuf> {
     let root = root.to_path_buf();
+    crate::release::check(&root)?;
     // `rusty dev`, the pre-commit hook and a person may all refresh deploy/: one at a time.
     let _lock = lock(&root);
     let marker = root.join(PREBUILT_MARKER);
@@ -334,6 +335,7 @@ fn worker_build(root: &Path, program: &str, islands: &str, js: &str, build_id: &
     let images = crate::project::prepare_images(root, true);
     let status = Command::new(program)
         .args(["--release", "--out-dir", &out])
+        .env(crate::release::VERSION_ENV, crate::release::VERSION)
         .env("RUSTY_IMAGES", images)
         // Namespaces the page cache (Cache API keys): a new build never serves pages
         // stored by an old one. Stable while the sources are unchanged.

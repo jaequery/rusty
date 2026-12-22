@@ -17,6 +17,7 @@ use std::process::{Command, Stdio};
 use serde_json::{json, Value};
 
 use crate::new::{self, BUNDLES, FRAMEWORK_HASH, MANIFESTS_HASH, TEMPLATE_LIST};
+use crate::release::Source;
 use crate::workers::{self, BUNDLE, BUNDLE_MANIFEST};
 use crate::Result;
 
@@ -78,7 +79,7 @@ fn embedded(template: &str) -> Result<(Files, Value)> {
 
 /// Writes `deploy/` and `Cargo.lock` into a project just written to `dir`. Refuses a bundle
 /// that does not match the template: it would be recorded as built from sources it was not.
-pub fn install(dir: &Path, template: &str, name: &str) -> Result {
+pub fn install(dir: &Path, template: &str, name: &str, source: &Source) -> Result {
     let (files, record) = embedded(template)?;
     if let Some(why) = stale(template, &record)? {
         return Err(format!(
@@ -106,7 +107,7 @@ pub fn install(dir: &Path, template: &str, name: &str) -> Result {
     // Served at /AGENTS.md, and it names the project.
     let agents = std::fs::read(dir.join("AGENTS.md")).map_err(|e| e.to_string())?;
     write("deploy/assets/AGENTS.md", &agents)?;
-    if !new::path_dependencies() {
+    if matches!(source, Source::Git(_)) {
         complete_lock(dir);
     }
     manifest["source"] = workers::source_hash(dir).into();
@@ -120,7 +121,7 @@ pub fn install(dir: &Path, template: &str, name: &str) -> Result {
 }
 
 /// Lets cargo record where the `rusty` crates come from (the shipped lock has them by path).
-/// Reads the package index only: nothing is compiled.
+/// Fetches that repository; nothing is compiled.
 fn complete_lock(dir: &Path) {
     let done = crate::project::cargo_command()
         .args(["update", "--workspace", "--quiet"])
@@ -129,7 +130,7 @@ fn complete_lock(dir: &Path) {
         .status()
         .is_ok_and(|s| s.success());
     if !done {
-        eprintln!("rusty: warning: cargo could not complete Cargo.lock (offline?). The first build will, and the pre-commit hook then rebuilds deploy/");
+        eprintln!("rusty: warning: cargo could not complete Cargo.lock (errors above: offline, or a commit that is not on GitHub? RUSTY_PATH=<checkout> uses a local one). The first build will, and the pre-commit hook then rebuilds deploy/");
     }
 }
 
@@ -275,7 +276,7 @@ fn rebuild(cli: &Path, template: &str) -> Result {
         std::fs::remove_dir_all(&dir).map_err(|e| io(&dir, e))?;
     }
     println!("rusty: building the Worker bundle of `{template}`");
-    new::write_template(&dir, template, NAME)?;
+    new::write_template(&dir, template, NAME, &Source::Path(checkout.clone()))?;
     // Dependencies stay at the versions of the last bundle; cargo adds what is new.
     if out.join(LOCK).is_file() {
         std::fs::copy(out.join(LOCK), dir.join("Cargo.lock")).map_err(|e| io(&out, e))?;

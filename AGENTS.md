@@ -68,6 +68,8 @@ crates/
                     test
     src/hot.rs      `rusty dev` hot patches: source snapshots per build, `plan` (patches or why it rebuilds)
     src/speed.rs    build speed: dev profile check, `mold -run`, Cranelift detection (`rusty doctor`)
+    src/release.rs  which Rusty this is (version, baked-in commit), the dependency lines of new apps (`Source`: git tag,
+                    git commit or `RUSTY_PATH`), and `check`: the app's resolved version against the CLI's (E179..E181)
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
@@ -262,7 +264,9 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    `rusty db migrate` applies `migrations/*.sql` natively and records them in `d1_migrations`, the
    table wrangler and Fredrin hosting use on D1.
 11. Templates (`crates/rusty-cli/src/new.rs`): `TEMPLATE_LIST` names each template, the base files it
-   drops and its `rusty` features. `templates/minimal/` is written first, then the template's overlay
+   drops and its `rusty` features. Rusty itself is a git dependency (`release::Source`): `tag = "v<version>"`, or
+   `rev = "<commit>"` for a `-dev` CLI (`RUSTY-E181` when its commit is unknown); a checkout by path only with
+   `RUSTY_PATH`, so **set `RUSTY_PATH=$PWD` whenever you run `rusty new` to test this checkout**. `templates/minimal/` is written first, then the template's overlay
    directory on top (same path replaces). Placeholders: `{{name}}`, `{{crate_ident}}`, `{{rusty_dep}}`,
    `{{rusty_build_dep}}`, `{{template}}`, `{{tailwind_version}}` and the Tailwind Linux checksums (the
    Dockerfile pins the same Tailwind as `tailwind.rs`), `{{esbuild_version}}` and the esbuild Linux
@@ -433,6 +437,30 @@ utilities, and fill it with the person's own content.
      and their `metaN` ends with `image::og_metadata` (fills params; keeps images the page set). The static
      export writes a dynamic folder's image once per param set of the page beside it (`export::og_page`).
 
+20. One version for the CLI and the app (`crates/rusty-cli/src/release.rs`, `rusty_build::generate`):
+   - CLI side: `release::check` runs `cargo metadata` before `rusty build` (every target), `rusty dev` (again when
+     Cargo.toml or Cargo.lock change) and `rusty preview` write anything, and compares the direct `rusty` and
+     `rusty-build` packages with its own version, exactly. For a `-dev` version from git the commits must match too.
+     `RUSTY-E179` mismatch, `RUSTY-E180` crates.io package. `rusty doctor` reports it as `version`.
+   - App side: every app build gets `RUSTY_CLI_VERSION`. `rusty-build` refuses another version, and a CLI that sets
+     `RUSTY_ISLANDS`/`RUSTY_JS`/`RUSTY_IMAGES` without it (0.1.0, from before the check). Plain cargo sets none of
+     them. **A new way for the CLI to build an app must set `RUSTY_CLI_VERSION`.**
+
+## Releasing
+
+`main` always carries a `-dev` version, so a tag never names two different builds. `0.1.0` is never released. To
+release `0.2.0`:
+
+1. Set the version in `Cargo.toml` (`[workspace.package]` and the three `=` requirements under
+   `[workspace.dependencies]`) and in `crates/rusty-cli/Cargo.toml` (the `rusty` requirement). Cargo refuses the
+   workspace when they differ. Then `cargo check --workspace` and, in `bench/rusty/`, `cargo metadata > /dev/null`
+   update both `Cargo.lock` files.
+2. `cargo run -p rusty-cli -- template-bundles` (the prebuilt bundles record the version), then the checks under
+   "Rules" and `scripts/check-templates.sh`.
+3. Commit it all as `release: v0.2.0`, merge it, and tag that commit on `main`: `git tag v0.2.0 && git push origin
+   v0.2.0`. Never move a tag: apps pin it.
+4. Repeat 1 and 2 with the next `-dev` version (`0.3.0-dev`) and merge that.
+
 ## Rules
 
 - Stable Rust only. Before every commit, run and pass:
@@ -462,6 +490,7 @@ utilities, and fill it with the person's own content.
   `FromRequest`, `$OUT_DIR/rusty_routes.txt`, `RUSTY_ROUTES_TABLE`),
   i18n (`rusty.toml` `[i18n]`, `messages/<locale>.toml`, `t!`, `I18n`, `Request::locale`, `Href::locale`,
   the `rusty-locale` cookie, `/{locale}/…` URLs, `href!(.., locale =)`, the `i18n` key of routes.json),
+  the dependency lines `rusty new` writes, the `v<version>` tags and `RUSTY_CLI_VERSION`,
   hosting (`rusty::files` and its key rules, the `FILES` binding and its `_rusty/` prefix, `rusty::rate_limit`,
   `deploy/rusty-bundle.json`, `rusty doctor --hosting fredrin` check names),
   middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,

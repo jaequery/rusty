@@ -57,8 +57,11 @@ pub async fn page(req: &Request) -> View {
 | `rusty db migrate` | apply `migrations/*.sql` to the native SQLite database (the app also applies them on start) |
 | `rusty docker [--json]` | print the `docker build` / `docker run` commands for the project's multi-stage `Dockerfile` |
 
-Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/checkout` or
-`RUSTY_GIT=<url>` before `rusty new` to choose another source.
+A new project gets Rusty from this repository, at the version of the `rusty` command that created it: the tag
+of a release, or the commit of a `-dev` version (`rusty --version` prints it; the commit must be on GitHub).
+Rusty is not on crates.io. Set `RUSTY_PATH=/path/to/checkout` before `rusty new` to depend on a local checkout
+(when you work on Rusty itself), or `RUSTY_GIT=<url>` for a fork. The command and the app must be exactly the
+same version: otherwise `rusty build`, `rusty dev` and `rusty preview` stop with `RUSTY-E179` and both fixes.
 
 ## Repository
 

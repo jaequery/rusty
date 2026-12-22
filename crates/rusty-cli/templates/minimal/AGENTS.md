@@ -806,7 +806,7 @@ pub async fn archive(req: &Request) -> Result<ActionResult> { Ok(ActionResult::o
   second submit is ignored. A redirect becomes a client navigation; a re-render is swapped in place, keeps
   the scroll position and focuses the first `aria-invalid="true"` field; a JSON answer fires
   `rusty:action` on the form (`detail: { status, json }`). `data-rusty-reload` on the form submits it
-  normally.
+  normally. If you navigate away while a POST is pending, its HTML or redirect is ignored.
 
 ## Caching (ISR)
 

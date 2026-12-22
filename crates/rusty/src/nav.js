@@ -98,6 +98,8 @@ async function post(form, sub, url, enctype) {
   }
   form.setAttribute("aria-busy", "true");
   form.setAttribute("data-pending", "");
+  // A navigation started while the action is pending takes precedence over its response.
+  const submittedAt = seq;
   const keep = [scrollX, scrollY];
   let r;
   try {
@@ -105,12 +107,14 @@ async function post(form, sub, url, enctype) {
   } catch {
     // Network failure: submit the way the browser would without JavaScript.
     done(form);
+    if (submittedAt !== seq) return;
     if (sub && sub.name) { const i = d.createElement("input"); i.type = "hidden"; i.name = sub.name; i.value = sub.value; form.append(i); }
     return HTMLFormElement.prototype.submit.call(form);
   }
   try {
     const away = r.headers.get("x-rusty-location");
     if (away) {
+      if (submittedAt !== seq) return;
       let to = null;
       try { to = new URL(away, L.href); } catch { to = null; }
       if (to && /^https?:$/.test(to.protocol)) return L.assign(to.href);
@@ -119,6 +123,7 @@ async function post(form, sub, url, enctype) {
     const type = r.headers.get("content-type") || "";
     if (type.startsWith("text/html")) {
       const html = await r.text();
+      if (submittedAt !== seq) return;
       if (r.redirected) return await navigate(r.url, { page: { url: r.url, html, status: r.status } });
       return await navigate(L.href, { replace: true, keep, invalid: true, page: { url: L.href, html, status: r.status } });
     }
@@ -217,6 +222,8 @@ async function navigate(href, o) {
   await stylesheets(doc);
   if (id !== seq) return;
   const show = () => {
+    // View transitions can defer this callback past a newer navigation.
+    if (id !== seq) return;
     if (!o.pop) {
       H.replaceState(state({ rusty: key, scroll: [scrollX, scrollY] }), "");
       key = newKey();

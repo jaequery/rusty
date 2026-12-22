@@ -72,18 +72,21 @@ for (const [k, v] of data) body.append(k, typeof v === "string" ? v : v.name);
 }
 form.setAttribute("aria-busy", "true");
 form.setAttribute("data-pending", "");
+const submittedAt = seq;
 const keep = [scrollX, scrollY];
 let r;
 try {
 r = await fetch(url.href, { method: "POST", body, headers: { "x-rusty-nav": "1", accept: "text/html" }, credentials: "same-origin" });
 } catch {
 done(form);
+if (submittedAt !== seq) return;
 if (sub && sub.name) { const i = d.createElement("input"); i.type = "hidden"; i.name = sub.name; i.value = sub.value; form.append(i); }
 return HTMLFormElement.prototype.submit.call(form);
 }
 try {
 const away = r.headers.get("x-rusty-location");
 if (away) {
+if (submittedAt !== seq) return;
 let to = null;
 try { to = new URL(away, L.href); } catch { to = null; }
 if (to && /^https?:$/.test(to.protocol)) return L.assign(to.href);
@@ -92,6 +95,7 @@ return;
 const type = r.headers.get("content-type") || "";
 if (type.startsWith("text/html")) {
 const html = await r.text();
+if (submittedAt !== seq) return;
 if (r.redirected) return await navigate(r.url, { page: { url: r.url, html, status: r.status } });
 return await navigate(L.href, { replace: true, keep, invalid: true, page: { url: L.href, html, status: r.status } });
 }
@@ -167,6 +171,7 @@ if (!url.hash && wanted.hash) url.hash = wanted.hash;
 await stylesheets(doc);
 if (id !== seq) return;
 const show = () => {
+if (id !== seq) return;
 if (!o.pop) {
 H.replaceState(state({ rusty: key, scroll: [scrollX, scrollY] }), "");
 key = newKey();

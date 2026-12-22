@@ -934,7 +934,9 @@ It fails with `RUSTY-E121`, listing each route and why, and writes nothing when 
 a dynamic page without `generate_static_params`, a page with Server Actions, `DYNAMIC = ForceDynamic`, an API
 route with a method other than `GET`, a dynamic API route, or a page (or `app/middleware.rs`) that reads
 cookies, request headers other than `Host`, or the session, or sets a cookie. A page that does not answer
-`200` (a param set for a missing item, a middleware redirect) is `RUSTY-E123`. Headers set by middleware are
+`200` (a param set for a missing item, a middleware redirect) is `RUSTY-E123`. A file a page or API route writes
+that another route, the not-found page or a `public/` file also writes (`app/about/page.rs` and
+`public/about.html`) is `RUSTY-E125`, with the file and both sources. Headers set by middleware are
 not part of the files.
 
 ## Images
@@ -1388,6 +1390,7 @@ The most common:
 | `RUSTY-E120` | `generate_static_params` is not `pub`, takes arguments, or sits in a static page or `route.rs` |
 | `RUSTY-E121` | `rusty build --static`: a route cannot be a file (each one is listed with why) |
 | `RUSTY-E122` | a `generate_static_params` param set does not fit the route, or the function failed |
+| `RUSTY-E125` | `rusty build --static`: a page or API route writes the same file as another route or a `public/` file |
 | `RUSTY-E130` | `href!` to a path no route matches (names the nearest route); `RUSTY-E131` a missing or unknown parameter |
 | `RUSTY-E134` | `rusty doctor`: an `href="/…"` string that matches no route (a warning) |
 | `RUSTY-E140` | a test failed (`rusty test`) |
@@ -1901,6 +1904,10 @@ A page did not answer 200 while prerendering or exporting. Fix: render the URL w
 #### RUSTY-E124
 
 The static export could not write its output folder. Fix: pass an output folder of its own (`--out dist`), not the project root or a source folder, and check that it is writable.
+
+#### RUSTY-E125
+
+Two sources write the same file in the static export. Fix: a page, API route, `public/` file or framework file maps to a path another one already writes (`app/about/page.rs` and `public/about.html` both write `about.html`; with `--trailing-slash`, `about/index.html`): rename or remove one of them.
 #### RUSTY-E130
 
 href! links to no route. Fix: fix the path to match a folder in app/ (the error names the nearest route), or add the page; `rusty routes` lists them.

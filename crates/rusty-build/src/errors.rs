@@ -136,6 +136,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E122", "`generate_static_params` returned an unusable param set", "every set must name each dynamic segment of the route, and nothing else, with a non-empty value; only a `[...rest]` value may contain `/`. Errors and panics in the function are reported here too"),
     e("RUSTY-E123", "a page did not answer 200 while prerendering or exporting", "render the URL with `rusty dev` to see why; a `generate_static_params()` entry for a missing item answers 404, middleware may redirect it"),
     e("RUSTY-E124", "the static export could not write its output folder", "pass an output folder of its own (`--out dist`), not the project root or a source folder, and check that it is writable"),
+    e("RUSTY-E125", "two sources write the same file in the static export", "a page, API route, `public/` file or framework file maps to a path another one already writes (`app/about/page.rs` and `public/about.html` both write `about.html`; with `--trailing-slash`, `about/index.html`): rename or remove one of them"),
     // Typed routes: `href!`, the generated `routes` module, `rusty doctor` link checks.
     e("RUSTY-E130", "href! links to no route", "fix the path to match a folder in app/ (the error names the nearest route), or add the page; `rusty routes` lists them"),
     e("RUSTY-E131", "href! is missing a parameter or has an unknown one", "give a value for every `[param]` in the path (`href!(\"/blog/[slug]\", slug = post.slug)`) and nothing else besides `query =` and `fragment =`"),

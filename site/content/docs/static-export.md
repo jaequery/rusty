@@ -71,4 +71,4 @@ A file server cannot run code, so the export refuses, and writes nothing, when a
 - `DYNAMIC = ForceDynamic`,
 - a page, layout or `app/middleware.rs` that reads cookies, request headers other than `Host`, or the session, or sets a cookie: its answer depends on the visitor.
 
-A page that does not answer `200` (a listed slug with no post, a middleware redirect) is `RUSTY-E123`. Headers that middleware adds with `set_response_header` are not part of the files. To keep any of these, deploy the app as a server instead: see [Deploying](/docs/deploying).
+A page that does not answer `200` (a listed slug with no post, a middleware redirect) is `RUSTY-E123`. When a page or API route writes a file that something else writes too (`app/about/page.rs` and `public/about.html` both make `about.html`; with `--trailing-slash`, `about/index.html`), the export reports `RUSTY-E125` with the file and both sources instead of letting one silently replace the other. Headers that middleware adds with `set_response_header` are not part of the files. To keep any of these, deploy the app as a server instead: see [Deploying](/docs/deploying).

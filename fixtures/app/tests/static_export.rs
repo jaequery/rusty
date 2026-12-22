@@ -191,6 +191,47 @@ async fn export_writes_nothing_when_a_route_cannot_be_static() {
     assert!(!out.exists());
 }
 
+#[tokio::test]
+async fn export_reports_a_public_file_that_collides_with_a_page() {
+    // A project root whose public/ holds files at the paths the export writes pages to.
+    let root = std::env::temp_dir().join(format!("rusty-export-collide-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for file in ["static/one.html", "static/one/index.html", "robots.txt"] {
+        let path = root.join("public").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "from public/").unwrap();
+    }
+    let mut opts = Options::new(&root);
+    for trailing_slash in [false, true] {
+        opts.trailing_slash = trailing_slash;
+        let dest = if trailing_slash {
+            "static/one/index.html"
+        } else {
+            "static/one.html"
+        };
+        let site = export::render(&app(), &opts).await;
+        let collisions: Vec<_> = site
+            .problems
+            .iter()
+            .filter(|p| p.code == "RUSTY-E125")
+            .collect();
+        assert_eq!(collisions.len(), 1, "{collisions:#?}");
+        let p = collisions[0];
+        assert_eq!(p.path, dest);
+        assert_eq!(p.file, "app/static/[slug]/page.rs");
+        assert!(p.reason.contains("/static/one"), "{}", p.reason);
+        assert!(p.reason.contains(&format!("public/{dest}")), "{}", p.reason);
+        // The rendered page is kept, not silently replaced.
+        assert!(body(&site.file(dest).unwrap().content).contains("Static one"));
+        // A public/ file that collides with no route is still copied.
+        assert_eq!(
+            body(&site.file("robots.txt").unwrap().content),
+            "from public/"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn paths(site: &export::Site) -> Vec<&str> {
     site.files.iter().map(|f| f.path.as_str()).collect()
 }

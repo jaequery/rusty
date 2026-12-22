@@ -55,9 +55,11 @@ impl Options {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Problem {
     /// `RUSTY-E121` (cannot be static), `RUSTY-E122` (bad `generate_static_params`),
-    /// `RUSTY-E123` (the page did not answer 200).
+    /// `RUSTY-E123` (the page did not answer 200), `RUSTY-E125` (two sources write the
+    /// same file).
     pub code: &'static str,
-    /// The URL, or the route pattern when no URL was rendered.
+    /// The URL, or the route pattern when no URL was rendered; for `RUSTY-E125`, the
+    /// file both sources write (`about.html`).
     pub path: String,
     /// The source file: `app/blog/[slug]/page.rs`.
     pub file: String,
@@ -412,6 +414,66 @@ fn page_file(segments: &[String], trailing_slash: bool, ext: &str) -> String {
     }
 }
 
+/// The files of a site being rendered, with where each one comes from. A file a route
+/// renders is never silently replaced, nor replaces anything: two sources writing the same
+/// path is `RUSTY-E125`, and the first one is kept. Files that come from no route keep the
+/// native server's precedence (the last one added wins: `public/404.html` replaces the
+/// rendered not-found page).
+#[derive(Default)]
+struct Files {
+    files: BTreeMap<String, (Content, Source)>,
+    problems: Vec<Problem>,
+}
+
+/// Where a file of the export comes from.
+struct Source {
+    /// The route's file (`app/about/page.rs`), or empty for a file no route renders.
+    file: String,
+    /// For the message: `app/about/page.rs (/about)`, `public/about.html`.
+    what: String,
+}
+
+impl Source {
+    fn route(file: &str, url: &str) -> Self {
+        Source {
+            file: file.to_string(),
+            what: format!("{file} ({url})"),
+        }
+    }
+
+    fn other(what: impl Into<String>) -> Self {
+        Source {
+            file: String::new(),
+            what: what.into(),
+        }
+    }
+}
+
+impl Files {
+    fn add(&mut self, path: String, content: Content, source: Source) {
+        if let Some((_, first)) = self.files.get(&path) {
+            if !first.file.is_empty() || !source.file.is_empty() {
+                let file = if first.file.is_empty() {
+                    &source.file
+                } else {
+                    &first.file
+                };
+                self.problems.push(Problem {
+                    code: "RUSTY-E125",
+                    reason: format!(
+                        "is written by both {} and {}: one would silently replace the other, so rename or remove one of them",
+                        first.what, source.what
+                    ),
+                    file: file.clone(),
+                    path,
+                });
+                return;
+            }
+        }
+        self.files.insert(path, (content, source));
+    }
+}
+
 fn request(url: &str, host: &str) -> Request {
     Request::get(url).with_header("host", host)
 }
@@ -434,7 +496,7 @@ fn status_problem(url: &str, file: &str, response: &Response) -> Problem {
 /// in [`Site::problems`]; everything else is rendered anyway.
 pub async fn render(app: &App, opts: &Options) -> Site {
     let mut site = Site::default();
-    let mut files: BTreeMap<String, Content> = BTreeMap::new();
+    let mut files = Files::default();
     let routes = app.manifest().routes;
     for (i, route) in routes.iter().enumerate() {
         if let Some(reason) = static_blocker(app, i) {
@@ -479,28 +541,35 @@ pub async fn render(app: &App, opts: &Options) -> Site {
                 } else {
                     target.segments.join("/")
                 };
-                files.insert(path, Content::Bytes(response.body_bytes().to_vec()));
+                files.add(
+                    path,
+                    Content::Bytes(response.body_bytes().to_vec()),
+                    Source::route(route.file, &target.url),
+                );
                 continue;
             }
-            files.insert(
+            files.add(
                 page_file(&target.segments, opts.trailing_slash, "html"),
                 Content::Bytes(response.body_bytes().to_vec()),
+                Source::route(route.file, &target.url),
             );
             let md = request(&target.url, &opts.host).with_header("accept", "text/markdown");
             let (md, _, _) = app.respond_static(md).await;
             if md.status_code() == 200 {
-                files.insert(
+                files.add(
                     page_file(&target.segments, opts.trailing_slash, "md"),
                     Content::Bytes(md.body_bytes().to_vec()),
+                    Source::route(route.file, &format!("{}, Markdown", target.url)),
                 );
             }
         }
     }
 
     let not_found = app.not_found_page(request("/404", &opts.host)).await;
-    files.insert(
+    files.add(
         "404.html".into(),
         Content::Bytes(not_found.body_bytes().to_vec()),
+        Source::other("the not-found page"),
     );
     let mut framework = vec!["/llms.txt".to_string()];
     if let Some(config) = app.i18n() {
@@ -518,7 +587,11 @@ pub async fn render(app: &App, opts: &Options) -> Site {
                 l = crate::escape(config.default_locale()),
                 to = crate::escape(&to),
             );
-            files.insert("index.html".into(), Content::Bytes(html.into_bytes()));
+            files.add(
+                "index.html".into(),
+                Content::Bytes(html.into_bytes()),
+                Source::other("the redirect to the default locale"),
+            );
         }
     }
     if app.spa_enabled() {
@@ -527,9 +600,10 @@ pub async fn render(app: &App, opts: &Options) -> Site {
     for path in framework {
         let (response, _, _) = app.respond_static(request(&path, &opts.host)).await;
         if response.status_code() == 200 {
-            files.insert(
+            files.add(
                 path.trim_start_matches('/').to_string(),
                 Content::Bytes(response.body_bytes().to_vec()),
+                Source::other(format!("the framework's {path}")),
             );
         }
     }
@@ -539,41 +613,64 @@ pub async fn render(app: &App, opts: &Options) -> Site {
     let rusty_dir = opts.root.join(".rusty");
     let css = rusty_dir.join("globals.css");
     if css.is_file() {
-        files.insert("_rusty/globals.css".into(), Content::Copy(css));
+        files.add(
+            "_rusty/globals.css".into(),
+            Content::Copy(css),
+            Source::other(".rusty/globals.css"),
+        );
     }
     let mut copies = Vec::new();
     collect(&rusty_dir.join("islands"), "", &mut copies);
     for (rel, abs) in copies.drain(..) {
         if rel.starts_with("rusty_islands-") {
-            files.insert(format!("_rusty/islands/{rel}"), Content::Copy(abs));
+            files.add(
+                format!("_rusty/islands/{rel}"),
+                Content::Copy(abs),
+                Source::other(format!(".rusty/islands/{rel}")),
+            );
         }
     }
     collect(&rusty_dir.join("js"), "", &mut copies);
     for (rel, abs) in copies.drain(..) {
         if !rel.starts_with("manifest") {
-            files.insert(format!("_rusty/js/{rel}"), Content::Copy(abs));
+            files.add(
+                format!("_rusty/js/{rel}"),
+                Content::Copy(abs),
+                Source::other(format!(".rusty/js/{rel}")),
+            );
         }
     }
     // The image copies `rusty build --static` wrote (named by `<Image>` in the pages).
     collect(&rusty_dir.join("images"), "", &mut copies);
     for (rel, abs) in copies.drain(..) {
         if !rel.starts_with("manifest") {
-            files.insert(format!("_rusty/images/{rel}"), Content::Copy(abs));
+            files.add(
+                format!("_rusty/images/{rel}"),
+                Content::Copy(abs),
+                Source::other(format!(".rusty/images/{rel}")),
+            );
         }
     }
     let agents = opts.root.join("AGENTS.md");
     if agents.is_file() {
-        files.insert("AGENTS.md".into(), Content::Copy(agents));
+        files.add(
+            "AGENTS.md".into(),
+            Content::Copy(agents),
+            Source::other("AGENTS.md"),
+        );
     }
     collect(&opts.root.join("public"), "", &mut copies);
     for (rel, abs) in copies {
-        files.insert(rel, Content::Copy(abs));
+        let source = Source::other(format!("public/{rel}"));
+        files.add(rel, Content::Copy(abs), source);
     }
 
     site.pages.sort();
+    site.problems.append(&mut files.problems);
     site.files = files
+        .files
         .into_iter()
-        .map(|(path, content)| File { path, content })
+        .map(|(path, (content, _))| File { path, content })
         .collect();
     site
 }
@@ -849,5 +946,65 @@ mod tests {
         assert!(check_out(&root, &root.join("dist")).is_ok());
         assert!(check_out(&root, &root.join("public/../dist")).is_ok());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reports_files_written_twice_by_a_route() {
+        let bytes = |s: &str| Content::Bytes(s.as_bytes().to_vec());
+        let mut files = Files::default();
+        // A page and an API route writing the same file.
+        files.add(
+            "about.html".into(),
+            bytes("page"),
+            Source::route("app/about/page.rs", "/about"),
+        );
+        files.add(
+            "about.html".into(),
+            bytes("route"),
+            Source::route("app/about.html/route.rs", "/about.html"),
+        );
+        // A page at /404 and the rendered not-found page.
+        files.add(
+            "404.html".into(),
+            bytes("page"),
+            Source::route("app/404/page.rs", "/404"),
+        );
+        files.add(
+            "404.html".into(),
+            bytes("not found"),
+            Source::other("the not-found page"),
+        );
+        // Files no route renders keep the server's precedence: the last one wins.
+        files.add(
+            "llms.txt".into(),
+            bytes("framework"),
+            Source::other("the framework's /llms.txt"),
+        );
+        files.add(
+            "llms.txt".into(),
+            bytes("public"),
+            Source::other("public/llms.txt"),
+        );
+
+        let problems: Vec<_> = files
+            .problems
+            .iter()
+            .map(|p| (p.code, p.path.as_str(), p.file.as_str(), p.reason.as_str()))
+            .collect();
+        assert_eq!(problems.len(), 2, "{problems:#?}");
+        assert_eq!(problems[0].0, "RUSTY-E125");
+        assert_eq!(problems[0].1, "about.html");
+        assert_eq!(problems[0].2, "app/about/page.rs");
+        assert!(problems[0].3.contains("app/about/page.rs (/about)"));
+        assert!(problems[0]
+            .3
+            .contains("app/about.html/route.rs (/about.html)"));
+        assert_eq!(problems[1].1, "404.html");
+        assert_eq!(problems[1].2, "app/404/page.rs");
+        assert!(problems[1].3.contains("the not-found page"));
+        // The first file is kept.
+        assert_eq!(files.files["about.html"].0, bytes("page"));
+        assert_eq!(files.files["404.html"].0, bytes("page"));
+        assert_eq!(files.files["llms.txt"].0, bytes("public"));
     }
 }

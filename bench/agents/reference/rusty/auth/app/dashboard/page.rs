@@ -3,7 +3,11 @@ use rusty::prelude::*;
 
 /// Signed-in visitors only: app/middleware.rs redirects everyone else.
 pub async fn page(req: &Request) -> Result<View> {
-    let email = req.session().await?.get::<String>("email").unwrap_or_default();
+    let email = req
+        .session()
+        .await?
+        .get::<String>("email")
+        .unwrap_or_default();
     Ok(view! {
         <main>
             <p>"Signed in as " {email}</p>

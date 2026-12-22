@@ -76,6 +76,20 @@ the app's code. "Builds" and "starts" are checks too. A run passes when every ch
 `validate` checks the checks: each app in [`reference/`](reference/) (one per task and framework, laid over the
 starter) must pass all of them, and each untouched starter must fail.
 
+### What the tasks are hard on
+
+Known before the runs, from writing the known-good apps. Keep it in mind when reading the results.
+
+- **Next.js: HTTP statuses.** Its starter turns on Cache Components, so a page has sent `200` before `notFound()` or
+  `redirect()` runs at request time. The documentation it ships says to use `proxy.ts`. The tasks ask for a real `404`
+  and a real redirect, which are ordinary requirements, and say so in the prompt.
+- **Next.js: SQLite.** Nothing is built in. The starter's `@types/node` does not know `node:sqlite`, and other
+  libraries have to be installed.
+- **Rusty: compile time.** Every code change is a cargo build, islands compile a second time to WebAssembly, and turning
+  on the `db` or `auth` feature compiles dependencies that are not in the warm cache.
+- **Rusty: unknown to the model.** Next.js is in every model's training data. The agent learns Rusty from the project's
+  `AGENTS.md`, about 130 KB, which costs input tokens.
+
 ## What is recorded
 
 For each run, in `latest.json`:

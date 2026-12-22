@@ -48,10 +48,17 @@ pub async fn save(req: &Request, id: Option<i64>) -> Result<ActionResult> {
     let name = input.name.trim().to_string();
     let quantity = input.quantity.trim();
     let digits = !quantity.is_empty() && quantity.chars().all(|c| c.is_ascii_digit());
-    let quantity = quantity.parse::<i64>().ok().filter(|n| digits && *n <= 10000);
+    let quantity = quantity
+        .parse::<i64>()
+        .ok()
+        .filter(|n| digits && *n <= 10000);
     let mut errors = FieldErrors::new();
     errors.check("name", !name.is_empty(), "Name is required");
-    errors.check("name", name.chars().count() <= 60, "Name must be at most 60 characters");
+    errors.check(
+        "name",
+        name.chars().count() <= 60,
+        "Name must be at most 60 characters",
+    );
     errors.check(
         "quantity",
         quantity.is_some(),
@@ -63,11 +70,15 @@ pub async fn save(req: &Request, id: Option<i64>) -> Result<ActionResult> {
     let done = match id {
         None => {
             let sql = "INSERT INTO items (name, quantity, note) VALUES (?1, ?2, ?3)";
-            db()?.execute(sql, params![name, quantity, input.note]).await
+            db()?
+                .execute(sql, params![name, quantity, input.note])
+                .await
         }
         Some(id) => {
             let sql = "UPDATE items SET name = ?1, quantity = ?2, note = ?3 WHERE id = ?4";
-            db()?.execute(sql, params![name, quantity, input.note, id]).await
+            db()?
+                .execute(sql, params![name, quantity, input.note, id])
+                .await
         }
     };
     done?;

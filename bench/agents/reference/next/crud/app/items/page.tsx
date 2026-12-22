@@ -1,10 +1,13 @@
 import Link from "next/link";
+import { connection } from "next/server";
 import { list } from "@/lib/items";
 import { remove } from "./actions";
 
-export const dynamic = "force-dynamic";
+// Every request reads the database: there is nothing to show before that.
+export const instant = false;
 
-export default function Page() {
+export default async function Page() {
+  await connection();
   const items = list();
   return (
     <main>

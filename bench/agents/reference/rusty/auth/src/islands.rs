@@ -51,12 +51,18 @@ pub fn Todos(initial: Vec<String>) -> View {
         initial
             .iter()
             .enumerate()
-            .map(|(i, text)| Todo { id: i as u32, text: text.clone(), done: false })
+            .map(|(i, text)| Todo {
+                id: i as u32,
+                text: text.clone(),
+                done: false,
+            })
             .collect::<Vec<_>>(),
     );
     let (draft, set_draft) = use_state(String::new());
     let next_id = use_ref(initial.len() as u32);
-    let left = use_memo((todos.clone(),), || todos.iter().filter(|t| !t.done).count());
+    let left = use_memo((todos.clone(),), || {
+        todos.iter().filter(|t| !t.done).count()
+    });
     // Handlers are `move` closures: give each the owned values it needs.
     let new_text = draft.trim().to_string();
     // Runs in the browser after the first render and whenever `left` changes; the cleanup
@@ -167,7 +173,9 @@ pub fn Products() -> View {
     let typed = filter.to_lowercase();
     let shown: Vec<_> = PRODUCTS
         .iter()
-        .filter(|(name, cat)| name.to_lowercase().contains(&typed) && (category == "All" || category == *cat))
+        .filter(|(name, cat)| {
+            name.to_lowercase().contains(&typed) && (category == "All" || category == *cat)
+        })
         .collect();
     let count = shown.len();
     view! {

@@ -3,6 +3,9 @@ import { user } from "@/lib/session";
 import { logout } from "../actions";
 import { Products } from "./products";
 
+// Every request reads the session: there is nothing to show before that.
+export const instant = false;
+
 export default async function Page() {
   const email = await user();
   if (!email) redirect("/login");

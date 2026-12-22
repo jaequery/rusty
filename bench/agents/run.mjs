@@ -148,33 +148,38 @@ function estimate(runs) {
 async function validate() {
   await checkSandbox();
   let bad = 0;
-  const one = async (id, task, port, overlay) => {
-    const home = join(WORK, "runs", `validate-${id}-${task}-${overlay ? "good" : "starter"}`);
-    copyHome(image(id), home);
-    if (overlay) {
-      cpSync(overlay, join(home, "app"), { recursive: true });
-      // Cargo.toml names the Rusty commit, so a known-good app adds only features to it.
-      if (existsSync(join(overlay, "features"))) {
-        const [manifest, feature] = [join(home, "app/Cargo.toml"), readFileSync(join(overlay, "features"), "utf8").trim()];
-        writeFileSync(manifest, readFileSync(manifest, "utf8").replace('"workers"', `"workers", "${feature}"`));
-      }
-    }
-    const { passed, checks } = await grade(home, id, task, port);
-    rmSync(home, { recursive: true, force: true });
+  const home = (id, kind) => join(WORK, "runs", `validate-${id}-${kind}`);
+  const one = async (id, task, port, kind) => {
+    const good = kind !== "starter";
+    const { passed, checks } = await grade(home(id, kind), id, task, port);
     const failed = checks.filter((c) => !c.ok);
-    if (passed !== Boolean(overlay)) bad++;
-    say(`${passed === Boolean(overlay) ? "ok " : "BAD"} ${id} ${task} ${overlay ? "known-good" : "starter"}: ${checks.length - failed.length}/${checks.length} checks passed`);
-    if (overlay) for (const c of failed) say(`      ${c.id}: ${c.error}`);
+    if (passed !== good) bad++;
+    say(`${passed === good ? "ok " : "BAD"} ${id} ${task} ${good ? "known-good" : "starter"}: ${checks.length - failed.length}/${checks.length} checks passed`);
+    if (good) for (const c of failed) say(`      ${c.id}: ${c.error}`);
   };
   const only = process.env.ONLY?.split(",");
   const wanted = (id, task) => !only || only.includes(id) || only.includes(task) || only.includes(`${id}/${task}`);
   for (const id of FRAMEWORKS) if (TASKS.some((task) => wanted(id, task))) await prepare(id);
   // Nothing is timed here, so both sides run at once.
   await Promise.all(FRAMEWORKS.map(async (id, i) => {
-    for (const task of TASKS) {
-      if (!wanted(id, task)) continue;
-      await one(id, task, PORT + 1 + i, join(here, "reference", id, task));
-      await one(id, task, PORT + 1 + i, null);
+    const tasks = TASKS.filter((task) => wanted(id, task));
+    if (!tasks.length) return;
+    // The starter is graded once per task without being touched: one copy will do.
+    copyHome(image(id), home(id, "starter"));
+    for (const task of tasks) await one(id, task, PORT + 1 + i, "starter");
+    rmSync(home(id, "starter"), { recursive: true, force: true });
+    for (const task of tasks) {
+      const overlay = join(here, "reference", id, task);
+      const app = join(home(id, task), "app");
+      copyHome(image(id), home(id, task));
+      cpSync(overlay, app, { recursive: true });
+      // Cargo.toml names the Rusty commit, so a known-good app adds only features to it.
+      if (existsSync(join(overlay, "features"))) {
+        const [manifest, feature] = [join(app, "Cargo.toml"), readFileSync(join(overlay, "features"), "utf8").trim()];
+        writeFileSync(manifest, readFileSync(manifest, "utf8").replace('"workers"', `"workers", "${feature}"`));
+      }
+      await one(id, task, PORT + 1 + i, task);
+      rmSync(home(id, task), { recursive: true, force: true });
     }
   }));
   if (bad) throw new Error(`${bad} result${bad === 1 ? "" : "s"} not as expected`);

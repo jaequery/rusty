@@ -19,6 +19,8 @@ function deleteDatabases(dir) {
   }
 }
 
+const plain = (text) => text.replace(/\x1b\[[0-9;]*m/g, "");
+
 async function get(base, path, headers = {}) {
   const response = await fetch(base + path, { redirect: "manual", headers, signal: AbortSignal.timeout(10_000) });
   return { status: response.status, headers: response.headers, body: await response.text() };
@@ -34,7 +36,7 @@ export async function grade(home, id, task, port) {
   const base = `http://localhost:${port}`;
   const results = [];
   const record = (check, error) =>
-    results.push({ id: check, ok: !error, ...(error ? { error: String(error.message ?? error).split("\n").slice(0, 3).join(" ").slice(0, 400) } : {}) });
+    results.push({ id: check, ok: !error, ...(error ? { error: String(error.message ?? error).split("\n").map((l) => l.trim()).join(" ").slice(0, 1200) } : {}) });
   const failRest = (reason) => {
     for (const check of checks.slice(results.length - 2)) record(check.id, reason);
     return { passed: false, checks: results, build_ms: build.ms };
@@ -46,7 +48,7 @@ export async function grade(home, id, task, port) {
     writeFileSync(join(app, name), content);
   }
   const build = await sandbox.run(home, framework.build, { cwd: sandbox.APP, env });
-  record("build", build.code === 0 ? null : `the production build failed: ${build.output.slice(-300)}`);
+  record("build", build.code === 0 ? null : `the production build failed: ${plain(build.output).slice(-1200)}`);
   if (build.code !== 0) {
     record("start", "not built");
     return failRest("not built");
@@ -66,7 +68,7 @@ export async function grade(home, id, task, port) {
       if (server.exitCode !== null) break;
       if (await get(base, "/").catch(() => null)) return;
     }
-    throw new Error(`the server did not answer: ${log.slice(-300)}`);
+    throw new Error(`the server did not answer: ${plain(log).slice(-1200)}`);
   };
   if (await get(base, "/").catch(() => null)) throw new Error(`something else is listening on port ${port}`);
   const browser = await chromium.launch();

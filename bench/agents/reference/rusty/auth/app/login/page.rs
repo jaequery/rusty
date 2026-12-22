@@ -20,8 +20,14 @@ pub fn page(req: &Request) -> View {
 
 pub async fn action(req: &Request) -> Result<ActionResult> {
     let fields = req.form_fields()?;
-    let sent = |name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
-    if sent("email") != Some("ada@example.com") || sent("password") != Some("correct-horse-battery") {
+    let sent = |name: &str| {
+        fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    };
+    if sent("email") != Some("ada@example.com") || sent("password") != Some("correct-horse-battery")
+    {
         return Ok(ActionResult::fail(401, FieldErrors::new()).message("Invalid email or password"));
     }
     let session = req.session().await?;

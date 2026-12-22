@@ -4,7 +4,8 @@ import { html, posts } from "@/lib/posts";
 
 type Props = { params: Promise<{ slug: string }> };
 
-export const dynamicParams = false;
+// Render a post that was not built before answering, so that an unknown one is a real 404.
+export const ensureStatic = "navigation";
 export const generateStaticParams = () => posts().map(({ slug }) => ({ slug }));
 
 async function find({ params }: Props) {

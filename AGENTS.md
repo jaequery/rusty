@@ -334,6 +334,7 @@ utilities, and fill it with the person's own content.
      holds a token; responses that got one are `Cache-Control: private`.
    - `nav.js` sends same-origin POST forms with `fetch` (`post()`): `aria-busy`/`data-pending`, redirects as
      soft navigations, re-renders swapped in place keeping scroll and focusing `[aria-invalid="true"]`.
+     A newer client navigation takes precedence over a pending action’s HTML or redirect.
 
 16. Static generation (`crates/rusty/src/export.rs`, `crates/rusty-cli/src/build.rs`):
    - `rusty-build` finds `pub [async] fn generate_static_params()` in a dynamic `page.rs` (`find_static_params`;

@@ -66,7 +66,12 @@ Rusty is installed from a checkout of its repository:
 cargo install --path crates/rusty-cli     # installs the `rusty` binary
 ```
 
-Projects created from a checkout depend on it by path. Set `RUSTY_PATH=/path/to/checkout` or `RUSTY_GIT=<url>` before `rusty new` to choose another source.
+A new project gets Rusty from `https://github.com/jaequery/rusty`, at the version of the `rusty` command that created it: the tag of a release (`tag = "v0.2.0"`), or the commit of a `-dev` version (`rusty --version` prints it; the commit must be on GitHub). Rusty is not on crates.io, where `rusty` is someone else's project. Set one of these before `rusty new` to choose another source:
+
+- `RUSTY_PATH=/path/to/checkout`: a local checkout, by path. Use it when you work on Rusty itself; the project then builds only on machines with that checkout.
+- `RUSTY_GIT=<url>`: a fork, at the same tag or commit.
+
+The command and the app must be exactly the same version. `rusty build`, `rusty dev` and `rusty preview` compare them before building and stop with `RUSTY-E179` when they differ; the error prints both fixes (install the matching command, or move the app).
 
 ## Create and run an app
 
@@ -136,6 +141,7 @@ Shared code (components, data access) goes in `src/` modules declared in `src/li
 | `rusty start [--port 3000]` | run the release build |
 | `rusty routes [--json]` | the route table |
 | `rusty doctor [--json]` | read-only health check; exit 0 or 1 |
+| `rusty --version` | the command's version and commit |
 | `rusty capture <url>` | save a site's look as a design reference |
 | `rusty build --target workers` | a Cloudflare Worker in `deploy/` (commit it; `npm run build` deploys it without Rust), plus `wrangler.jsonc` |
 | `rusty preview --target workers` | the Worker under `wrangler dev`, with a local D1 database |

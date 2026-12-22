@@ -9,3 +9,4 @@
 
 # bench/run.sh downloads (oha, binaryen)
 /bench/.tools/
+/bench/agents/node_modules/

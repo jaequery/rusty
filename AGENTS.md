@@ -105,6 +105,9 @@ scripts/export-site.sh       `rusty build --static` of site/ into site/dist/ (co
 bench/              Rusty vs Next.js on the same five pages (bench/rusty: own [workspace]; bench/next: pinned
                     Next.js); bench/run.sh → bench/results/latest.{json,md}, shown on /docs/benchmarks.
                     Manual only (`bench` workflow is workflow_dispatch); see bench/README.md
+bench/agents/       does a coding agent build apps better in Rusty or Next.js? run.mjs (sandboxed headless runs, 18 in
+                    a set; `validate`, `selftest`), tasks/ (prompts), checks/ (black-box, never shown to the agent),
+                    reference/ (known-good apps), results/. Not in CI; the decision rule is in its README.md
 package.json, wrangler.jsonc Fredrin hosting for this repo: `npm run build` copies site/dist/ to dist/, served as
                              Workers static assets (the hosting builder runs JS pipelines only, no Rust)
 site/               Rusty's own site (home, docs from site/content/*.md, templates, changelog), built with

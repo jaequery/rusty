@@ -101,6 +101,11 @@ Rusty's step timing from the `--json` `build` events (`classify_ms`, `patch_ms`,
 profile `rusty new` writes. Install `mold` to measure with it (`rusty dev` then links through
 `mold -run`; the machine line names it).
 
+## Agents
+
+[`agents/`](agents/README.md) measures something else: whether an AI coding agent gets a working app faster, or with
+fewer bugs, in Rusty than in Next.js. It has its own command, settings and results.
+
 ## Publishing
 
 `site/content/docs/benchmarks.md` includes `results/latest.md` at the

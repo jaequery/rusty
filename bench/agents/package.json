@@ -1,0 +1,9 @@
+{
+  "name": "bench-agents",
+  "private": true,
+  "type": "module",
+  "description": "The browser the acceptance checks drive. See README.md.",
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

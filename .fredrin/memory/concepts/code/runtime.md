@@ -12,4 +12,4 @@ Storage has one API and a backend per target:
 - `files.rs`: a folder natively, R2 (binding `FILES`) on Workers. Keys under `_rusty/` belong to the framework.
 - `cache/`: memory plus `disk.rs` natively, memory plus `edge.rs` on Workers. `edge.rs` keeps entries in a named cache and revalidation times in KV, R2 or the Cache API, in that order.
 
-Server code for Workers is wasm32 too, so browser-only code is gated on the `hydrate` feature, never on the target.
+Server code for Workers is wasm32 too, so browser-only code is gated on the crate's hydration feature, never on the target.

@@ -52,6 +52,28 @@ Docs · Build
 
 Images are the heaviest bytes on most pages. Rusty has the image tools Next.js has (`next/image` and `next/og`), built in: an `<Image>` component that sends each browser a copy sized for its screen in the best format it reads, an optimizer behind it, copies made at build time so a static host or a Worker never resizes anything, and Open Graph images drawn with `view!`.
 
+## Turning the features on
+
+`<Image>` and its build-time copies work in every app. Two features of the `rusty` dependency are off in a new one, because they compile large crates:
+
+| Feature | What it adds | While it is off |
+| --- | --- | --- |
+| `images` | the optimizer in the native server | `/_rusty/image` answers `307` to the original file; `rusty build` still writes the copies |
+| `og` | `opengraph_image.rs`, natively and on Workers | the image's URL answers `501` `RUSTY-E165` |
+
+To turn one on, edit `Cargo.toml`: add it to the features of `rusty` (`features = ["workers", "og"]`), and uncomment the `[profile.dev.package]` header at the end of the file with the lines marked for that feature. Those lines optimize the image crates in dev builds too, where they would otherwise be slow:
+
+```toml
+[profile.dev.package]
+tiny-skia.opt-level = 3       # og
+image.opt-level = 3           # images
+zune-jpeg.opt-level = 3       # images
+png.opt-level = 3             # images
+fdeflate.opt-level = 3        # images
+rav1e.opt-level = 3           # images
+libwebp-sys.opt-level = 3     # images
+```
+
 ## `<Image>`
 
 ```rust
@@ -94,7 +116,7 @@ SVG and GIF files are not resized. They render as a plain `<img>` with the same 
 
 ## The optimizer: `/_rusty/image`
 
-In `rusty dev`, each `srcset` candidate is a URL like `/_rusty/image?url=/images/hero.jpg&w=640&q=75&v=93ed9bd2`. The optimizer (the rusty feature `images`, which the minimal template enables) does the following:
+In `rusty dev`, each `srcset` candidate is a URL like `/_rusty/image?url=/images/hero.jpg&w=640&q=75&v=93ed9bd2`. The optimizer (the rusty feature `images`, [off in a new app](#turning-the-features-on)) does the following:
 
 - It reads the file from `public/`, or fetches an allowed remote URL. It never follows redirects and times out after 15 s.
 - It resizes the image to `w` with a Catmull-Rom filter, and never upscales.
@@ -179,7 +201,7 @@ pub async fn image(req: &Request) -> Result<View> {
 - **Caching.** Rendered once and cached like a page (`x-rusty-cache: HIT`), until [`revalidate_path`](/docs/caching) of the page it belongs to. It answers `Cache-Control: public, max-age=3600`.
 - **Static export.** A static folder's image is written as `opengraph-image`. A dynamic folder's (`[slug]`) is written once per param set of the `page.rs` beside it, from its `generate_static_params()`. The file has no extension, so configure your host to serve it as `image/png` if it guesses types from names.
 
-It needs the rusty feature `og` (every template enables it). Without it the route answers `501` `RUSTY-E165`. A missing `image` fn is `RUSTY-E166`, and an `opengraph_image.rs` in a catch-all folder is `RUSTY-E167`.
+It needs the rusty feature `og`, [off in a new app](#turning-the-features-on). Without it the route answers `501` `RUSTY-E165`. A missing `image` fn is `RUSTY-E166`, and an `opengraph_image.rs` in a catch-all folder is `RUSTY-E167`.
 
 ## Errors
 
@@ -205,6 +227,7 @@ Styling with Tailwind](/docs/styling)
 
 On this page
 
+- [Turning the features on](#turning-the-features-on)
 - [<Image>](#image)
 - [The optimizer: /_rusty/image](#the-optimizer-rusty-image)
 - [Copies at build time](#copies-at-build-time)

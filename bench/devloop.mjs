@@ -19,7 +19,7 @@
 // APPEND=1 adds the runs to those already recorded under LABEL: alternate short passes of two
 // checkouts when the machine's speed drifts.
 //
-// Settings: RUNS (9), POLL_MS (5), OUT (bench/results), RUSTY_PORT (4610), NEXT_PORT (4611),
+// Settings: RUNS (9), POLL_MS (5), OUT (bench/results), RENDER=1 (only rewrite devloop.md), RUSTY_PORT (4610), NEXT_PORT (4611),
 // WORK (a temp directory; reuse one to skip the first cargo build), MACHINE_NOTES.
 
 import { spawn, execFileSync } from "node:child_process";
@@ -234,8 +234,9 @@ function machine() {
 function markdown(report) {
   const { before, after } = report;
   const latest = after ?? before;
+  const counts = [before && `${before.runs} before`, after && `${after.runs} after`].filter(Boolean).join(", ");
   const lines = [
-    `Measured ${latest.date} with \`node bench/devloop.mjs\` (${latest.runs} runs per edit; median, min–max).`,
+    `Measured ${latest.date} with \`node bench/devloop.mjs\` (runs per edit: ${counts}; median, min–max).`,
     `Machine: ${latest.machine.cpu} (${latest.machine.cpus} CPUs, ${latest.machine.memory_gb} GB), ${latest.machine.os}; ${latest.machine.rustc}; Node.js ${latest.machine.node}${latest.machine.mold ? `; ${latest.machine.mold.split(" (")[0]}` : ""}.`,
     "",
     "| Edit on `/` | Rusty, before | Rusty, after | Next.js 16 (`next dev`) |",
@@ -279,6 +280,11 @@ const earlier = process.env.APPEND === "1" ? all[LABEL] : undefined;
 /** `runs` after the ones recorded earlier for `side`. */
 const append = (side, runs) =>
   Object.fromEntries(Object.entries(runs).map(([k, v]) => [k, [...(earlier?.[side]?.runs[k] ?? []), ...v]]));
+
+if (process.env.RENDER === "1") {
+  fs.writeFileSync(path.join(OUT, "devloop.md"), markdown(all));
+  process.exit(0);
+}
 
 const report = {
   date: new Date().toISOString().slice(0, 10),

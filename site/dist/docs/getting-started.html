@@ -17,7 +17,7 @@ cd my-app
 rusty dev                                 # http://localhost:3000
 </code></pre>
 <p>A new app comes with its Cloudflare Worker prebuilt in <code>deploy/</code>, so its first push deploys on <a href="/docs/deploying#fredrin-hosting">Fredrin hosting</a>.</p>
-<p>The first build compiles dependencies (about a minute). After that, saving a file reloads the browser. An edit that only changes <code>view!</code> markup (text, classes, static elements) is hot-patched into the running app in a few milliseconds, with no build. Any other edit rebuilds in a few seconds. <code>rusty dev</code> prints how long each step took:</p>
+<p>The first build compiles dependencies (one to two minutes on 4 CPUs, see <a href="/docs/benchmarks#build-cost">Benchmarks</a>). After that, saving a file reloads the browser. An edit that only changes <code>view!</code> markup (text, classes, static elements) is hot-patched into the running app in a few milliseconds, with no build. Any other edit rebuilds in one to three seconds. <code>rusty dev</code> prints how long each step took:</p>
 <pre><code>rusty dev: Edited app/page.rs → hot-patched 1 template in 61 ms (classify 55 · patch 3 · first byte 2 ms)
 rusty dev: Edited app/page.rs → reloaded in 1830 ms (classify 52 · build 1700 · restart 40 · first byte 4 ms)
 </code></pre>

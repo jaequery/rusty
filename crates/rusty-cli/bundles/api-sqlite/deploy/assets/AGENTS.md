@@ -31,7 +31,7 @@ from the `api-sqlite` template (see [Templates](#templates)).
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
-The first build compiles dependencies (about a minute); later rebuilds take a few seconds, and
+The first build compiles dependencies (one to two minutes on 4 CPUs); later rebuilds take a few seconds, and
 markup-only edits apply in well under a second (see "Dev loop").
 
 ## Dev loop

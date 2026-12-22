@@ -355,7 +355,7 @@ pub fn run(name: &str, template: &str) -> Result {
         println!("  git add -A && git commit -m \"First commit\"   # then push: Fredrin hosting deploys it");
     }
     println!();
-    println!("Read AGENTS.md for the conventions. The first build compiles dependencies (about a minute).");
+    println!("Read AGENTS.md for the conventions. The first build compiles dependencies (one to two minutes on 4 CPUs).");
     Ok(())
 }
 

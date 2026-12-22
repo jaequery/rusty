@@ -239,6 +239,7 @@ async function measure(name, app, spec) {
   for (const [kind, { step, after }] of Object.entries(spec.builds)) {
     const cold = await repeat(`${name} ${kind} cold`, COLD_RUNS, () => remove(app, ...spec.built), step, old[kind]?.cold);
     const disk_mb = COLD_RUNS ? disk(app, ...spec.built, "node_modules") : old[kind]?.disk_mb;
+    if (!COLD_RUNS && WARM_RUNS) await step(); // not timed: the rebuilds need a build to start from
     const same = await repeat(`${name} ${kind} no change`, WARM_RUNS, () => {}, step, old[kind]?.same);
     const edited = await repeat(`${name} ${kind} edit`, WARM_RUNS, edit, step, old[kind]?.edited);
     edit.restore();
@@ -337,10 +338,21 @@ function machine() {
 
 const seconds = (s) => {
   if (!s?.ms) return "–";
+  if (!s.ms.max) return "none";
   const f = (ms) => (ms >= 9950 ? (ms / 1000).toFixed(0) : (ms / 1000).toFixed(1));
   return `**${f(s.ms.median)} s** (${f(s.ms.min)}–${f(s.ms.max)})`;
 };
 const size = (mb) => (mb === undefined ? "–" : mb >= 1000 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
+
+/** One side measured under both labels (Next.js does not change between them). */
+function merge(a, b) {
+  if (!a || !b) return a ?? b;
+  if (a.runs) return { ...b, ...summary(b.runs, a) };
+  const out = { ...a, ...b };
+  for (const key of Object.keys(a)) if (typeof a[key] === "object" && b[key]) out[key] = merge(a[key], b[key]);
+  if (a.disk_mb) out.disk_mb = b.disk_mb;
+  return out;
+}
 
 function markdown(report) {
   const { before, after } = report;
@@ -369,16 +381,15 @@ function markdown(report) {
     row("Disk after the first dev build", sides, (s) => s.dev.disk_mb, size),
     row("Disk after a production build", sides, (s) => s.production?.disk_mb, size),
   ];
-  const count = (step) => (after ?? before).starter?.production?.[step].runs.length ?? 0;
   const lines = [
-    `Measured ${[before?.date, after?.date].filter(Boolean).join(" (before) and ")}${before && after ? " (after)" : ""} with \`node bench/build.mjs\` (median, min–max; ${count("cold")} runs from nothing, ${count("edited")} of each rebuild).`,
+    `Measured ${[before?.date, after?.date].filter(Boolean).join(" (before) and ")}${before && after ? " (after)" : ""} with \`node bench/build.mjs\` (median, min–max; every run is in \`bench/results/build.json\`).`,
     `Machine: ${m.cpu} (${m.cpus} CPUs, ${m.memory_gb} GB), ${m.os}; ${m.rustc}; worker-build ${m.worker_build}; Node.js ${m.node}; Next.js ${m.next}${m.mold ? `; ${m.mold.split(" (")[0]}` : ""}.`,
     "",
     "The same five pages in both frameworks:",
     "",
     ...table(
       ["", "Rusty, before", "Rusty, after", `Next.js ${m.next}`],
-      rows([before?.rusty, after?.rusty, after?.next ?? before?.next]),
+      rows([before?.rusty, after?.rusty, merge(before?.next, after?.next)]),
     ),
     "The app `rusty new` writes:",
     "",

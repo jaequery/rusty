@@ -135,7 +135,8 @@ It builds three apps in a scratch directory: `rusty/` and `next/` (the same five
 - **cargo and wasm-opt** times are how long a process of that name was running, from the same samples.
 - **Disk** is what the build wrote plus `node_modules`. The crates in `~/.cargo/registry` are not counted.
 
-It is Linux only and takes about an hour for a baseline of an older version, less for a current one. Run nothing
+It is Linux only and takes about half an hour. On a machine whose speed drifts, alternate short passes of the two
+checkouts with `APPEND=1` (`COLD_RUNS=1 WARM_RUNS=0`, or `COLD_RUNS=0 WARM_RUNS=2`), which adds runs to the recorded ones. Run nothing
 else on the machine meanwhile. The settings are at the top of the script.
 
 ## Publishing

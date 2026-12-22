@@ -5,7 +5,7 @@
 <p>The first build installs the wasm32 target and the pinned <code>worker-build</code> if they are missing. <code>rusty preview</code> runs <code>npx wrangler@4.176.0</code> (Node.js 22+) unless wrangler is installed.</p>
 <p>Build and preview locally:</p>
 <pre><code class="language-sh">rusty build --target workers           # deploy/ (commit it) and dist/: the Worker + its static files
-rusty preview --target workers         # local D1 migrations, then wrangler dev on :8787 (run again after edits)
+rusty preview --target workers         # local D1 migrations, then wrangler dev on :8787 (a quick, unoptimized build; run again after edits)
 </code></pre>
 <p>On Workers:</p>
 <ul>

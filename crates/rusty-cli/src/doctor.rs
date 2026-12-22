@@ -1,7 +1,9 @@
-//! `rusty doctor [--json]`: a read-only health check of the toolchain, the Tailwind
+//! `rusty doctor [--json] [--hosting fredrin]`: a read-only health check of the toolchain, the Tailwind
 //! binary, the project layout, the routes, the JS pipeline (esbuild binary and package
 //! manager, when the project has `js/` or npm dependencies), build speed (`dev-profile`,
 //! `linker`, `cranelift`: suggestions, never failures) and the build. Exit 0 when nothing failed.
+//!
+//! With `--hosting fredrin`, only the hosting rules are checked (see `hosting.rs`).
 //!
 //! JSON report: `{"ok": bool, "version": .., "root": path|null, "checks": [{"name", "status"
 //! ("ok" | "warn" | "fail" | "skip"), "message", "diagnostic": {code, file, line, hint, docs}|null}]}`.
@@ -14,6 +16,13 @@ use serde_json::{json, Value};
 use crate::diag::Diagnostic;
 use crate::tailwind::{self, BinaryStatus};
 use crate::{esbuild, js, npm, project, routes, Result};
+
+/// A host whose rules `rusty doctor --hosting` checks.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Hosting {
+    /// Fredrin hosting: Cloudflare Workers, built with JavaScript only
+    Fredrin,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -42,7 +51,7 @@ pub struct Check {
     pub diagnostic: Option<Diagnostic>,
 }
 
-fn check(name: &'static str, status: Status, message: impl Into<String>) -> Check {
+pub fn check(name: &'static str, status: Status, message: impl Into<String>) -> Check {
     Check {
         name,
         status,
@@ -51,7 +60,7 @@ fn check(name: &'static str, status: Status, message: impl Into<String>) -> Chec
     }
 }
 
-fn failed(name: &'static str, d: Diagnostic) -> Check {
+pub fn failed(name: &'static str, d: Diagnostic) -> Check {
     Check {
         name,
         status: Status::Fail,
@@ -387,8 +396,15 @@ pub fn report(root: Option<&Path>, checks: &[Check]) -> Value {
     })
 }
 
-pub fn run(json: bool) -> Result {
-    let (root, checks) = checks();
+pub fn run(json: bool, hosting: Option<Hosting>) -> Result {
+    let (root, checks) = match hosting {
+        None => checks(),
+        Some(Hosting::Fredrin) => {
+            let root = project::root()?;
+            let checks = crate::hosting::checks(&root);
+            (Some(root), checks)
+        }
+    };
     let ok = !checks.iter().any(|c| c.status == Status::Fail);
     if json {
         println!(

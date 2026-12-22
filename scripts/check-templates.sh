@@ -7,11 +7,15 @@
 # OG image) and
 # served by `python3 -m http.server`). For minimal, also `rusty build` (npm ci from
 # the lockfile, the pinned esbuild, hashed JS bundles) and the release binary must serve
-# the JS island page, its bundle, and no JavaScript on `/`. Every template's `npm run build`
-# (the Fredrin hosting step) must refuse a missing Worker bundle with RUSTY-E107; when
-# worker-build is installed (or RUSTY_CHECK_WORKERS=1), `rusty build --target workers` must
-# write deploy/ and `npm run build` must copy it to a deployable dist/. Needs npm and the
-# wasm32 target. CI runs it; it also works locally.
+# the JS island page, its bundle, and no JavaScript on `/`.
+#
+# Fredrin hosting, for every template: what `rusty new` wrote is committed with no other step and
+# passes `rusty doctor --hosting fredrin`; a clone of it, with no cargo on PATH, runs `npm ci &&
+# npm run build`, `wrangler deploy --dry-run` and `wrangler dev` (GET / 200; api-sqlite create and
+# list on the local D1). For minimal also: a commit that changes the sources is refused without
+# `rusty` (RUSTY-E108) and carries a fresh bundle with it, cookies are `__Host-`, an upload lands
+# in the local R2, and an oversized bundle is RUSTY-E109. Needs npm; the first run installs the
+# wasm32 target and worker-build.
 #
 #   bash scripts/check-templates.sh            # all templates
 #   bash scripts/check-templates.sh blog       # one
@@ -21,23 +25,176 @@ REPO="$(pwd)"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 cargo build -q -p rusty-cli
 RUSTY="$REPO/target/debug/rusty"
+export PATH="$REPO/target/debug:$PATH" # the pre-commit hook of the new projects runs `rusty`
+export GIT_AUTHOR_NAME=ci GIT_AUTHOR_EMAIL=ci@example.com GIT_COMMITTER_NAME=ci GIT_COMMITTER_EMAIL=ci@example.com
 TEMPLATES=("$@")
 [ ${#TEMPLATES[@]} -eq 0 ] && TEMPLATES=(minimal blog api-sqlite i18n)
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rusty-templates.XXXXXX")"
 # One target dir for all templates, so dependencies compile once.
 export CARGO_TARGET_DIR="${TEMPLATES_TARGET_DIR:-$WORK/target}"
-PORT=3400
+PORT="${CHECK_PORT:-3400}"
 pid=""
-cleanup() { [ -n "$pid" ] && kill "$pid" 2>/dev/null || true; }
+WRANGLER_DIR="$WORK/wrangler"
+cleanup() {
+  if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+  pkill -KILL -f "$WRANGLER_DIR/" 2>/dev/null || true
+}
 trap cleanup EXIT
 fail() { echo "FAIL [$t]: $*" >&2; [ -f app.log ] && tail -n 30 app.log >&2; exit 1; }
-status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+# The hosting builder: Node and git, no cargo and no rusty.
+WRANGLER="$WRANGLER_DIR/node_modules/.bin/wrangler"
+mkdir -p "$WRANGLER_DIR/bin"
+npm install --silent --no-audit --no-fund --prefix "$WRANGLER_DIR" \
+  "wrangler@$(sed -n 's/^pub const WRANGLER_VERSION: &str = "\(.*\)";/\1/p' "$REPO/crates/rusty-cli/src/workers.rs")"
+for tool in node npm npx git; do ln -s "$(command -v $tool)" "$WRANGLER_DIR/bin/$tool"; done
+js_only() { env -i HOME="$HOME" CI=1 WRANGLER_SEND_METRICS=false PATH="$WRANGLER_DIR/bin:/usr/bin:/bin" "$@"; }
+if js_only sh -c 'command -v cargo || command -v rusty'; then echo "cargo or rusty is in /usr/bin: the hosting check needs a PATH without it" >&2; exit 1; fi
+# Clones the project as pushed, builds it like the host and serves it on $WPORT.
+serve_clone() {
+  rm -rf "$WORK/clone"
+  git clone -q . "$WORK/clone"
+  cd "$WORK/clone"
+  js_only npm ci --no-audit --no-fund > npm.log 2>&1 || { cat npm.log >&2; fail "npm ci"; }
+  js_only npm run build > npm.log 2>&1 || { cat npm.log >&2; fail "npm run build in a clean clone"; }
+  js_only "$WRANGLER" deploy --dry-run > dry.log 2>&1 || { cat dry.log >&2; fail "wrangler deploy --dry-run"; }
+  if ls migrations/*.sql > /dev/null 2>&1; then
+    js_only "$WRANGLER" d1 migrations apply DB --local > d1.log 2>&1 || { cat d1.log >&2; fail "d1 migrations"; }
+  fi
+  WPORT=$((PORT + 200))
+  WURL="http://127.0.0.1:$WPORT"
+  if (exec 3<> "/dev/tcp/127.0.0.1/$WPORT") 2> /dev/null; then fail "port $WPORT is in use: this would test another server"; fi
+  # `exec`, so $pid is wrangler itself (it stops workerd on SIGTERM), not a shell around it.
+  (exec env -i HOME="$HOME" CI=1 WRANGLER_SEND_METRICS=false PATH="$WRANGLER_DIR/bin:/usr/bin:/bin" \
+    "$WRANGLER" dev --port "$WPORT" --ip 127.0.0.1 --inspector-port $((PORT + 300)) \
+    --var RUSTY_SECRET:check-templates-secret-0123456789abcdefgh) > app.log 2>&1 < /dev/null &
+  pid=$!
+  for _ in $(seq 1 120); do
+    [ "$(status "$WURL/" || true)" = "200" ] && break
+    kill -0 "$pid" 2>/dev/null || fail "wrangler dev exited"
+    sleep 0.5
+  done
+  [ "$(status "$WURL/")" = "200" ] || fail "GET / on wrangler dev is not 200"
+  [ "$(status "$WURL/_rusty/globals.css")" = "200" ] || fail "globals.css on wrangler dev"
+}
+# wrangler and the workerd it starts, all run from this script's own $WRANGLER_DIR.
+stop_wrangler() {
+  pkill -TERM -f "$WRANGLER_DIR/" 2> /dev/null || true
+  for _ in $(seq 1 20); do pgrep -f "$WRANGLER_DIR/" > /dev/null || return 0; sleep 0.25; done
+  pkill -KILL -f "$WRANGLER_DIR/" 2> /dev/null || true
+}
+stop_clone() { stop_wrangler; wait "$pid" 2>/dev/null || true; pid=""; cd "$WORK/t-$t"; }
+status() { curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
+
+# The prebuilt bundles match the templates, and stay valid for any project name: cargo accepts the
+# renamed Cargo.lock as it is (names that sort first and last, and that of a dependency), and the
+# source hash check (RUSTY-E108) passes.
+"$RUSTY" template-bundles --check
+for name in aaa My_App serde syn zz-top; do
+  t="name $name"
+  cd "$WORK"
+  "$RUSTY" new "$name" > new.log 2>&1 || { cat new.log >&2; fail "rusty new"; }
+  cd "$name"
+  cargo metadata --locked --format-version 1 > /dev/null 2> cargo.log || { cat cargo.log >&2; fail "cargo would change the Cargo.lock"; }
+  node scripts/hosting-build.mjs --check || fail "the source hash check"
+done
 
 for t in "${TEMPLATES[@]}"; do
   echo "== $t"
   cd "$WORK"
-  "$RUSTY" new "t-$t" --template "$t" > /dev/null
+  "$RUSTY" new "t-$t" --template "$t" > new.log 2>&1 || { cat new.log >&2; fail "rusty new"; }
   cd "t-$t"
+
+  # Fredrin hosting: commit what `rusty new` wrote, nothing else.
+  [ -d .git ] || fail "rusty new made no git repository (is TMPDIR inside one?): stopping before a commit lands in the wrong one"
+  [ -f deploy/rusty-bundle.json ] || { cat ../new.log >&2; fail "rusty new wrote no deploy/"; }
+  git add -A
+  PATH="$WRANGLER_DIR/bin:/usr/bin:/bin" git commit -q -m "First commit" > commit.log 2>&1 || { cat commit.log >&2; fail "the first commit"; }
+  rm commit.log
+  [ -z "$(git status --porcelain)" ] || fail "rusty new left files git does not have: $(git status --porcelain)"
+  "$RUSTY" doctor --hosting fredrin > "$WORK/doctor.log" 2>&1 || { cat "$WORK/doctor.log" >&2; fail "rusty doctor --hosting fredrin"; }
+  serve_clone
+  if [ "$t" = api-sqlite ]; then
+    [ "$(status -X POST "$WURL/api/items" -H 'content-type: application/json' -d '{"title":"on D1"}')" = "201" ] || fail "POST /api/items on D1"
+    curl -s "$WURL/api/items" | grep -q '"title":"on D1"' || fail "GET /api/items on D1"
+    echo "wrangler dev: POST /api/items 201, listed from D1"
+  fi
+  stop_clone
+  echo "hosting: rusty new, commit, clone, npm ci && npm run build (no cargo), wrangler deploy --dry-run, wrangler dev / 200"
+  (cd "$WORK/clone" && rm -rf deploy && if js_only npm run build > npm.log 2>&1; then exit 1; fi && grep -q 'RUSTY-E107' npm.log) \
+    || fail "npm run build without deploy/ is not RUSTY-E107"
+  if [ "$t" = minimal ]; then
+    # A page that uses the session, a form token and an upload.
+    mkdir -p app/probe 'app/files/[name]'
+    cat > app/probe/page.rs <<'RS'
+use rusty::prelude::*;
+use rusty::session::Session;
+
+pub async fn page(req: &Request) -> Result<View> {
+    let session: Session = req.session().await?;
+    session.insert("seen", &true)?;
+    Ok(view! {
+        <h1>"Probe"</h1>
+        <form method="post" enctype="multipart/form-data"><input type="file" name="file" /></form>
+    })
+}
+
+pub async fn action(req: &Request) -> Result<ActionResult> {
+    rusty::rate_limit::per_visitor(req, "RATE_LIMITER").await?;
+    let form = req.multipart()?;
+    let file = form.file("file").ok_or_else(|| Error::bad_request("no file"))?;
+    rusty::files::put("probe.txt", file.bytes(), "text/plain").await?;
+    Ok(ActionResult::redirect("/files/probe.txt"))
+}
+RS
+    cat > 'app/files/[name]/route.rs' <<'RS'
+use rusty::prelude::*;
+
+pub async fn GET(req: Request) -> Result<Response> {
+    match rusty::files::get(req.param("name").unwrap_or_default()).await? {
+        Some(file) => Ok(file.into_response()),
+        None => Err(Error::not_found()),
+    }
+}
+RS
+    # A rate limit of 2 a minute, so the third upload is refused.
+    sed -i 's|^  "r2_buckets"|  "ratelimits": [{ "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 2, "period": 60 } }],\n  "r2_buckets"|' wrangler.jsonc
+    git add -A
+    if PATH="$WRANGLER_DIR/bin:/usr/bin:/bin" git commit -q -m "Probe" > "$WORK/commit.log" 2>&1; then fail "a commit with a stale deploy/ went through"; fi
+    grep -q 'RUSTY-E108' "$WORK/commit.log" || { cat "$WORK/commit.log" >&2; fail "the refused commit does not say RUSTY-E108"; }
+    git commit -q -m "Probe" > "$WORK/commit.log" 2>&1 || { tail -n 40 "$WORK/commit.log" >&2; fail "the pre-commit hook did not rebuild deploy/"; }
+    [ -z "$(git status --porcelain)" ] || fail "the hook left changes behind: $(git status --porcelain)"
+    echo "a commit that changes sources: refused without rusty (RUSTY-E108), carries a rebuilt deploy/ with it"
+    serve_clone
+    # As a visitor of the deployed host: `localhost` gets a CSRF cookie without `__Host-` (plain http).
+    curl -s -D head.txt -H 'host: app.example.com' "$WURL/probe" > page.html
+    for name in __Host-rusty-session __Host-rusty-csrf; do
+      line=$(tr -d '\r' < head.txt | grep -i "^set-cookie: $name=") || { cat head.txt >&2; fail "no $name cookie"; }
+      echo "$line" | grep -q '; Secure' && echo "$line" | grep -q '; Path=/;' || fail "$name is not Secure with Path=/"
+      if echo "$line" | grep -qi 'domain='; then fail "$name has a Domain"; fi
+    done
+    echo "cookies on Workers: __Host-rusty-session and __Host-rusty-csrf, Secure, Path=/, no Domain"
+    token=$(sed -n 's/.*name="_rusty_csrf" value="\([^"]*\)".*/\1/p' page.html | head -n 1)
+    cookie=$(tr -d '\r' < head.txt | sed -n 's/^[Ss]et-[Cc]ookie: \(__Host-rusty-csrf=[^;]*\);.*/\1/p')
+    echo "stored in R2" > upload.txt
+    upload() { status -H 'host: app.example.com' -H "cookie: $cookie" --form-string "_rusty_csrf=$token" -F "file=@upload.txt" "$WURL/probe"; }
+    [ "$(upload)" = "303" ] || fail "the upload is not 303"
+    [ "$(curl -s "$WURL/files/probe.txt")" = "stored in R2" ] || fail "the upload is not read back from R2"
+    [ -n "$(find .wrangler/state/v3/r2 -type f | head -n 1)" ] || fail "nothing in the local R2"
+    upload > /dev/null
+    [ "$(upload)" = "429" ] || fail "the third upload in a minute is not 429"
+    echo "an upload lands in the local R2 and is read back; the third in a minute is 429"
+    # Over the limit: 11 MB that do not compress, in a file the bundle lists.
+    head -c 11000000 /dev/urandom > deploy/worker/index.js
+    if js_only npm run build > npm.log 2>&1; then fail "npm run build accepted an oversized Worker"; fi
+    grep -q 'RUSTY-E109' npm.log || fail "npm run build: an oversized Worker is not RUSTY-E109"
+    if "$RUSTY" doctor --hosting fredrin > doctor.log 2>&1; then fail "rusty doctor accepted an oversized Worker"; fi
+    grep -q 'RUSTY-E109' doctor.log || fail "rusty doctor: an oversized Worker is not RUSTY-E109"
+    echo "an 11 MB Worker: RUSTY-E109 from npm run build and rusty doctor --hosting fredrin"
+    stop_clone
+    # The checks below expect a project that was never built (no resized image copies yet).
+    rm -rf .rusty
+  fi
+
   cargo build -q
   # The template's example tests (tests/app.rs, rusty::test), as `rusty test --json` reports them.
   "$RUSTY" test --json > test.json 2> test.log || { cat test.json; tail -n 30 test.log >&2; fail "rusty test"; }
@@ -74,7 +231,7 @@ for t in "${TEMPLATES[@]}"; do
       echo "GET /_rusty/image: AVIF or JPEG from Accept; width 641 and an unlisted host 400"
       ;;
     blog)
-      curl -s "$URL/blog/hello-world" | grep -q '<title>Hello, world · t-blog</title>' || fail "post title"
+      curl -s "$URL/blog/hello-world" | grep -q '<title>Hello, world · My blog</title>' || fail "post title"
       [ "$(status "$URL/blog/no-such-post")" = "404" ] || fail "unknown post is not 404"
       echo "GET /blog/hello-world 200 with its title; unknown slug 404"
       # The same blog as plain files, served by a file server that knows nothing about Rusty.
@@ -90,7 +247,7 @@ for t in "${TEMPLATES[@]}"; do
       done
       SURL="http://127.0.0.1:$SPORT"
       curl -s "$SURL/" | grep -q 'href="/blog/hello-world"' || { kill "$spid"; fail "static / does not link the post"; }
-      curl -s "$SURL/blog/hello-world/" | grep -q '<title>Hello, world · t-blog</title>' || { kill "$spid"; fail "static post title"; }
+      curl -s "$SURL/blog/hello-world/" | grep -q '<title>Hello, world · My blog</title>' || { kill "$spid"; fail "static post title"; }
       [ "$(status "$SURL/_rusty/globals.css")" = "200" ] || { kill "$spid"; fail "static globals.css"; }
       [ "$(status "$SURL/_rusty/nav.js")" = "200" ] || { kill "$spid"; fail "static nav.js"; }
       grep -q 'This page could not be found\|404' dist/404.html || { kill "$spid"; fail "404.html"; }
@@ -101,11 +258,11 @@ for t in "${TEMPLATES[@]}"; do
     i18n)
       home=$(curl -s "$URL/")
       echo "$home" | grep -q '<html lang="en"' || fail "/ is not lang=en"
-      echo "$home" | grep -q 'Hello from t-i18n' || fail "/ is not English"
+      echo "$home" | grep -q 'Hello from Rusty' || fail "/ is not English"
       echo "$home" | grep -q 'href="/fr"' || fail "/ has no switcher link to /fr"
       fr=$(curl -s "$URL/fr")
       echo "$fr" | grep -q '<html lang="fr"' || fail "/fr is not lang=fr"
-      echo "$fr" | grep -q 'Bonjour de la part de t-i18n' || fail "/fr is not French"
+      echo "$fr" | grep -q 'Bonjour de la part de Rusty' || fail "/fr is not French"
       echo "$fr" | grep -q 'hreflang="en" href="/"' || fail "/fr has no hreflang alternate"
       echo "$fr" | grep -q 'href="/fr/about"' || fail "/fr does not keep the locale in its links"
       curl -s "$URL/fr/about" | grep -q 'href="/about"' || fail "/fr/about has no switcher link to /about"
@@ -141,26 +298,6 @@ for t in "${TEMPLATES[@]}"; do
   esac
 
   kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
-
-  # Fredrin hosting runs only `npm run build` (plain Node): without a committed deploy/ it fails.
-  if npm run build > npm-build.log 2>&1; then fail "npm run build passed with no deploy/"; fi
-  grep -q 'RUSTY-E107' npm-build.log || { cat npm-build.log >&2; fail "npm run build without deploy/ is not RUSTY-E107"; }
-  echo "npm run build without deploy/: RUSTY-E107"
-  if [ "${RUSTY_CHECK_WORKERS:-}" = "1" ] || command -v worker-build > /dev/null; then
-    "$RUSTY" build --target workers > workers.log 2>&1 || { tail -n 30 workers.log >&2; fail "rusty build --target workers"; }
-    [ -f deploy/rusty-bundle.json ] && [ -f deploy/worker/index.js ] && [ -f deploy/worker/index_bg.wasm ] || fail "deploy/ is missing the bundle"
-    [ ! -e deploy/worker/.gitignore ] || fail "deploy/worker/.gitignore would keep the Worker out of git"
-    grep -q '"main": "dist/worker/index.js"' wrangler.jsonc || fail "wrangler.jsonc does not serve dist/"
-    if grep -q '"command"' wrangler.jsonc; then fail "wrangler.jsonc has a build command"; fi
-    rm -rf dist
-    npm run build > npm-build.log 2>&1 || { cat npm-build.log >&2; fail "npm run build with deploy/"; }
-    [ -f dist/worker/index.js ] && [ -f dist/worker/index_bg.wasm ] && [ -f dist/assets/_rusty/globals.css ] \
-      || fail "npm run build did not make a deployable dist/: $(cd dist && find . -type f | sort | head -n 20 | tr '\n' ' ')"
-    echo "// edited" >> app/page.rs
-    if node scripts/hosting-build.mjs --check > npm-build.log 2>&1; then fail "a stale deploy/ passed --check"; fi
-    grep -q 'RUSTY-E108' npm-build.log || fail "a stale deploy/ is not RUSTY-E108"
-    echo "rusty build --target workers → deploy/; npm run build → dist/worker + dist/assets; stale bundle RUSTY-E108"
-  fi
 
   if [ -d js ]; then
     "$RUSTY" build > build.log 2>&1 || { tail -n 30 build.log >&2; fail "rusty build"; }

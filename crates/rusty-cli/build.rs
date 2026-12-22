@@ -1,4 +1,6 @@
-//! Embeds `templates/<name>/**` into the binary as `TEMPLATES`.
+//! Embeds `templates/<name>/**` into the binary as `TEMPLATES`, the prebuilt Worker bundles
+//! `bundles/<name>/**` as `BUNDLES`, and (built from a checkout) hashes of the framework's
+//! manifests and sources, which say when a bundle has to be made again (see `bundles.rs`).
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -25,12 +27,63 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// FNV-1a over the paths and contents (CRLF read as LF); empty when a file is missing, as in
+/// a CLI installed from a registry.
+fn hash(base: &Path, files: &[PathBuf]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut add = |bytes: &[u8]| {
+        for b in bytes {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for file in files {
+        let Ok(bytes) = std::fs::read(file) else {
+            return String::new();
+        };
+        let rel = file.strip_prefix(base).unwrap_or(file).to_string_lossy();
+        add(rel.replace('\\', "/").as_bytes());
+        add(&[0]);
+        let lf: Vec<u8> = bytes.into_iter().filter(|b| *b != b'\r').collect();
+        add(&lf);
+        add(&[0]);
+    }
+    format!("{h:016x}")
+}
+
 fn main() {
-    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("templates");
-    println!("cargo:rerun-if-changed=templates");
-    let mut code = String::from("/// (template, [(relative path, bytes)])\n#[allow(clippy::type_complexity)]\npub static TEMPLATES: &[(&str, &[(&str, &[u8])])] = &[\n");
-    let mut names: Vec<PathBuf> = std::fs::read_dir(&root)
-        .unwrap()
+    let cli = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let mut code = embed(&cli.join("templates"), "TEMPLATES");
+    code.push_str(&embed(&cli.join("bundles"), "BUNDLES"));
+
+    let workspace = cli.join("../..");
+    let crates = ["rusty", "rusty-build", "rusty-macros"].map(|c| workspace.join("crates").join(c));
+    let mut manifests = vec![workspace.join("Cargo.toml")];
+    manifests.extend(crates.iter().map(|c| c.join("Cargo.toml")));
+    let mut sources = Vec::new();
+    for dir in crates.iter().map(|c| c.join("src")).filter(|d| d.is_dir()) {
+        println!("cargo:rerun-if-changed={}", dir.display());
+        walk(&dir, &mut sources);
+    }
+    for file in &manifests {
+        println!("cargo:rerun-if-changed={}", file.display());
+    }
+    let _ = writeln!(
+        code,
+        "pub const MANIFESTS_HASH: &str = {:?};\npub const FRAMEWORK_HASH: &str = {:?};",
+        hash(&workspace, &manifests),
+        hash(&workspace, &sources)
+    );
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("templates.rs");
+    std::fs::write(out, code).unwrap();
+}
+
+/// `pub static <constant>`: every directory of `root` with its files.
+fn embed(root: &Path, constant: &str) -> String {
+    println!("cargo:rerun-if-changed={}", root.display());
+    let mut code = format!("/// (template, [(relative path, bytes)])\n#[allow(clippy::type_complexity)]\npub static {constant}: &[(&str, &[(&str, &[u8])])] = &[\n");
+    let mut names: Vec<PathBuf> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_dir())
@@ -56,6 +109,5 @@ fn main() {
         let _ = writeln!(code, "    ]),");
     }
     code.push_str("];\n");
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("templates.rs");
-    std::fs::write(out, code).unwrap();
+    code
 }

@@ -1,11 +1,11 @@
 use rusty::prelude::*;
 
 /// `<head>` defaults for every page. A page's `metadata()` overrides them; a
-/// title it sets becomes "Title · {{name}}" through the template.
+/// title it sets becomes "Title · My app" through the template.
 pub fn metadata() -> Metadata {
     Metadata::new()
-        .title("{{name}} · rusty")
-        .title_template("%s · {{name}}")
+        .title("My app · rusty")
+        .title_template("%s · My app")
         .description("A Rusty app")
 }
 

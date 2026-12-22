@@ -1,11 +1,16 @@
-//! The Cloudflare Workers store (feature `workers`, wasm32): the Cache API
-//! (`caches.default`) for entries, and for revalidation times either the `RUSTY_CACHE`
-//! KV namespace (when bound: shared by every location) or the Cache API (per location).
+//! The Cloudflare Workers store (feature `workers`, wasm32): a named cache of the Cache API
+//! (`caches.open("rusty")`) for entries. Revalidation times go to the first of: the
+//! `RUSTY_CACHE` KV namespace, the `FILES` R2 bucket (both shared by every location; Fredrin
+//! hosting provides the bucket), the Cache API (per location).
+//!
+//! Never `caches.default`: hosts that run many customers' Workers (Workers for Platforms, so
+//! Fredrin hosting) disable it, and touching it there throws. Entries stay out of R2 on
+//! purpose: they are keyed by URL and query, so a crawler could fill a billed bucket.
 //!
 //! Where the Cache API is unavailable (a `*.workers.dev` route, or a host without it),
 //! every call here is a no-op and the isolate's in-memory store is the only cache.
 
-use worker::{Cache, Headers, KvStore, Response};
+use worker::{Bucket, Cache, Headers, KvStore, Response};
 
 use super::Entry;
 
@@ -13,12 +18,25 @@ use super::Entry;
 const ORIGIN: &str = "https://rusty-cache.invalid";
 /// The optional KV namespace for revalidation times.
 const KV_BINDING: &str = "RUSTY_CACHE";
+/// The name of the app's cache (each Worker has its own).
+const CACHE_NAME: &str = "rusty";
 
-fn cache() -> Option<Cache> {
-    // `Cache::default()` panics when the runtime has no `caches` global.
+async fn cache() -> Option<Cache> {
+    // `Cache::open()` panics when the runtime has no `caches` global.
     let global = worker::js_sys::global();
-    let has = worker::js_sys::Reflect::has(&global, &"caches".into()).unwrap_or(false);
-    has.then(Cache::default)
+    if !worker::js_sys::Reflect::has(&global, &"caches".into()).unwrap_or(false) {
+        return None;
+    }
+    Some(Cache::open(CACHE_NAME.into()).await)
+}
+
+fn bucket() -> Option<Bucket> {
+    crate::workers::env()?.bucket(crate::files::BINDING).ok()
+}
+
+/// The object holding when `tag` was last revalidated (`rusty::files` refuses `_rusty/` keys).
+fn tag_object(tag: &str) -> String {
+    format!("_rusty/cache-tags/{}", encode(tag))
 }
 
 fn kv() -> Option<KvStore> {
@@ -36,6 +54,12 @@ fn url(kind: &str, key: &str) -> String {
     } else {
         format!("{ORIGIN}/{kind}/")
     };
+    out.push_str(&encode(key));
+    out
+}
+
+fn encode(key: &str) -> String {
+    let mut out = String::new();
     for b in key.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
@@ -61,12 +85,14 @@ fn stored(body: Vec<u8>) -> Result<Response, String> {
 }
 
 pub(super) async fn get(key: &str) -> Option<Entry> {
-    let mut response = cache()?.get(url("e", key), true).await.ok()??;
+    let mut response = cache().await?.get(url("e", key), true).await.ok()??;
     Entry::decode(&response.bytes().await.ok()?)
 }
 
 pub(super) async fn put(entry: &Entry) -> Result<(), String> {
-    let Some(cache) = cache() else { return Ok(()) };
+    let Some(cache) = cache().await else {
+        return Ok(());
+    };
     cache
         .put(url("e", &entry.key), stored(entry.encode())?)
         .await
@@ -74,7 +100,7 @@ pub(super) async fn put(entry: &Entry) -> Result<(), String> {
 }
 
 pub(super) async fn remove(key: &str) {
-    if let Some(cache) = cache() {
+    if let Some(cache) = cache().await {
         let _ = cache.delete(url("e", key), true).await;
     }
 }
@@ -90,7 +116,11 @@ pub(super) async fn tag_get(tag: &str) -> Option<u64> {
             .parse()
             .ok();
     }
-    let mut response = cache()?.get(url("t", tag), true).await.ok()??;
+    if let Some(bucket) = bucket() {
+        let object = bucket.get(tag_object(tag)).execute().await.ok()??;
+        return object.body()?.text().await.ok()?.trim().parse().ok();
+    }
+    let mut response = cache().await?.get(url("t", tag), true).await.ok()??;
     response.text().await.ok()?.trim().parse().ok()
 }
 
@@ -103,7 +133,17 @@ pub(super) async fn tag_set(tag: &str, time: u64) -> Result<(), String> {
             .await
             .map_err(|e| e.to_string());
     }
-    let Some(cache) = cache() else { return Ok(()) };
+    if let Some(bucket) = bucket() {
+        return bucket
+            .put(tag_object(tag), time.to_string())
+            .execute()
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+    }
+    let Some(cache) = cache().await else {
+        return Ok(());
+    };
     cache
         .put(url("t", tag), stored(time.to_string().into_bytes())?)
         .await

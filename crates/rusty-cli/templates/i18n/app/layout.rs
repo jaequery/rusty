@@ -6,8 +6,8 @@ use rusty::prelude::*;
 /// are added by Rusty for each locale.
 pub fn metadata() -> Metadata {
     Metadata::new()
-        .title("{{name}}")
-        .title_template("%s · {{name}}")
+        .title("My site")
+        .title_template("%s · My site")
         .description("A Rusty app in English and French")
 }
 
@@ -32,9 +32,9 @@ pub fn layout(req: &Request, children: View) -> View {
                 <link rel="stylesheet" href="/_rusty/globals.css" />
             </head>
             <body class="grain min-h-screen bg-ink font-sans text-paper antialiased">
-                <Nav brand="{{name}}" links={links.clone()} />
+                <Nav brand="My site" links={links.clone()} />
                 {children}
-                <Footer brand="{{name}}" links={links} note="Messages live in messages/*.toml. Built with Rusty." />
+                <Footer brand="My site" links={links} note="Messages live in messages/*.toml. Built with Rusty." />
             </body>
         </html>
     }

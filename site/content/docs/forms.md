@@ -86,7 +86,14 @@ pub async fn avatar(req: &Request) -> Result<ActionResult> {
 
 A `FilePart` has `name()`, `filename()` (the last path component with control characters removed; still never a path), `content_type()` (what the client claims), `detected_type()` and `extension()` (from the file's first bytes: PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP), `bytes()` and `len()`. An empty file input sends no file.
 
-Rusty hands you the bytes; storing them is app code. Natively, write them under a directory you own: `std::fs::write(dir.join(&key), file.bytes())`. On Cloudflare Workers, put them in R2 (bind a bucket as `FILES` in `wrangler.jsonc`): `rusty::workers::env().unwrap().bucket("FILES")?.put(&key, file.bytes().to_vec()).execute().await?`, and serve them back through a route that checks who may read them.
+Store the bytes with `rusty::files`: an R2 bucket on Cloudflare Workers (bound as `FILES` in the `wrangler.jsonc` of a new app), a folder (`.rusty/files`, or `RUSTY_FILES`) natively. Choose the key yourself, never from the client's file name:
+
+```rust
+let kind = file.detected_type().ok_or_else(|| Error::bad_request("unknown file type"))?;
+rusty::files::put(&format!("photos/{id}"), file.bytes(), kind).await?;
+```
+
+There is no public URL. Serve files back through a `route.rs` that checks who may read them: `rusty::files::get(&key).await?` gives an `Option<StoredFile>`, and `file.into_response()` sends it with its type and `nosniff` (HTML and SVG as downloads).
 
 ## Limits
 

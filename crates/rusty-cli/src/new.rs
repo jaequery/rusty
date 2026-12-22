@@ -1,12 +1,18 @@
 //! `rusty new <name> [--template minimal|blog|api-sqlite|i18n]`.
 //!
+//! The project is ready for Fredrin hosting from its first commit: `wrangler.jsonc`, a git
+//! repository whose pre-commit hook keeps `deploy/` in sync, and `deploy/` itself, prebuilt
+//! for each template (`bundles.rs`). Nothing is compiled here. The project's name must not
+//! appear in what the Worker serves: the templates use neutral text in `app/`, `src/` (except
+//! the native `main.rs`) and `messages/`.
+//!
 //! `templates/minimal/` is the base every project starts from. Other templates are
 //! overlays: their files are written over the base (replacing files with the same
 //! path), and the base files they list in [`Template::drop`] are left out.
 
 use std::path::{Path, PathBuf};
 
-use crate::Result;
+use crate::{bundles, workers, Result};
 
 include!(concat!(env!("OUT_DIR"), "/templates.rs"));
 
@@ -110,6 +116,8 @@ fn output_name(rel: &str) -> String {
         "Cargo.toml.tmpl" => "Cargo.toml".into(),
         "gitignore" => ".gitignore".into(),
         "dockerignore" => ".dockerignore".into(),
+        "githooks/pre-commit" => ".githooks/pre-commit".into(),
+        "github/workflows/deploy-bundle.yml" => ".github/workflows/deploy-bundle.yml".into(),
         other => other.into(),
     }
 }
@@ -145,10 +153,23 @@ fn dev_profile(features: &[&str]) -> String {
 
 /// The `rusty` dependency of the template plus the dev-dependency `rusty test` uses
 /// (`features = ["test"]`, same source), and `rusty-build`.
-fn all_dependencies(features: &[&str]) -> (String, String, String) {
+pub fn all_dependencies(features: &[&str]) -> Dependencies {
     let (rusty, build) = dependencies(features);
     let (test, _) = dependencies(&["test"]);
     (rusty, build, test)
+}
+
+/// The arguments of `cargo install` that give CI this CLI (see [`dependencies`]): a project on
+/// path dependencies gets the upstream repository.
+fn install_args() -> String {
+    let git = |url: &str| format!("--git {url} rusty-cli");
+    if let Ok(url) = std::env::var("RUSTY_GIT") {
+        git(&url)
+    } else if path_dependencies() {
+        git("https://github.com/jaequery/rusty")
+    } else {
+        format!("rusty-cli --version {}", env!("CARGO_PKG_VERSION"))
+    }
 }
 
 /// How a generated project depends on Rusty. The `rusty` dependency enables the
@@ -201,6 +222,11 @@ fn dependencies(features: &[&str]) -> (String, String) {
     )
 }
 
+/// Whether projects made by this CLI depend on Rusty by path (see [`dependencies`]).
+pub fn path_dependencies() -> bool {
+    dependencies(&[]).0.contains("path = ")
+}
+
 fn crate_name(name: &str) -> Result<String> {
     let base = Path::new(name)
         .file_name()
@@ -215,30 +241,37 @@ fn crate_name(name: &str) -> Result<String> {
             "[RUSTY-E040] `{name}` is not a valid project name: start with a letter, then letters, digits, `-` or `_`"
         ));
     }
+    if ["rusty", "rusty-build", "rusty-macros"].contains(&base.to_lowercase().as_str()) {
+        return Err(format!(
+            "[RUSTY-E040] a project cannot be called `{base}`: it depends on a crate of that name"
+        ));
+    }
     Ok(base.to_lowercase())
 }
 
-/// Writes the template into `dir`, replacing placeholders.
-pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<PathBuf>> {
+/// The project's dependency lines: `rusty`, `rusty-build`, and `rusty` for the tests.
+pub type Dependencies = (String, String, String);
+
+/// The files of a project called `name`, by path, with every placeholder replaced.
+pub fn render(
+    template: &str,
+    name: &str,
+    dependencies: impl Fn(&[&str]) -> Dependencies,
+) -> Result<Vec<(String, Vec<u8>)>> {
     let files = template_files(template)?;
     let features = TEMPLATE_LIST
         .iter()
         .find(|t| t.name == template)
         .map(|t| t.features)
         .unwrap_or(&["workers"]);
-    let (rusty_dep, build_dep, test_dep) = all_dependencies(features);
+    let (rusty_dep, build_dep, test_dep) = dependencies(features);
     let dev_profile = dev_profile(features);
     let (tw_x64, tw_arm64) = (
         crate::tailwind::checksum("tailwindcss-linux-x64").unwrap_or_default(),
         crate::tailwind::checksum("tailwindcss-linux-arm64").unwrap_or_default(),
     );
-    let mut written = Vec::new();
+    let mut out = Vec::new();
     for (rel, bytes) in files {
-        let path = dir.join(output_name(rel));
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create {}: {e}", parent.display()))?;
-        }
         let is_text = !rel.ends_with(".woff2") && std::str::from_utf8(bytes).is_ok();
         let contents: Vec<u8> = if is_text {
             std::str::from_utf8(bytes)
@@ -251,6 +284,7 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
                 .replace("{{rusty_test_dep}}", &test_dep)
                 .replace("{{rusty_version}}", env!("CARGO_PKG_VERSION"))
                 .replace("{{template}}", template)
+                .replace("{{rusty_install}}", &install_args())
                 .replace("{{tailwind_version}}", crate::tailwind::VERSION)
                 .replace("{{tailwind_sha256_linux_x64}}", tw_x64)
                 .replace("{{tailwind_sha256_linux_arm64}}", tw_arm64)
@@ -267,10 +301,53 @@ pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<Path
         } else {
             bytes.to_vec()
         };
+        out.push((output_name(rel), contents));
+    }
+    Ok(out)
+}
+
+/// Writes the template into `dir`, replacing placeholders.
+pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<PathBuf>> {
+    let mut written = Vec::new();
+    for (rel, contents) in render(template, name, all_dependencies)? {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
         std::fs::write(&path, contents).map_err(|e| format!("write {}: {e}", path.display()))?;
+        #[cfg(unix)]
+        if path.starts_with(dir.join(".githooks")) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        }
         written.push(path);
     }
+    let config = dir.join("wrangler.jsonc");
+    std::fs::write(
+        &config,
+        workers::wrangler_config(&workers::worker_name(dir)),
+    )
+    .map_err(|e| format!("write {}: {e}", config.display()))?;
+    written.push(config);
     Ok(written)
+}
+
+/// A git repository with the project's hooks on, unless the project is inside one already
+/// (its configuration is not ours to change) or git is missing.
+fn init_git(dir: &Path) {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !git(&["rev-parse", "--git-dir"]) && git(&["init", "-q"]) {
+        git(&["config", "core.hooksPath", ".githooks"]);
+    }
 }
 
 pub fn run(name: &str, template: &str) -> Result {
@@ -297,10 +374,21 @@ pub fn run(name: &str, template: &str) -> Result {
         dir.display(),
         written.len()
     );
+    let ready = match bundles::install(&dir, template, &crate_name) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("rusty: warning: {e}\nrusty: warning: before the first push to Fredrin hosting, run `rusty build --target workers` in the project and commit deploy/");
+            false
+        }
+    };
+    init_git(&dir);
     println!();
     println!("  cd {name}");
     println!("  rusty dev        # http://localhost:3000, reloads on save");
     println!("  rusty docker     # the docker build / docker run commands");
+    if ready {
+        println!("  git add -A && git commit -m \"First commit\"   # then push: Fredrin hosting deploys it");
+    }
     println!();
     println!("Read AGENTS.md for the conventions. The first build compiles dependencies (about a minute).");
     Ok(())

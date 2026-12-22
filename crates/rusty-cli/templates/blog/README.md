@@ -15,3 +15,6 @@ Add a post: create `content/posts/my-post.md` with `title`, `date` and `descript
 `app/blog/[slug]/page.rs` lists every post in `generate_static_params()`, so each post is built ahead of
 time.
 `AGENTS.md` documents the conventions for coding agents (and for people).
+
+To deploy on Fredrin hosting, commit and push. The host has no Rust: it serves the prebuilt `deploy/`, which
+the pre-commit hook rebuilds (`rusty build --target workers`). `rusty doctor --hosting fredrin` checks the rest.

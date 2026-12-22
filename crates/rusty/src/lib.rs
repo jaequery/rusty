@@ -67,6 +67,8 @@ mod error;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod export;
 mod fiber;
+#[cfg(any(not(target_arch = "wasm32"), feature = "workers"))]
+pub mod files;
 pub mod form;
 mod hot;
 mod href;
@@ -79,6 +81,8 @@ mod markdown;
 mod metadata;
 mod middleware;
 mod nav;
+#[cfg(any(not(target_arch = "wasm32"), feature = "workers"))]
+pub mod rate_limit;
 mod reactive;
 mod reconcile;
 #[cfg(feature = "sessions")]

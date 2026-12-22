@@ -27,7 +27,8 @@
 //! `{"event":"build","ok":true,"kind":"rebuild"|"hot"|"bundle","ms":..,"timing":{..}}`
 //! (`timing`: `classify_ms`, `build_ms`, `restart_ms`, `patch_ms`, `first_byte_ms` as they
 //! apply; `templates` for a hot patch), `{"event":"build","ok":false,"diagnostics":[..]}`,
-//! `{"event":"css"}`, `{"event":"warning","diagnostics":[..]}` and `{"event":"stopping"}`.
+//! `{"event":"css"}`, `{"event":"bundling"}` then `{"event":"bundle","ok":..}` (`deploy/` rebuilt),
+//! `{"event":"warning","diagnostics":[..]}` and `{"event":"stopping"}`.
 
 use std::convert::Infallible;
 use std::net::{SocketAddr, TcpListener as StdListener, TcpStream};
@@ -47,7 +48,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use tokio::sync::broadcast;
 
 use crate::diag::{self, Diagnostic};
-use crate::{hot, islands, js, npm, project, tailwind, Result};
+use crate::{hot, islands, js, npm, project, tailwind, workers, Result};
 
 /// `--json`: print NDJSON events instead of messages.
 static JSON: AtomicBool = AtomicBool::new(false);
@@ -206,12 +207,39 @@ async fn dev(root: PathBuf, port: u16) -> Result {
         }
     });
 
+    // Keeps a committed deploy/ (the Worker bundle) in sync once editing pauses.
+    let mut bundle_due = bundle_deadline(&root);
+    let mut bundling: Option<tokio::process::Child> = None;
     let stop = stop_signal();
     tokio::pin!(stop);
     loop {
         let first = tokio::select! {
             _ = &mut stop => break,
             ev = async_rx.recv() => match ev { Some(ev) => ev, None => break },
+            _ = tokio::time::sleep_until(bundle_due.unwrap_or_else(tokio::time::Instant::now)), if bundle_due.is_some() && bundling.is_none() => {
+                bundle_due = None;
+                let broken = {
+                    let s = shared.status.lock().unwrap();
+                    s.error.is_some() || s.js_error.is_some()
+                };
+                if !broken {
+                    bundling = start_bundle(&root).await;
+                }
+                continue;
+            }
+            status = async { bundling.as_mut().expect("guarded").wait().await }, if bundling.is_some() => {
+                bundling = None;
+                let ok = status.is_ok_and(|s| s.success());
+                say(
+                    || if ok {
+                        "rusty dev: deploy/ is in sync; commit it with your changes".into()
+                    } else {
+                        "rusty dev: deploy/ could not be rebuilt; run `rusty build --target workers` to see why".into()
+                    },
+                    serde_json::json!({"event": "bundle", "ok": ok}),
+                );
+                continue;
+            }
         };
         let started = Instant::now();
         // Debounce: gather everything that arrives in the next 50 ms (an editor's save is
@@ -221,7 +249,19 @@ async fn dev(root: PathBuf, port: u16) -> Result {
         while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, async_rx.recv()).await {
             batch.push(ev);
         }
-        match classify(&root, &batch) {
+        let action = classify(&root, &batch);
+        // Any file the bundle is built from, CSS included (`classify` leaves that to Tailwind).
+        let written = |ev: &&notify::Event| {
+            matches!(
+                ev.kind,
+                EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(_)
+            )
+        };
+        let mut paths = batch.iter().filter(written).flat_map(|ev| &ev.paths);
+        if paths.any(|p| workers::is_source(&rel(&root, p)) || is_package_file(&rel(&root, p))) {
+            bundle_due = bundle_deadline(&root);
+        }
+        match action {
             Action::None => {}
             Action::Css => {
                 if JSON.load(Ordering::Relaxed) {
@@ -280,6 +320,52 @@ async fn dev(root: PathBuf, port: u16) -> Result {
         let _ = child.kill();
     }
     Ok(())
+}
+
+/// How long editing must pause before `deploy/` is rebuilt: it is a release build.
+const BUNDLE_IDLE: Duration = Duration::from_secs(30);
+
+/// When to rebuild `deploy/`, for a project that has one (`RUSTY_DEV_BUNDLE=0`: never).
+fn bundle_deadline(root: &Path) -> Option<tokio::time::Instant> {
+    let on = std::env::var("RUSTY_DEV_BUNDLE").map_or(true, |v| v != "0");
+    let has = root.join(workers::BUNDLE).join(workers::BUNDLE_MANIFEST);
+    (on && has.is_file()).then(|| tokio::time::Instant::now() + BUNDLE_IDLE)
+}
+
+/// Starts `rusty build --target workers` in the background when `deploy/` is out of date and
+/// nothing has to be installed for it. An edit meanwhile leaves the bundle marked stale, and
+/// the next pause rebuilds it. The build outlives `rusty dev`: it always ends consistent.
+async fn start_bundle(root: &Path) -> Option<tokio::process::Child> {
+    let dir = root.to_path_buf();
+    let needed = tokio::task::spawn_blocking(move || {
+        workers::bundle_state(&dir) != workers::BundleState::Fresh && workers::toolchain_ready(&dir)
+    });
+    if !needed.await.unwrap_or(false) {
+        return None;
+    }
+    say(
+        || {
+            "rusty dev: rebuilding deploy/ in the background (RUSTY_DEV_BUNDLE=0 turns this off)"
+                .into()
+        },
+        serde_json::json!({"event": "bundling"}),
+    );
+    let exe = std::env::current_exe().ok()?;
+    // Below the app and its rebuilds.
+    let mut cmd = if cfg!(unix) {
+        let mut cmd = tokio::process::Command::new("nice");
+        cmd.args(["-n", "15"]).arg(exe);
+        cmd
+    } else {
+        tokio::process::Command::new(exe)
+    };
+    cmd.args(["build", "--target", "workers"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()
 }
 
 /// Ctrl-C, or SIGTERM on Unix (so `kill <pid>` also stops the app and Tailwind).

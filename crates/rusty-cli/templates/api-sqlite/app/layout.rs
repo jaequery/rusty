@@ -2,11 +2,11 @@ use crate::components::{Footer, Link, Nav};
 use rusty::prelude::*;
 
 /// `<head>` defaults for every page. A page's `metadata()` overrides them; a
-/// title it sets becomes "Title · {{name}}" through the template.
+/// title it sets becomes "Title · My app" through the template.
 pub fn metadata() -> Metadata {
     Metadata::new()
-        .title("{{name}}")
-        .title_template("%s · {{name}}")
+        .title("My app")
+        .title_template("%s · My app")
         .description("A Rusty app with a SQLite API")
 }
 
@@ -28,9 +28,9 @@ pub fn layout(children: View) -> View {
                 <link rel="stylesheet" href="/_rusty/globals.css" />
             </head>
             <body class="grain min-h-screen bg-ink font-sans text-paper antialiased">
-                <Nav brand="{{name}}" links={links.clone()} />
+                <Nav brand="My app" links={links.clone()} />
                 {children}
-                <Footer brand="{{name}}" links={links} note="SQLite natively, Cloudflare D1 on Workers. Schema in migrations/." />
+                <Footer brand="My app" links={links} note="SQLite natively, Cloudflare D1 on Workers. Schema in migrations/." />
             </body>
         </html>
     }

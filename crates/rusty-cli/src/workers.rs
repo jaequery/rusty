@@ -60,7 +60,14 @@ const PREBUILT_MARKER: &str = ".rusty/workers/prebuilt";
 
 /// Builds the Worker. Returns the project root.
 pub fn build() -> Result<PathBuf> {
-    let root = project::root()?;
+    build_in(&project::root()?)
+}
+
+/// [`build`] for the project in `root`.
+pub fn build_in(root: &Path) -> Result<PathBuf> {
+    let root = root.to_path_buf();
+    // `rusty dev`, the pre-commit hook and a person may all refresh deploy/: one at a time.
+    let _lock = lock(&root);
     let marker = root.join(PREBUILT_MARKER);
     if std::env::var(PREBUILT_ENV).is_ok_and(|v| v == "1")
         && std::fs::remove_file(&marker).is_ok()
@@ -76,6 +83,7 @@ pub fn build() -> Result<PathBuf> {
         );
     }
 
+    let program = ensure_toolchain(&root)?;
     tailwind::build(&root, true)?;
     println!("rusty: built {} (minified)", tailwind::OUTPUT);
 
@@ -114,16 +122,13 @@ pub fn build() -> Result<PathBuf> {
             ))
         }
     };
-    // A new app has no Cargo.lock until cargo first runs: make it now, so the build id
-    // (compiled in) and the bundle's source hash see the same files on every build.
-    if !root.join("Cargo.lock").exists() {
-        let _ = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-            .arg("generate-lockfile")
-            .current_dir(&root)
-            .status();
-    }
+    // Cargo.lock as this build leaves it (a new app has none, a new dependency is not in it
+    // yet), so the build id and the source hash below see the files the Worker is built from.
+    sync_cargo_lock(&root);
     let id = build_id(&root);
-    worker_build(&root, &islands_env, &js_env, &id)?;
+    // Taken before compiling: when a file changes meanwhile, the bundle must read as stale.
+    let source = source_hash(&root);
+    worker_build(&root, &program, &islands_env, &js_env, &id)?;
     copy_assets(&root)?;
     let wasm = root.join(OUT_DIR).join("build/index_bg.wasm");
     let size = std::fs::metadata(&wasm).map(|m| m.len()).unwrap_or(0);
@@ -131,8 +136,12 @@ pub fn build() -> Result<PathBuf> {
         "rusty: built {MAIN} ({} KiB of wasm) and {ASSETS}/",
         size / 1024
     );
-    let files = write_bundle(&root, &id)?;
+    let files = write_bundle(&root, &id, &source)?;
     println!("rusty: wrote {BUNDLE}/ ({files} files; commit it: Fredrin hosting deploys it with `npm run build`, no Rust)");
+    if source_hash(&root) != source {
+        eprintln!("rusty: warning: [RUSTY-E108] a source file changed while the Worker was compiling, so {BUNDLE}/ is already out of date: run the build again");
+    }
+    crate::hosting::check_size(&root)?;
     if sync_dist(&root)? {
         println!("rusty: copied {BUNDLE}/ to {DIST}/ (what wrangler.jsonc serves)");
     } else {
@@ -150,19 +159,180 @@ pub fn build() -> Result<PathBuf> {
         let name = worker_name(&root);
         std::fs::write(&config, wrangler_config(&name))
             .map_err(|e| format!("write {}: {e}", config.display()))?;
-        println!("rusty: wrote wrangler.jsonc (Worker `{name}`, D1 bound as DB)");
+        println!("rusty: wrote wrangler.jsonc (Worker `{name}`, D1 bound as DB, R2 as FILES)");
     }
     println!("rusty: run it locally with `rusty preview --target workers`");
     Ok(root)
 }
 
-fn worker_build(root: &Path, islands: &str, js: &str, build_id: &str) -> Result {
-    let program = std::env::var("RUSTY_WORKER_BUILD").unwrap_or_else(|_| "worker-build".into());
+/// Held while a bundle is built: an exclusive SQLite transaction on `.rusty/bundle.lock`,
+/// which every platform releases when the process ends. `None` when it cannot be taken
+/// (the build goes on: the lock only orders builds).
+fn lock(root: &Path) -> Option<rusqlite::Connection> {
+    std::fs::create_dir_all(root.join(".rusty")).ok()?;
+    let db = rusqlite::Connection::open(root.join(".rusty/bundle.lock")).ok()?;
+    if db.execute_batch("BEGIN EXCLUSIVE").is_ok() {
+        return Some(db);
+    }
+    eprintln!("rusty: waiting for another build of {BUNDLE}/ to finish");
+    db.busy_timeout(std::time::Duration::from_secs(900)).ok()?;
+    db.execute_batch("BEGIN EXCLUSIVE").ok()?;
+    Some(db)
+}
+
+/// Lets cargo write what is missing from Cargo.lock (never upgrading what is there).
+fn sync_cargo_lock(root: &Path) {
+    let _ = project::cargo_command()
+        .args(["metadata", "--format-version", "1"])
+        .current_dir(root)
+        .stdout(std::process::Stdio::null())
+        .status();
+}
+
+/// Whether the wasm32 standard library is installed for the project's toolchain.
+fn has_wasm_target(root: &Path) -> bool {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    Command::new(rustc)
+        .current_dir(root)
+        .args(["--print", "target-libdir", "--target", islands::TARGET])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success()
+                && std::fs::read_dir(String::from_utf8_lossy(&out.stdout).trim())
+                    .is_ok_and(|mut dir| dir.next().is_some())
+        })
+}
+
+/// Where [`ensure_toolchain`] installs the pinned worker-build.
+fn cached_worker_build() -> Option<PathBuf> {
+    let dir = tailwind::cache_dir().ok()?;
+    Some(dir.join(format!("worker-build-{WORKER_BUILD_VERSION}")))
+}
+
+/// The worker-build to run, if there is one: `RUSTY_WORKER_BUILD`, PATH, then the cache.
+fn find_worker_build() -> Option<String> {
+    if let Ok(program) = std::env::var("RUSTY_WORKER_BUILD") {
+        return Some(program);
+    }
+    let cached = || {
+        let name = format!("worker-build{}", std::env::consts::EXE_SUFFIX);
+        Some(cached_worker_build()?.join("bin").join(name)).filter(|p| p.is_file())
+    };
+    on_path("worker-build")
+        .or_else(cached)
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Whether a Worker can be built without installing anything (what `rusty dev` requires
+/// before it refreshes `deploy/` on its own).
+pub fn toolchain_ready(root: &Path) -> bool {
+    has_wasm_target(root) && find_worker_build().is_some()
+}
+
+/// Installs what a Worker build needs and is missing: the wasm32 target (rustup) and the
+/// pinned worker-build (into the per-user cache). Returns the worker-build to run.
+fn ensure_toolchain(root: &Path) -> Result<String> {
+    if !has_wasm_target(root) {
+        eprintln!("rusty: installing the {} target", islands::TARGET);
+        let _ = Command::new("rustup")
+            .args(["target", "add", islands::TARGET])
+            .current_dir(root)
+            .stdout(std::process::Stdio::null())
+            .status();
+        if !has_wasm_target(root) {
+            return Err(format!(
+                "[RUSTY-E081] the {0} target is not installed: run `rustup target add {0}`",
+                islands::TARGET
+            ));
+        }
+    }
+    if let Some(program) = find_worker_build() {
+        return Ok(program);
+    }
+    let install = format!("cargo install worker-build --version {WORKER_BUILD_VERSION} --locked");
+    if let Some(dir) = cached_worker_build() {
+        eprintln!("rusty: installing worker-build {WORKER_BUILD_VERSION} (once per machine, a few minutes)");
+        let _ = project::cargo_command()
+            .args(["install", "worker-build", "--version"])
+            .args([WORKER_BUILD_VERSION, "--locked", "--quiet", "--root"])
+            .arg(&dir)
+            // Not the project's target directory or toolchain settings.
+            .current_dir(std::env::temp_dir())
+            .env_remove("CARGO_TARGET_DIR")
+            .stdout(std::process::Stdio::null())
+            .status();
+    }
+    find_worker_build().ok_or_else(|| {
+        format!("[RUSTY-E081] worker-build could not be installed (errors above): run `{install}`, or set RUSTY_WORKER_BUILD")
+    })
+}
+
+/// What `deploy/` holds, compared with the sources (the check `npm run build` makes).
+#[derive(Debug, PartialEq, Eq)]
+pub enum BundleState {
+    Missing(String),
+    Stale,
+    Fresh,
+}
+
+pub fn bundle_state(root: &Path) -> BundleState {
+    let bundle = root.join(BUNDLE);
+    let Some(manifest) = std::fs::read_to_string(bundle.join(BUNDLE_MANIFEST))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+    else {
+        return BundleState::Missing(format!("{BUNDLE}/{BUNDLE_MANIFEST} is missing"));
+    };
+    let files = manifest["files"].as_array().cloned().unwrap_or_default();
+    if let Some(gone) = files
+        .iter()
+        .filter_map(|f| f.as_str())
+        .find(|f| !bundle.join(f).is_file())
+    {
+        return BundleState::Missing(format!("{BUNDLE}/{gone} is missing"));
+    }
+    let npm_ok = match manifest["npm"].as_str() {
+        Some(npm) => npm == npm_hash(root),
+        None => true,
+    };
+    if npm_ok && manifest["source"].as_str() == Some(source_hash(root).as_str()) {
+        BundleState::Fresh
+    } else {
+        BundleState::Stale
+    }
+}
+
+/// Rebuilds a committed `deploy/` that no longer matches the sources, in a process of its own
+/// with its output on stderr. `Ok(false)`: nothing to do (no bundle, or an up-to-date one).
+pub fn refresh(root: &Path) -> Result<bool> {
+    if !root.join(BUNDLE).join(BUNDLE_MANIFEST).is_file()
+        || bundle_state(root) == BundleState::Fresh
+    {
+        return Ok(false);
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let status = Command::new(exe)
+        .args(["build", "--target", "workers"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::io::stderr())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(true)
+    } else {
+        Err(format!(
+            "[RUSTY-E108] {BUNDLE}/ is out of date and could not be rebuilt (errors above)"
+        ))
+    }
+}
+
+fn worker_build(root: &Path, program: &str, islands: &str, js: &str, build_id: &str) -> Result {
     let out = format!("{OUT_DIR}/build");
     println!("rusty: compiling to wasm32 with {program} (release)");
     // The images in public/ and their resized copies (served as static assets).
     let images = crate::project::prepare_images(root, true);
-    let status = Command::new(&program)
+    let status = Command::new(program)
         .args(["--release", "--out-dir", &out])
         .env("RUSTY_IMAGES", images)
         // Namespaces the page cache (Cache API keys): a new build never serves pages
@@ -253,11 +423,13 @@ fn copy_assets(root: &Path) -> Result {
 }
 
 /// Writes [`BUNDLE`]: the Worker files worker-build made (`worker/`), the static assets
-/// (`assets/`) and `rusty-bundle.json` (format, CLI version, [`source_hash`], the [`build_id`] compiled in,
+/// (`assets/`) and `rusty-bundle.json` (format, CLI version, [`source_hash`], [`npm_hash`], the [`build_id`] compiled in,
 /// every file). No absolute paths, and the same sources give the same bundle. Returns the
 /// number of files.
-fn write_bundle(root: &Path, build_id: &str) -> Result<usize> {
+fn write_bundle(root: &Path, build_id: &str, source: &str) -> Result<usize> {
     let bundle = root.join(BUNDLE);
+    // First: an interrupted copy must not leave a manifest describing other files.
+    let _ = std::fs::remove_file(bundle.join(BUNDLE_MANIFEST));
     for sub in ["worker", "assets"] {
         let dir = bundle.join(sub);
         if dir.exists() {
@@ -296,7 +468,8 @@ fn write_bundle(root: &Path, build_id: &str) -> Result<usize> {
     let manifest = serde_json::json!({
         "format": BUNDLE_FORMAT,
         "rusty": env!("CARGO_PKG_VERSION"),
-        "source": source_hash(root),
+        "source": source,
+        "npm": npm_hash(root),
         "build_id": build_id,
         "main": "worker/index.js",
         "assets": "assets",
@@ -377,6 +550,14 @@ fn rel_path(base: &Path, path: &Path) -> String {
         .join("/")
 }
 
+/// Whether [`source_hash`] reads `rel` (a `/`-separated path in the project).
+pub fn is_source(rel: &str) -> bool {
+    SOURCE_FILES.contains(&rel)
+        || rel
+            .split_once('/')
+            .is_some_and(|(dir, _)| SOURCE_DIRS.contains(&dir))
+}
+
 /// The sources a Worker bundle is built from, hashed the same way on every platform and
 /// by `scripts/hosting-build.mjs` (which refuses a bundle whose hash differs, `RUSTY-E108`):
 /// [`SOURCE_FILES`] plus every file under [`SOURCE_DIRS`], skipping dotfiles, sorted by
@@ -384,7 +565,6 @@ fn rel_path(base: &Path, path: &Path) -> String {
 /// the byte length (decimal), a NUL and the contents with CRLF read as LF (so a Windows
 /// checkout hashes like a Linux one). The first 16 bytes, in hex.
 pub fn source_hash(root: &Path) -> String {
-    use sha2::{Digest, Sha256};
     fn hidden(path: &Path) -> bool {
         path.file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with('.'))
@@ -416,11 +596,23 @@ pub fn source_hash(root: &Path) -> String {
     let mut files: Vec<(String, PathBuf)> =
         files.into_iter().map(|p| (rel_path(root, &p), p)).collect();
     files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    hash_paths(files)
+}
+
+/// See [`source_hash`]. Files that cannot be read are left out.
+fn hash_paths(files: impl IntoIterator<Item = (String, PathBuf)>) -> String {
+    hash_files(
+        files
+            .into_iter()
+            .filter_map(|(rel, path)| Some((rel, std::fs::read(path).ok()?))),
+    )
+}
+
+/// The hash of `files` in the order given, as [`source_hash`] describes.
+pub fn hash_files(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> String {
+    use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    for (rel, path) in files {
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
+    for (rel, bytes) in files {
         let bytes = lf(&bytes);
         hash.update(rel.as_bytes());
         hash.update([0]);
@@ -432,6 +624,30 @@ pub fn source_hash(root: &Path) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The npm lockfiles the `js/` bundles were installed from, hashed like [`source_hash`] (its
+/// own field, so bundles stay readable by the `hosting-build.mjs` of older projects).
+pub fn npm_hash(root: &Path) -> String {
+    hash_paths(
+        lockfiles()
+            .into_iter()
+            .map(|name| (name.to_string(), root.join(name))),
+    )
+}
+
+fn lockfiles() -> Vec<&'static str> {
+    let mut locks: Vec<&str> = crate::npm::Manager::ALL
+        .iter()
+        .map(|m| m.lockfile())
+        .collect();
+    locks.sort_unstable();
+    locks
+}
+
+/// Whether a bundle depends on `rel`: [`source_hash`] or [`npm_hash`] reads it.
+pub fn is_input(rel: &str) -> bool {
+    is_source(rel) || lockfiles().contains(&rel)
 }
 
 /// `bytes` with every CRLF replaced by LF.
@@ -449,7 +665,7 @@ fn lf(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result {
+pub fn copy_dir(from: &Path, to: &Path) -> Result {
     for entry in std::fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
@@ -466,7 +682,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result {
 }
 
 /// The package name from Cargo.toml, as a valid Worker name.
-fn worker_name(root: &Path) -> String {
+pub fn worker_name(root: &Path) -> String {
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
     let mut in_package = false;
     for line in manifest.lines() {
@@ -545,12 +761,12 @@ pub fn build_id(root: &Path) -> String {
 }
 
 /// A new `wrangler.jsonc`: the Worker and its static assets from `dist/` (the committed
-/// `deploy/` bundle, copied by `npm run build`) and the D1 database bound as `DB`. No
+/// `deploy/` bundle, copied by `npm run build`), D1 bound as `DB` and R2 as `FILES`. No
 /// `build.command`: Fredrin hosting builds with JavaScript only, so the Rust build runs
 /// ahead of time (`rusty build --target workers`).
 pub fn wrangler_config(name: &str) -> String {
     format!(
-        r#"// Cloudflare Workers config for this Rusty app, written by `rusty build --target workers`.
+        r#"// Cloudflare Workers config for this Rusty app, written by `rusty new`.
 // rusty never overwrites it: edit freely (rate limits, R2, vars). See AGENTS.md.
 //
 // No Rust build here: `rusty build --target workers` writes the deploy bundle (deploy/,
@@ -573,10 +789,13 @@ pub fn wrangler_config(name: &str) -> String {
       "database_name": "{name}",
       "migrations_dir": "migrations"
     }}
-  ]
-  // Optional: page-cache revalidations (rusty::cache::revalidate_path/_tag) are kept in the
-  // Cache API, per location. To share them across every location, bind a KV namespace:
-  // "kv_namespaces": [{{ "binding": "RUSTY_CACHE", "id": "<namespace id>" }}]
+  ],
+  // Uploads and other files (`rusty::files`, env.FILES), and page-cache revalidations shared by
+  // every location. The name is a label: Fredrin hosting binds a private bucket of its own.
+  "r2_buckets": [{{ "binding": "FILES", "bucket_name": "{name}-files" }}]
+  // Optional: rate limits, checked with `rusty::rate_limit::per_visitor(req, "RATE_LIMITER")`.
+  // `period` is 10 or 60 seconds. Put it after a comma above:
+  // "ratelimits": [{{ "name": "RATE_LIMITER", "namespace_id": "1001", "simple": {{ "limit": 20, "period": 60 }} }}]
 }}
 "#
     )

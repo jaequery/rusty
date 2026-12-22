@@ -1,0 +1,21 @@
+{
+  "assets": "assets",
+  "build_id": "82050f85ef1638e8",
+  "files": [
+    "assets/AGENTS.md",
+    "assets/_rusty/globals.css",
+    "assets/favicon.svg",
+    "assets/fonts/Inter-OFL.txt",
+    "assets/fonts/JetBrainsMono-OFL.txt",
+    "assets/fonts/inter-latin.woff2",
+    "assets/fonts/jetbrains-mono-latin.woff2",
+    "worker/index.js",
+    "worker/index_bg.wasm",
+    "worker/worker/shim.mjs"
+  ],
+  "format": 1,
+  "main": "worker/index.js",
+  "npm": "897830f4ffb994e17b8c49f338365436",
+  "rusty": "0.1.0",
+  "source": "c5ee100a01f998017376307e731a1a05"
+}

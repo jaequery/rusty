@@ -351,7 +351,8 @@ utilities, and fill it with the person's own content.
    - `export::render` renders every target in memory (`Site { pages, files, problems }`; `Content::Copy` for
      `public/`, `.rusty/{globals.css,islands,js}` and `AGENTS.md`, written last like the native server's
      precedence); `export::export` writes only when there is no problem (`RUSTY-E121` structural or a
-     visitor read, `RUSTY-E122` bad param sets, `RUSTY-E123` non-200, `RUSTY-E124` unsafe or unwritable `--out`).
+     visitor read, `RUSTY-E122` bad param sets, `RUSTY-E123` non-200, `RUSTY-E124` unsafe or unwritable `--out`, `RUSTY-E125` a route's file also written by
+     another route or a `public/`/framework file; files no route renders keep the server's precedence).
 
 17. Test kit (`crates/rusty/src/test/`, feature `test`, `cfg(not(wasm32))`; `crates/rusty-cli/src/test.rs`):
    - `rusty::test::app(app())` → `TestApp`; requests (`TestRequest`, `IntoFuture`) go through

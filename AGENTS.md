@@ -97,6 +97,10 @@ fixtures/app/       a small Rusty app exercising routing, layouts and handlers (
 scripts/check-templates.sh   CI: `rusty new` every template, build, `rusty test --json` (its tests/app.rs), serve,
                              GET / = 200 plus per-template checks (i18n: `/` English, `/fr` French, the switcher
                              links, cookie/Accept-Language)
+.github/workflows/release.yml   on a tag `v<version>`: the static musl `rusty` + SHA-256, run on Debian 12 and Ubuntu
+                             22.04, smoke-tested, then published; without a tag (by hand, or a PR that changes the
+                             version or the release files) a dry run. scripts/release-check-tag.sh: the tag is the workspace version;
+                             scripts/release-smoke.sh: new, commit, clone, Worker build in a clean container
 scripts/export-site.sh       `rusty build --static` of site/ into site/dist/ (committed): what Fredrin hosting serves
 bench/              Rusty vs Next.js on the same five pages (bench/rusty: own [workspace]; bench/next: pinned
                     Next.js); bench/run.sh → bench/results/latest.{json,md}, shown on /docs/benchmarks.
@@ -457,9 +461,13 @@ release `0.2.0`:
    update both `Cargo.lock` files.
 2. `cargo run -p rusty-cli -- template-bundles` (the prebuilt bundles record the version), then the checks under
    "Rules" and `scripts/check-templates.sh`.
-3. Commit it all as `release: v0.2.0`, merge it, and tag that commit on `main`: `git tag v0.2.0 && git push origin
-   v0.2.0`. Never move a tag: apps pin it.
-4. Repeat 1 and 2 with the next `-dev` version (`0.3.0-dev`) and merge that.
+3. Commit it all as `release: v0.2.0` and open a pull request. It changes the version, so the `release` workflow
+   dry-runs on it: the CLI, its checksum and the smoke test, with a local stand-in for the tag. Merge when it passes.
+4. Tag that commit on `main`: `git tag v0.2.0 && git push origin v0.2.0`. Never move a tag: apps pin it. The
+   `release` workflow (`.github/workflows/release.yml`) checks the tag, builds `rusty-linux-x64` (static musl) and
+   its `.sha256`, tests both and only then publishes the release. When it fails nothing is public: re-run it, or fix
+   the cause and release the next patch version. The asset names are documented: do not rename them.
+5. Repeat 1 and 2 with the next `-dev` version (`0.3.0-dev`) and merge that.
 
 ## Rules
 
@@ -490,7 +498,8 @@ release `0.2.0`:
   `FromRequest`, `$OUT_DIR/rusty_routes.txt`, `RUSTY_ROUTES_TABLE`),
   i18n (`rusty.toml` `[i18n]`, `messages/<locale>.toml`, `t!`, `I18n`, `Request::locale`, `Href::locale`,
   the `rusty-locale` cookie, `/{locale}/…` URLs, `href!(.., locale =)`, the `i18n` key of routes.json),
-  the dependency lines `rusty new` writes, the `v<version>` tags and `RUSTY_CLI_VERSION`,
+  the dependency lines `rusty new` writes, the `v<version>` tags, the release assets `rusty-linux-x64` and
+  `rusty-linux-x64.sha256`, and `RUSTY_CLI_VERSION`,
   hosting (`rusty::files` and its key rules, the `FILES` binding and its `_rusty/` prefix, `rusty::rate_limit`,
   `deploy/rusty-bundle.json`, `rusty doctor --hosting fredrin` check names),
   middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,

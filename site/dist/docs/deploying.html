@@ -60,6 +60,36 @@ npm run build &amp;&amp; npx wrangler deploy --dry-run    # what the host does, 
 </tbody></table>
 <p>A <code>wrangler.jsonc</code> written by an older <code>rusty</code> (<code>main</code> in <code>.rusty/workers/</code>, <code>build.command</code> = <code>rusty build --target workers</code>) needs the Rust toolchain on the builder. <code>rusty</code> never rewrites it; <code>rusty build --target workers</code> prints what to change: <code>main</code> to <code>dist/worker/index.js</code>, <code>assets.directory</code> to <code>dist/assets</code>, remove <code>build</code>, and add <code>"build": "node scripts/hosting-build.mjs"</code> to <code>package.json</code> (copy the script from a new <code>rusty new</code> app).</p>
 <p>Name your own login cookies <code>__Host-…</code> too (<code>Secure</code>, <code>Path=/</code>, no <code>Domain</code>): apps share the hosting domain.</p>
+<h2 id="building-on-a-host-with-rust">Building on a host with Rust</h2>
+<p>There are two ways to build for Workers, with the same command. Which one applies depends only on whether the host has Rust:</p>
+<table><thead><tr><th></th><th>The host has no Rust</th><th>The host compiles the app</th></tr></thead><tbody>
+<tr><td>Example</td><td><a href="#fredrin-hosting">Fredrin hosting</a></td><td>your own CI or build server</td></tr>
+<tr><td>You commit</td><td>the sources and <code>deploy/</code>, the Worker built from them</td><td>the sources</td></tr>
+<tr><td>The host runs</td><td><code>npm run build</code>: checks <code>deploy/</code> and copies it to <code>dist/</code></td><td><code>rusty build --target workers</code>: compiles, then writes <code>deploy/</code> and <code>dist/</code></td></tr>
+</tbody></table>
+<p>A host that compiles needs Rust and a C linker (<code>gcc</code>), the wasm32 target, <code>worker-build</code> 0.9.0 and Node.js 22+, and the <code>rusty</code> command of exactly the app's version. On Linux x64, in a clone of the app:</p>
+<pre><code class="language-sh"># Once per machine (or in its image)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+. "$HOME/.cargo/env"
+rustup target add wasm32-unknown-unknown
+cargo install worker-build --version 0.9.0 --locked
+
+# The `rusty` command of the version Cargo.toml names (a `tag`; for a `rev`, compile it: see below)
+version=$(sed -n 's/^rusty-build = .*tag = "\([^"]*\)".*/\1/p' Cargo.toml)
+curl -fLO --output-dir /tmp "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64"
+curl -fLO --output-dir /tmp "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64.sha256"
+(cd /tmp &amp;&amp; sha256sum -c rusty-linux-x64.sha256) \
+  &amp;&amp; install -D -m 755 /tmp/rusty-linux-x64 ~/.local/bin/rusty
+export PATH="$HOME/.local/bin:$PATH"
+
+rusty build --target workers              # dist/: the Worker and its static files
+npx wrangler@4.176.0 deploy               # reads wrangler.jsonc
+</code></pre>
+<p><code>rusty</code> also installs the target and <code>worker-build</code> itself when they are missing; installing them once per machine keeps that out of every build. On another platform, <a href="/docs/getting-started#install-the-cli">compile the command</a> instead of downloading it.</p>
+<p>An app made by a <code>-dev</code> command names a <code>rev</code>, which has no download: use <code>cargo install --locked --git https://github.com/jaequery/rusty --rev &lt;commit&gt; rusty-cli</code>.</p>
+<p>Fredrin hosting also prepares what the Worker uses. On your own Cloudflare account that is up to you: give wrangler credentials (<code>CLOUDFLARE_API_TOKEN</code>), create the D1 database and R2 bucket that <code>wrangler.jsonc</code> binds and add the <code>database_id</code>, run <code>npx wrangler@4.176.0 d1 migrations apply DB --remote</code> before each deploy that has new <code>migrations/</code>, and set <code>RUSTY_SECRET</code> once with <code>npx wrangler@4.176.0 secret put RUSTY_SECRET</code> if the app has forms or sessions.</p>
+<p>Keep committing <code>deploy/</code> in such a project too: its pre-commit hook and workflow expect it, and the build on the host just overwrites it.</p>
+<p><strong>Keep the <code>Dockerfile</code> until a deploy without it has worked.</strong> It builds the native server, not the Worker, and a host may be using it today. Delete it only after the app is live from one of the two ways above.</p>
 <h2 id="native-server-and-docker">Native server and Docker</h2>
 <pre><code class="language-sh">rusty build                    # minified CSS + cargo build --release, then prerenders cached pages
 rusty start --port 3000        # runs the release build from the project root
@@ -74,4 +104,56 @@ docker run --rm -p 3000:3000 my-app           # -v my-app-data:/app/data keeps a
 <p>The image caches dependencies with cargo-chef, builds the CSS with the same pinned Tailwind as <code>rusty build</code> (checksum-verified), and runs on <code>gcr.io/distroless/cc-debian12:nonroot</code> as a non-root user. Its <code>HEALTHCHECK</code> runs <code>/app/server --healthcheck</code>, and apps using <code>rusty::db</code> apply <code>migrations/</code> when the container starts. Islands are not compiled to WebAssembly in the image yet; they render as static HTML there.</p>
 <h2 id="static-files">Static files</h2>
 <p><code>rusty build --static</code> writes every page (and every param set from <code>generate_static_params</code>), its Markdown twin, <code>404.html</code>, <code>public/</code> and the built assets to <code>dist/</code>. Upload that folder to any static host: Cloudflare Workers static assets, Netlify, S3, GitHub Pages (with <code>--trailing-slash</code>). Routes that need a server (Server Actions, non-<code>GET</code> API routes, pages that read cookies) make it fail with <code>RUSTY-E121</code>, listed one by one. See <a href="/docs/static-export">Static generation</a>.</p>
-</article><nav aria-label="Next and previous" class="mt-16 grid max-w-[46rem] gap-4 border-t border-line pt-8 sm:grid-cols-2"><a href="/docs/static-export" class="group rounded-md border border-line p-5 hover:border-paper/40"><div class="font-mono text-[10px] tracking-[0.2em] text-faint uppercase">← Previous</div><div class="mt-2 text-paper group-hover:text-accent">Static generation</div></a><a href="/docs/agent-tooling" class="group rounded-md border border-line p-5 text-right hover:border-paper/40"><div class="font-mono text-[10px] tracking-[0.2em] text-faint uppercase">Next →</div><div class="mt-2 text-paper group-hover:text-accent">Agent tooling</div></a></nav></main><aside class="hidden xl:block"><div class="sticky top-8 font-mono text-[12px]"><div class="mb-3 text-[10px] tracking-[0.2em] text-faint uppercase">On this page</div><ul class="flex flex-col gap-2"><li><a href="#cloudflare-workers" class="text-muted hover:text-paper">Cloudflare Workers</a></li><li><a href="#fredrin-hosting" class="text-muted hover:text-paper">Fredrin hosting</a></li><li><a href="#native-server-and-docker" class="text-muted hover:text-paper">Native server and Docker</a></li><li><a href="#static-files" class="text-muted hover:text-paper">Static files</a></li></ul><div class="mt-8 rounded border border-line p-3 leading-relaxed text-faint">Agents: request this page with <span class="text-accent">Accept: text/markdown</span>.</div></div></aside></div><!--/rusty-layout:app/docs/layout.rs:b9dd418655c6686b--></div></div><!--/rusty-layout:app/layout.rs:6fce0f3dd58a2d5c--><footer class="mt-32 border-t border-line pt-12 pb-16"><div class="grid gap-12 desk:grid-cols-[1.2fr_1fr_1fr_1fr]"><div><a href="/" class="flex items-center gap-2.5 text-xl text-paper"><span class="block size-3.5 rotate-45 border-[1.5px] border-accent"></span>rusty</a><p class="mt-4 max-w-[17rem] text-[14px] leading-relaxed text-muted">A Next.js-style web framework written in Rust, built for AI coding agents. This site is a Rusty app.</p></div><div><div class="mb-4 font-mono text-[10px] tracking-[0.2em] text-faint uppercase">Docs</div><ul class="flex flex-col gap-2.5 text-[14px] text-paper/85"><li><a href="/docs/getting-started" class="hover:text-accent">Getting started</a></li><li><a href="/docs/routing" class="hover:text-accent">Routing</a></li><li><a href="/docs/view" class="hover:text-accent">view! and components</a></li><li><a href="/docs/data-loading" class="hover:text-accent">Data loading</a></li><li><a href="/docs/metadata" class="hover:text-accent">Metadata</a></li><li><a href="/docs/streaming" class="hover:text-accent">Streaming</a></li></ul></div><div><div class="mb-4 font-mono text-[10px] tracking-[0.2em] text-faint uppercase">Build and ship</div><ul class="flex flex-col gap-2.5 text-[14px] text-paper/85"><li><a href="/docs/caching" class="hover:text-accent">Caching</a></li><li><a href="/docs/cookies-and-sessions" class="hover:text-accent">Cookies and sessions</a></li><li><a href="/docs/middleware" class="hover:text-accent">Middleware</a></li><li><a href="/docs/i18n" class="hover:text-accent">Internationalization</a></li><li><a href="/docs/forms" class="hover:text-accent">Forms and Server Actions</a></li></ul></div><div><div class="mb-4 font-mono text-[10px] tracking-[0.2em] text-faint uppercase">For agents</div><ul class="flex flex-col gap-2.5 text-[14px] text-paper/85"><li><a href="/llms.txt" class="font-mono text-[12.5px] text-accent hover:text-paper">/llms.txt</a><span class="block text-[12.5px] text-faint">every doc, as an index</span></li><li><a href="/docs/agent-tooling" class="font-mono text-[12.5px] text-accent hover:text-paper">/docs/agent-tooling</a><span class="block text-[12.5px] text-faint">AGENTS.md, routes.json, doctor</span></li><li><a href="/docs/error-index" class="font-mono text-[12.5px] text-accent hover:text-paper">/docs/error-index</a><span class="block text-[12.5px] text-faint">every RUSTY-* code</span></li></ul></div></div><div class="mt-14 flex flex-wrap justify-between gap-4 font-mono text-[10px] tracking-[0.2em] text-faint uppercase"><span>MIT or Apache-2.0</span><span>Rendered on the server · client navigation in 4 KB of JS</span></div></footer></div><script type="module" src="/_rusty/nav.js?v=edbd9ed47c001c32" data-rusty-nav></script></body></html>
+<h2 id="upgrading-an-app">Upgrading an app</h2>
+<p>The app names its version of Rusty in <code>Cargo.toml</code> and <code>Cargo.lock</code>; the command must be the same version. Commit first, so that <code>git diff</code> shows what each step changed.</p>
+<ol>
+<li>
+<p><strong>Point <code>Cargo.toml</code> at the release.</strong> Replace what <code>rusty</code> (also under <code>[dev-dependencies]</code>) and <code>rusty-build</code> have now (<code>path = "..."</code>, a crates.io <code>version = "..."</code> or bare <code>"0.1.0"</code>, a <code>git</code> without <code>tag</code>, or an older <code>tag</code>) and keep the <code>features</code>:</p>
+<pre><code class="language-toml">[dependencies]
+rusty = { git = "https://github.com/jaequery/rusty", tag = "v0.2.0", features = ["workers", "og"] }
+
+[build-dependencies]
+rusty-build = { git = "https://github.com/jaequery/rusty", tag = "v0.2.0" }
+
+[dev-dependencies]
+rusty = { git = "https://github.com/jaequery/rusty", tag = "v0.2.0", features = ["test"] }
+</code></pre>
+<p><code>rusty</code> on crates.io is someone else's project.</p>
+</li>
+<li>
+<p><strong><a href="/docs/getting-started#install-the-cli">Install</a> the <code>rusty</code> command of that version.</strong> <code>rusty --version</code> prints it.</p>
+</li>
+<li>
+<p><strong>Update the lockfile:</strong> <code>cargo update --workspace</code>.</p>
+</li>
+<li>
+<p><strong>Refresh the template files</strong> (below), if the app was made by an older version.</p>
+</li>
+<li>
+<p><strong>Rebuild and check:</strong> <code>rusty build --target workers</code>, <code>rusty test</code>, then <code>rusty doctor</code>.</p>
+</li>
+<li>
+<p><strong>Commit</strong> everything together (<code>git add -A</code>): <code>Cargo.toml</code>, <code>Cargo.lock</code>, <code>deploy/</code> and the template files.</p>
+</li>
+</ol>
+<p>If the versions still differ, <code>rusty build</code>, <code>rusty dev</code> and <code>rusty preview</code> stop with <code>RUSTY-E179</code> and print both fixes (<code>RUSTY-E180</code> for the crates.io package).</p>
+<h3 id="apps-made-with-0-1-0">Apps made with 0.1.0</h3>
+<p><code>rusty</code> never rewrites the files <code>rusty new</code> wrote, so an app from 0.1.0 still has that version's build script, hook and guide, or none. Copy the current ones from a new app with the same name and template:</p>
+<pre><code class="language-sh">fresh=$(mktemp -d)
+(cd "$fresh" &amp;&amp; rusty new my-app --template minimal)   # your app's name and template
+mkdir -p scripts .githooks .github/workflows
+cp "$fresh/my-app/scripts/hosting-build.mjs" scripts/
+cp "$fresh/my-app/.githooks/pre-commit" .githooks/
+cp "$fresh/my-app/.github/workflows/deploy-bundle.yml" .github/workflows/
+cp "$fresh/my-app/AGENTS.md" "$fresh/my-app/FREDRIN.md" .
+git config core.hooksPath .githooks
+</code></pre>
+<p>Then compare these with the new app's and change them by hand, because yours may hold your own edits:</p>
+<ul>
+<li><code>package.json</code>: <code>"build": "node scripts/hosting-build.mjs"</code> under <code>scripts</code>. No <code>package.json</code> yet: copy it and <code>package-lock.json</code>.</li>
+<li><code>wrangler.jsonc</code>: <code>main</code> is <code>dist/worker/index.js</code>, <code>assets.directory</code> is <code>dist/assets</code>, and there is no <code>build</code> section. <code>rusty build --target workers</code> writes the file when it is missing, else names what is left to change.</li>
+<li><code>.gitignore</code>: ignores <code>/dist</code>, and does not ignore <code>deploy/</code>.</li>
+<li><code>Dockerfile</code> and <code>.dockerignore</code>: they pin the Tailwind and esbuild versions of the <code>rusty</code> that wrote them.</li>
+</ul>
+<p><code>rusty doctor --hosting fredrin</code> checks the result.</p>
+</article><nav aria-label="Next and previous" class="mt-16 grid max-w-[46rem] gap-4 border-t border-line pt-8 sm:grid-cols-2"><a href="/docs/static-export" class="group rounded-md border border-line p-5 hover:border-paper/40"><div class="font-mono text-[10px] tracking-[0.2em] text-faint uppercase">← Previous</div><div class="mt-2 text-paper group-hover:text-accent">Static generation</div></a><a href="/docs/agent-tooling" class="group rounded-md border border-line p-5 text-right hover:border-paper/40"><div class="font-mono text-[10px] tracking-[0.2em] text-faint uppercase">Next →</div><div class="mt-2 text-paper group-hover:text-accent">Agent tooling</div></a></nav></main><aside class="hidden xl:block"><div class="sticky top-8 font-mono text-[12px]"><div class="mb-3 text-[10px] tracking-[0.2em] text-faint uppercase">On this page</div><ul class="flex flex-col gap-2"><li><a href="#cloudflare-workers" class="text-muted hover:text-paper">Cloudflare Workers</a></li><li><a href="#fredrin-hosting" class="text-muted hover:text-paper">Fredrin hosting</a></li><li><a href="#building-on-a-host-with-rust" class="text-muted hover:text-paper">Building on a host with Rust</a></li><li><a href="#native-server-and-docker" class="text-muted hover:text-paper">Native server and Docker</a></li><li><a href="#static-files" class="text-muted hover:text-paper">Static files</a></li><li><a href="#upgrading-an-app" class="text-muted hover:text-paper">Upgrading an app</a></li></ul><div class="mt-8 rounded border border-line p-3 leading-relaxed text-faint">Agents: request this page with <span class="text-accent">Accept: text/markdown</span>.</div></div></aside></div><!--/rusty-layout:app/docs/layout.rs:b9dd418655c6686b--></div></div><!--/rusty-layout:app/layout.rs:6fce0f3dd58a2d5c--><footer class="mt-32 border-t border-line pt-12 pb-16"><div class="grid gap-12 desk:grid-cols-[1.2fr_1fr_1fr_1fr]"><div><a href="/" class="flex items-center gap-2.5 text-xl text-paper"><span class="block size-3.5 rotate-45 border-[1.5px] border-accent"></span>rusty</a><p class="mt-4 max-w-[17rem] text-[14px] leading-relaxed text-muted">A Next.js-style web framework written in Rust, built for AI coding agents. This site is a Rusty app.</p></div><div><div class="mb-4 font-mono text-[10px] tracking-[0.2em] text-faint uppercase">Docs</div><ul class="flex flex-col gap-2.5 text-[14px] text-paper/85"><li><a href="/docs/getting-started" class="hover:text-accent">Getting started</a></li><li><a href="/docs/routing" class="hover:text-accent">Routing</a></li><li><a href="/docs/view" class="hover:text-accent">view! and components</a></li><li><a href="/docs/data-loading" class="hover:text-accent">Data loading</a></li><li><a href="/docs/metadata" class="hover:text-accent">Metadata</a></li><li><a href="/docs/streaming" class="hover:text-accent">Streaming</a></li></ul></div><div><div class="mb-4 font-mono text-[10px] tracking-[0.2em] text-faint uppercase">Build and ship</div><ul class="flex flex-col gap-2.5 text-[14px] text-paper/85"><li><a href="/docs/caching" class="hover:text-accent">Caching</a></li><li><a href="/docs/cookies-and-sessions" class="hover:text-accent">Cookies and sessions</a></li><li><a href="/docs/middleware" class="hover:text-accent">Middleware</a></li><li><a href="/docs/i18n" class="hover:text-accent">Internationalization</a></li><li><a href="/docs/forms" class="hover:text-accent">Forms and Server Actions</a></li></ul></div><div><div class="mb-4 font-mono text-[10px] tracking-[0.2em] text-faint uppercase">For agents</div><ul class="flex flex-col gap-2.5 text-[14px] text-paper/85"><li><a href="/llms.txt" class="font-mono text-[12.5px] text-accent hover:text-paper">/llms.txt</a><span class="block text-[12.5px] text-faint">every doc, as an index</span></li><li><a href="/docs/agent-tooling" class="font-mono text-[12.5px] text-accent hover:text-paper">/docs/agent-tooling</a><span class="block text-[12.5px] text-faint">AGENTS.md, routes.json, doctor</span></li><li><a href="/docs/error-index" class="font-mono text-[12.5px] text-accent hover:text-paper">/docs/error-index</a><span class="block text-[12.5px] text-faint">every RUSTY-* code</span></li></ul></div></div><div class="mt-14 flex flex-wrap justify-between gap-4 font-mono text-[10px] tracking-[0.2em] text-faint uppercase"><span>MIT or Apache-2.0</span><span>Rendered on the server · client navigation in 4 KB of JS</span></div></footer></div><script type="module" src="/_rusty/nav.js?v=edbd9ed47c001c32" data-rusty-nav></script></body></html>

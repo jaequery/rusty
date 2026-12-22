@@ -86,7 +86,6 @@ crates/
     templates/minimal/   the base starter project (every template starts from it), embedded by build.rs:
                          Hello World page, src/components.rs (starter components), Dockerfile, .dockerignore,
                          the JS island demo (js/chart.ts, /chart, package.json + package-lock.json),
-                         the image demo (public/images/hero.jpg, /images) and app/opengraph_image.rs,
                          githooks/pre-commit and github/workflows/deploy-bundle.yml (written as `.githooks/`,
                          `.github/`), FREDRIN.md, scripts/hosting-build.mjs (`npm run build`: deploy/ → dist/; the other templates
                          overlay their own package.json + package-lock.json without dependencies)
@@ -103,7 +102,8 @@ scripts/check-templates.sh   CI: `rusty new` every template, build, `rusty test 
                              scripts/release-smoke.sh: new, commit, clone, Worker build in a clean container
 scripts/export-site.sh       `rusty build --static` of site/ into site/dist/ (committed): what Fredrin hosting serves
 bench/              Rusty vs Next.js on the same five pages (bench/rusty: own [workspace]; bench/next: pinned
-                    Next.js); bench/run.sh → bench/results/latest.{json,md}, shown on /docs/benchmarks.
+                    Next.js); bench/run.sh → bench/results/latest.{json,md}, shown on /docs/benchmarks;
+                    bench/devloop.mjs (edit → served) and bench/build.mjs (cold and warm builds, memory, disk).
                     Manual only (`bench` workflow is workflow_dispatch); see bench/README.md
 package.json, wrangler.jsonc Fredrin hosting for this repo: `npm run build` copies site/dist/ to dist/, served as
                              Workers static assets (the hosting builder runs JS pipelines only, no Rust)
@@ -189,6 +189,10 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    `RUSTY_DEV*` environment variables so pages can show what changed (`rusty::dev_status()`).
    Compiler errors become coded diagnostics (`RUSTY-E070` + file:line, `RUSTY-V0xx` from `view!`,
    routing codes from the build script); `--json` prints them as NDJSON events.
+   An edit of server code only (`Change.hot`) reuses the JS bundles and islands of the last build
+   (`Status.assets`) unless a source in the islands' cargo dep-info is newer (`islands::unchanged_since`).
+   Every cargo call gets `RUSTY_INPUTS` (which of `public/`, `rusty.toml`, `messages/` exist): `rusty-build` then
+   does not watch missing files, which cargo would take for changed ones, compiling the app every time.
    Hot patches (`crates/rusty-cli/src/hot.rs`, `crates/rusty/src/hot.rs`):
    - In debug builds `view!` emits its static strings as an array read through
      `__private::template(key, hash, &[..])`. The key is the canonical file plus the line and 0-based
@@ -242,7 +246,12 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    Worker's `fetch`, which converts `worker::Request` ↔ `Request` and answers with the same
    `App::handle_stream` (a streamed page becomes a `ReadableStream` body). Static files, including the island assets (`_rusty/islands/`), are copied to
    `.rusty/workers/assets/` and served by Workers Static Assets. `wrangler.jsonc` is written once, by `rusty new` (D1 bound as `DB`, `migrations_dir: "migrations"`, R2 as `FILES`).
-   `rusty preview --target workers` applies migrations to the local D1 and runs `wrangler dev`.
+   `rusty preview --target workers` makes a quick build of its own (`workers::build_preview`: dev profile,
+   no wasm-opt, dev islands, in `.rusty/preview/`), applies migrations to the local D1 and runs
+   `wrangler dev <that build> --assets <its assets>`; `deploy/` and `dist/` only ever hold release builds. With an
+   older config (`config_hint`) it makes the release build instead. `rusty build --target workers --preview`
+   makes the quick build only. The app crate reads `RUSTY_BUILD_ID` (in the generated `__rusty_workers_app`)
+   and hands it to `rusty`: reading it in `rusty` would recompile the framework on every edit.
    Deploy bundle (Fredrin hosting builds with JavaScript only): the build also writes `deploy/` (`worker/`:
    worker-build's JS + wasm minus its `.gitignore`/`package.json`; `assets/`; `rusty-bundle.json`: format,
    CLI version, `source` = `workers::source_hash`, the compiled-in `build_id`, every file) and copies it to
@@ -268,7 +277,9 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    `rusty db migrate` applies `migrations/*.sql` natively and records them in `d1_migrations`, the
    table wrangler and Fredrin hosting use on D1.
 11. Templates (`crates/rusty-cli/src/new.rs`): `TEMPLATE_LIST` names each template, the base files it
-   drops and its `rusty` features. Rusty itself is a git dependency (`release::Source`): `tag = "v<version>"`, or
+   drops and its `rusty` features. No template turns on `og` or `images` (they compile resvg, rav1e, libwebp,
+   aws-lc) or has a file that needs them; "Optional features" in the template AGENTS.md is the documented step, and
+   `scripts/check-templates.sh` checks both states. Rusty itself is a git dependency (`release::Source`): `tag = "v<version>"`, or
    `rev = "<commit>"` for a `-dev` CLI (`RUSTY-E181` when its commit is unknown); a checkout by path only with
    `RUSTY_PATH`, so **set `RUSTY_PATH=$PWD` whenever you run `rusty new` to test this checkout**. `templates/minimal/` is written first, then the template's overlay
    directory on top (same path replaces). Placeholders: `{{name}}`, `{{crate_ident}}`, `{{rusty_dep}}`,

@@ -34,6 +34,16 @@ fn bucket() -> Option<Bucket> {
     crate::workers::env()?.bucket(crate::files::BINDING).ok()
 }
 
+static BUILD_ID: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+
+/// Names the build whose entries this Worker reads and writes. Called by the generated
+/// routes with `RUSTY_BUILD_ID`: were it read here, every edit would compile `rusty` again.
+pub fn set_build_id(id: Option<&'static str>) {
+    if let Some(id) = id {
+        let _ = BUILD_ID.set(id);
+    }
+}
+
 /// The object holding when `tag` was last revalidated (`rusty::files` refuses `_rusty/` keys).
 fn tag_object(tag: &str) -> String {
     format!("_rusty/cache-tags/{}", encode(tag))
@@ -49,7 +59,7 @@ fn url(kind: &str, key: &str) -> String {
     let mut out = if kind == "e" {
         format!(
             "{ORIGIN}/{}/{kind}/",
-            option_env!("RUSTY_BUILD_ID").unwrap_or("dev")
+            BUILD_ID.get().copied().unwrap_or("dev")
         )
     } else {
         format!("{ORIGIN}/{kind}/")

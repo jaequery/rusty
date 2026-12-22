@@ -294,10 +294,12 @@ pub fn image_entries(root: &Path, public: &[String]) -> Vec<ImageEntry> {
         Ok(path) if !path.is_empty() => PathBuf::from(path),
         _ => root.join(".rusty").join("images").join("manifest.json"),
     };
-    println!("cargo:rerun-if-changed={}", manifest.display());
     let Ok(text) = std::fs::read_to_string(&manifest) else {
+        // Not watched: cargo takes a missing file for a changed one and would compile the
+        // app on every build. `rusty` names the manifest in RUSTY_IMAGES once it exists.
         return Vec::new();
     };
+    println!("cargo:rerun-if-changed={}", manifest.display());
     parse_image_manifest(&text, public)
 }
 
@@ -427,6 +429,46 @@ fn island_assets(root: &Path) -> Option<(String, String)> {
     Some((file("js")?, file("wasm")?))
 }
 
+/// What an app may have beside `app/`: the route table depends on it when it is there.
+const OPTIONAL_INPUTS: [&str; 3] = ["public", i18n::CONFIG_FILE, i18n::MESSAGES_DIR];
+
+/// Which of the optional inputs (`public/`, `rusty.toml`, `messages/`) `root` has. `rusty`
+/// passes it to cargo in `RUSTY_INPUTS`, so the build script runs again when one appears.
+pub fn optional_inputs(root: &Path) -> String {
+    let present: Vec<&str> = OPTIONAL_INPUTS
+        .into_iter()
+        .filter(|name| root.join(name).exists())
+        .collect();
+    present.join(" ")
+}
+
+/// Tells cargo to watch the optional inputs. Cargo takes a watched file that is missing for a
+/// changed one, which compiles the app on every build. Under `rusty` a missing one is left
+/// out (`RUSTY_INPUTS` changes when it appears); a plain `cargo build` has to keep it.
+fn watch_optional(root: &Path) {
+    println!("cargo:rerun-if-env-changed=RUSTY_INPUTS");
+    let tracked = std::env::var_os("RUSTY_INPUTS").is_some();
+    for name in OPTIONAL_INPUTS {
+        if !tracked || root.join(name).exists() {
+            println!("cargo:rerun-if-changed={name}");
+        }
+    }
+}
+
+/// Under `rusty dev` (`RUSTY_SKIP_CDYLIB`), leaves the app's `cdylib` unlinked: only the Worker
+/// build uses it, cargo cannot build a library without one of its crate types, and linking it
+/// is about a fifth of a rebuild. `cc -dumpversion` prints its version and does nothing else.
+fn skip_cdylib_link() {
+    println!("cargo:rerun-if-env-changed=RUSTY_SKIP_CDYLIB");
+    let set = |name: &str| std::env::var_os(name).is_some();
+    // A linker of the project's own may not know the flag.
+    let own_linker = set("RUSTC_LINKER")
+        || std::env::var("CARGO_ENCODED_RUSTFLAGS").is_ok_and(|f| f.contains("linker"));
+    if set("RUSTY_SKIP_CDYLIB") && set("CARGO_CFG_UNIX") && !own_linker {
+        println!("cargo:rustc-cdylib-link-arg=-dumpversion");
+    }
+}
+
 /// `RUSTY-E179` when the `rusty` command running this build is not of this version.
 ///
 /// `cli` is its `RUSTY_CLI_VERSION`. A command from before that variable existed is known by
@@ -471,9 +513,8 @@ pub fn generate() {
     let out =
         PathBuf::from(std::env::var("OUT_DIR").expect("rusty-build: run from build.rs (OUT_DIR)"));
     println!("cargo:rerun-if-changed=app");
-    println!("cargo:rerun-if-changed=public");
-    println!("cargo:rerun-if-changed={}", i18n::CONFIG_FILE);
-    println!("cargo:rerun-if-changed={}", i18n::MESSAGES_DIR);
+    watch_optional(&root);
+    skip_cdylib_link();
     println!("cargo:rerun-if-env-changed=RUSTY_CLI_VERSION");
     let mismatch = cli_mismatch(
         std::env::var("RUSTY_CLI_VERSION").ok().as_deref(),
@@ -1963,7 +2004,7 @@ pub fn codegen(scan: &Scan) -> String {
     // On Cloudflare Workers (`rusty build --target workers`), `rusty::workers`
     // calls this to build the app: the Worker needs no hand-written entry point.
     out.push_str(
-        "#[cfg(target_arch = \"wasm32\")]\n#[doc(hidden)]\n#[unsafe(no_mangle)]\npub fn __rusty_workers_app() -> ::rusty::App {\n    __rusty_app::app()\n}\n",
+        "#[cfg(target_arch = \"wasm32\")]\n#[doc(hidden)]\n#[unsafe(no_mangle)]\npub fn __rusty_workers_app() -> ::rusty::App {\n    ::rusty::workers::set_build_id(::std::option_env!(\"RUSTY_BUILD_ID\"));\n    __rusty_app::app()\n}\n",
     );
     out
 }

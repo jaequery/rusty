@@ -74,6 +74,9 @@ const BENCH_RESULTS: &str = include_str!("../../bench/results/latest.md");
 /// The latest dev-loop timings, written by `bench/devloop.mjs`.
 const DEVLOOP_RESULTS: &str = include_str!("../../bench/results/devloop.md");
 
+/// What builds cost, written by `bench/build.mjs`.
+const BUILD_RESULTS: &str = include_str!("../../bench/results/build.md");
+
 /// The doc at `/docs/<slug>`.
 pub fn doc(slug: &str) -> Option<&'static Doc> {
     DOCS.iter().find(|d| d.slug == slug)
@@ -89,15 +92,16 @@ pub fn neighbours(slug: &str) -> (Option<&'static Doc>, Option<&'static Doc>) {
 
 impl Doc {
     /// The page body as HTML. `<!-- error-table -->` in the source becomes the table of
-    /// every error code, `<!-- bench-results -->` the latest benchmark tables and
-    /// `<!-- devloop-results -->` the dev-loop timings.
+    /// every error code, `<!-- bench-results -->` the latest benchmark tables,
+    /// `<!-- devloop-results -->` the dev-loop timings and `<!-- build-results -->` the build cost.
     pub fn html(&self) -> String {
         markdown_to_html(
             &self
                 .source
                 .replace("<!-- error-table -->", ERROR_TABLE)
                 .replace("<!-- bench-results -->", BENCH_RESULTS)
-                .replace("<!-- devloop-results -->", DEVLOOP_RESULTS),
+                .replace("<!-- devloop-results -->", DEVLOOP_RESULTS)
+                .replace("<!-- build-results -->", BUILD_RESULTS),
         )
     }
 }

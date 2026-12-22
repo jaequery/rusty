@@ -181,7 +181,7 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E162", "an image is too large to resize", "use a smaller file, or raise RUSTY_IMAGE_MAX_BYTES (default 20 MiB) or RUSTY_IMAGE_MAX_PIXELS (default 40000000)"),
     e("RUSTY-E163", "too many images are being resized at once", "retry; run `rusty build` so images are resized ahead of time, or raise RUSTY_IMAGE_CONCURRENCY"),
     e("RUSTY-E164", "opengraph_image.rs could not be rendered", "return SVG markup from `image()`: `view! { <svg viewBox=\"0 0 1200 630\"><rect width=\"1200\" height=\"630\" fill=\"#111\"/><text x=\"60\" y=\"320\" font-size=\"72\" fill=\"#fff\">\"Title\"</text></svg> }`"),
-    e("RUSTY-E165", "opengraph_image.rs needs the `og` feature", "add \"og\" to the features of the rusty dependency in Cargo.toml"),
+    e("RUSTY-E165", "opengraph_image.rs needs the `og` feature", "add \"og\" to the features of the rusty dependency in Cargo.toml (AGENTS.md, \"Optional features\")"),
     e("RUSTY-E166", "opengraph_image.rs has no `pub fn image`", "add `pub fn image(req: &Request) -> View` (or `pub async fn`) returning SVG markup, and optionally `pub const SIZE: (u32, u32) = (1200, 630);`"),
     e("RUSTY-E167", "opengraph_image.rs is in a catch-all folder", "move it to the folder above the `[...name]` folder"),
     e("RUSTY-E168", "the image variants could not be generated", "fix or remove the file named in the error (a JPEG, PNG, WebP or GIF in public/); the app still serves it through /_rusty/image"),

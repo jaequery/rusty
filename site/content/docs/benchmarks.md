@@ -8,7 +8,7 @@ How much faster and lighter is Rusty than Next.js? These are measurements, not e
 
 ## Images
 
-Images are usually the largest bytes on a page, and plain `<img>` tags send the same file to every screen. These numbers are for the minimal template's `/images` page: one `<Image>` of `public/images/hero.jpg`, a 1600×1000 JPEG of 379,927 bytes (371 KiB), with `sizes="(max-width: 720px) 100vw, 672px"`. `rusty build` wrote the copies (rav1e AVIF at speed 8 and quality 75), and headless Chromium loaded the page from `rusty start`.
+Images are usually the largest bytes on a page, and plain `<img>` tags send the same file to every screen. These numbers are for a page with one `<Image>` of `bench/hero.jpg`, a 1600×1000 JPEG of 379,927 bytes (371 KiB), with `sizes="(max-width: 720px) 100vw, 672px"`. `rusty build` wrote the copies (rav1e AVIF at speed 8 and quality 75), and headless Chromium loaded the page from `rusty start`.
 
 | Visitor | `<Image>` sends | Bytes | vs. the original file |
 |---|---|---|---|
@@ -18,7 +18,7 @@ Images are usually the largest bytes on a page, and plain `<img>` tags send the 
 | phone, 390 px wide, 3x | 1200 px AVIF | 65,156 | 83% smaller |
 | desktop, 672 px column, 2x | 1600 px AVIF | 219,885 | 42% smaller |
 
-The first two rows are what the browser actually picked. The others follow from the same `srcset` and `sizes`. Every copy is a static file named by its content hash and cached for a year, and the page reserves the image's space from its `width` and `height`, so it causes no layout shift. The Next.js side of `bench/` has no image page, so this table compares against serving the original file rather than against `next/image`. Reproduce it with `rusty new demo && cd demo && rusty build && ls -l .rusty/images`.
+The first two rows are what the browser actually picked. The others follow from the same `srcset` and `sizes`. Every copy is a static file named by its content hash and cached for a year, and the page reserves the image's space from its `width` and `height`, so it causes no layout shift. The Next.js side of `bench/` has no image page, so this table compares against serving the original file rather than against `next/image`. Reproduce it by copying `bench/hero.jpg` into `public/` of a new app: `rusty build && ls -l .rusty/images`.
 
 ## Reading the numbers
 
@@ -37,8 +37,24 @@ How long from saving a file to the dev server serving the new HTML? `bench/devlo
 <!-- devloop-results -->
 
 - **Markup edits skip the compiler.** Changing text, a class or other static markup inside `view!` is hot-patched into the running app: `rusty dev` re-reads the file, checks that only literal markup changed, and sends the new strings to the app. There is no `cargo build` and no restart. Expressions, control flow, components and code outside `view!` still rebuild, and so does a save that mixes both kinds.
-- **Code edits are a Rust build.** The page title lives in `metadata()`, Rust code, so `rusty dev` runs `cargo build` and restarts the app. The new template's lean dev profile (`debug = "line-tables-only"`) and `mold` (when installed) keep that short. This is the row where Next.js, which only re-bundles JavaScript, can win.
+- **Code edits are a Rust build.** The page title lives in `metadata()`, Rust code, so `rusty dev` runs `cargo build` and restarts the app. The new template's lean dev profile (`debug = "line-tables-only"`) and `mold` (when installed) keep that short. This is the row where Next.js, which only re-bundles JavaScript, wins by a wide margin.
+- **What changed between "before" and "after".** An edit of server code no longer rebuilds the islands and the JavaScript bundles, and no longer links the library file that only the Worker build needs. Passes of the two versions alternated on the same machine. When that shared machine was slower, the same edit took 2.9 s before and 1.7 s after.
+- **Where the rest goes.** Of about 0.9 s of `cargo build`, linking the app's binary takes about half, compiling the app's own code about a quarter, and cargo with the route-table build script the rest.
 
+## Build cost
+
+Rust compiles the framework and every dependency on your machine; Next.js arrives as compiled JavaScript. `bench/build.mjs` measures what that costs. "Before" is Rusty before new apps left the image features off and before the build changes below. "From nothing" means no `target/`, `.rusty/` or `.next/`; downloads are not timed.
+
+<!-- build-results -->
+
+- **Next.js wins the first build, clearly.** `next dev` answers in about 10 s and `next build` takes about 22 s; Rusty needs one to two and a half minutes for either, more memory and more disk. You pay that once per machine and after a dependency change.
+- **Rebuilds are close.** With dependencies compiled, a production rebuild after a one-line edit takes a few seconds in both.
+- **New apps no longer compile image crates they do not use.** The features `og` and `images` compile resvg, rav1e, libwebp and a TLS library. They are off in every template now, and [turned on in one step](/docs/images#turning-the-features-on). This is most of the difference in the second table and the Worker's size. The five-page app never used them, so its builds from nothing did not get faster: the two columns overlap, and in alternating `cargo build` runs the new version used about 10% less CPU time.
+- **Unchanged builds do nothing.** Cargo used to compile the app again on every build of an app without `rusty.toml`.
+- **`rusty preview` has its own build**, without size optimization, which makes repeated previews faster. From nothing it is no faster than the deploy build. `rusty build --target workers` still makes a fully optimized Worker.
+- **The machine is noisy.** It is a shared cloud VM whose speed drifts by a factor of two or more, so the table shows ranges, and most passes of the two versions alternated. Trust large differences, not small ones.
+
+## Method
 
 The two apps are in `bench/rusty/` (Rusty from this checkout, release build, client navigation on) and `bench/next/` (Next.js 16.4.6, React 19.3.0, `next build` with `output: "standalone"`, served by `node server.js`). Both render the same markup, link the same stylesheet and read the same 100 rows (`bench/seed.sql`) from SQLite: `rusty::db` on one side, Node's built-in `node:sqlite` on the other. The data pages are `force-dynamic` in Next.js, so neither side caches them.
 
@@ -70,6 +86,12 @@ The dev-loop table comes from a separate script:
 ```sh
 node bench/devloop.mjs                    # Rusty and Next.js, 5 runs per edit
 NEXT=0 node bench/devloop.mjs             # Rusty only
+```
+
+And the build-cost tables from a third, which takes about half an hour:
+
+```sh
+node bench/build.mjs                      # Rusty, the `rusty new` app and Next.js
 ```
 
 It needs Linux, Node.js 22.13 or newer and a Rust toolchain. The settings (runs, duration, concurrency, CPU pinning) are in `bench/README.md`. It is not part of CI, because shared runners are too noisy to compare. The `bench` GitHub workflow runs it on demand and uploads the results.

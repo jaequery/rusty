@@ -9,13 +9,17 @@
 //
 // Each side runs in a scratch copy of bench/rusty or bench/next with its own dev server
 // (`rusty dev --json`, `next dev`). The clock starts right before the file is written and
-// stops when `GET /` returns HTML containing the new text (polled every POLL_MS). Rusty's
+// stops when `GET /` returns HTML containing the new text (polled every POLL_MS, then every 50 ms). Rusty's
 // own `timing` from the `--json` build event is recorded too.
 //
 //   node bench/devloop.mjs                 # Rusty and Next.js, writes results/devloop.{json,md}
 //   NEXT=0 node bench/devloop.mjs          # Rusty only
+//   LABEL=before RUSTY_CHECKOUT=/path/to/older node bench/devloop.mjs   # a baseline, kept in the results
 //
-// Settings: RUNS (5), POLL_MS (5), OUT (bench/results), RUSTY_PORT (4610), NEXT_PORT (4611),
+// APPEND=1 adds the runs to those already recorded under LABEL: alternate short passes of two
+// checkouts when the machine's speed drifts.
+//
+// Settings: RUNS (9), POLL_MS (5), OUT (bench/results), RENDER=1 (only rewrite devloop.md), RUSTY_PORT (4610), NEXT_PORT (4611),
 // WORK (a temp directory; reuse one to skip the first cargo build), MACHINE_NOTES.
 
 import { spawn, execFileSync } from "node:child_process";
@@ -26,8 +30,9 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, "..");
-const RUNS = Number(process.env.RUNS ?? 5);
+const LABEL = process.env.LABEL ?? "after";
+const root = path.resolve(process.env.RUSTY_CHECKOUT ?? path.join(here, ".."));
+const RUNS = Number(process.env.RUNS ?? 9);
 const POLL_MS = Number(process.env.POLL_MS ?? 5);
 const OUT = process.env.OUT ?? path.join(here, "results");
 const RUSTY_PORT = Number(process.env.RUSTY_PORT ?? 4610);
@@ -52,13 +57,17 @@ async function get(port) {
   }
 }
 
-/** Polls `GET /` until the body contains `needle` (and the status is 200). */
+/**
+ * Polls `GET /` until the body contains `needle` (and the status is 200): every POLL_MS at
+ * first, every 50 ms after 200 ms, so the polling does not take the CPU a build needs.
+ */
 async function waitFor(port, needle, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
+  const start = Date.now();
+  const deadline = start + timeoutMs;
   while (Date.now() < deadline) {
     const { status, body } = await get(port);
     if (status === 200 && body.includes(needle)) return true;
-    await sleep(POLL_MS);
+    await sleep(Date.now() - start < 200 ? POLL_MS : 50);
   }
   return false;
 }
@@ -77,12 +86,17 @@ function edit(file, from, to) {
   fs.writeFileSync(file, text.replace(from, to));
 }
 
+/** The source text after edit `i` (0: as committed), and what the page then contains. */
+const source = (original, edited, i, needle) => ({ to: i === 0 ? original : edited, needle });
+
 /** Runs the two edits RUNS times against a dev server on `port`. */
 async function measure(name, port, page, edits, events) {
   const results = { markup: [], code: [] };
   for (let i = 1; i <= RUNS; i++) {
     for (const kind of ["markup", "code"]) {
-      const { from, to, needle } = edits[kind](i);
+      // Every edit is a new text: nothing is put back, so each one has a change to show.
+      const { to: from } = edits[kind](i - 1);
+      const { to, needle } = edits[kind](i);
       events?.clear();
       const t0 = performance.now();
       edit(page, from, to);
@@ -92,11 +106,7 @@ async function measure(name, port, page, edits, events) {
       const event = events ? await events.next(5000) : null;
       results[kind].push({ ms, kind: event?.kind, timing: event?.timing });
       say(`${name} ${kind} #${i}: ${ms} ms${event ? ` (${event.kind})` : ""}`);
-      // Put the file back for the next edit (and let the server settle).
-      edit(page, to, from);
-      await waitFor(port, edits[kind](0).needle0, 180_000);
-      await events?.next(5000);
-      await sleep(300);
+      await sleep(300); // let the server settle
     }
   }
   return results;
@@ -155,18 +165,8 @@ async function rusty() {
     events.clear();
     const page = path.join(app, "app/page.rs");
     return await measure("rusty", RUSTY_PORT, page, {
-      markup: (i) => ({
-        from: '<h1>"A static page"</h1>',
-        to: `<h1>"A static page m${i}"</h1>`,
-        needle: `<h1>A static page m${i}</h1>`,
-        needle0: "<h1>A static page</h1>",
-      }),
-      code: (i) => ({
-        from: '.title("Home")',
-        to: `.title("Home c${i}")`,
-        needle: `<title>Home c${i} · Bench</title>`,
-        needle0: "<title>Home · Bench</title>",
-      }),
+      markup: (i) => source('<h1>"A static page"</h1>', `<h1>"A static page m${i}"</h1>`, i, `<h1>A static page m${i}</h1>`),
+      code: (i) => source('.title("Home")', `.title("Home c${i}")`, i, `<title>Home c${i} · Bench</title>`),
     }, events);
   } finally {
     child.kill("SIGTERM");
@@ -192,18 +192,8 @@ async function next() {
     await sleep(1000);
     const page = path.join(app, "app/page.jsx");
     return await measure("next", NEXT_PORT, page, {
-      markup: (i) => ({
-        from: "<h1>A static page</h1>",
-        to: `<h1>A static page m${i}</h1>`,
-        needle: `<h1>A static page m${i}</h1>`,
-        needle0: "<h1>A static page</h1>",
-      }),
-      code: (i) => ({
-        from: 'title: "Home"',
-        to: `title: "Home c${i}"`,
-        needle: `<title>Home c${i}</title>`,
-        needle0: "<title>Home</title>",
-      }),
+      markup: (i) => source("<h1>A static page</h1>", `<h1>A static page m${i}</h1>`, i, `<h1>A static page m${i}</h1>`),
+      code: (i) => source('title: "Home"', `title: "Home c${i}"`, i, `<title>Home c${i}</title>`),
     });
   } finally {
     child.kill("SIGTERM");
@@ -242,24 +232,30 @@ function machine() {
 }
 
 function markdown(report) {
+  const { before, after } = report;
+  const latest = after ?? before;
+  const counts = [before && `${before.runs} before`, after && `${after.runs} after`].filter(Boolean).join(", ");
   const lines = [
-    `Measured ${report.date} with \`node bench/devloop.mjs\` (${report.runs} runs per edit; median, min–max).`,
-    `Machine: ${report.machine.cpu} (${report.machine.cpus} CPUs, ${report.machine.memory_gb} GB), ${report.machine.os}; ${report.machine.rustc}; Node.js ${report.machine.node}${report.machine.mold ? `; ${report.machine.mold.split(" (")[0]}` : ""}.`,
+    `Measured ${latest.date} with \`node bench/devloop.mjs\` (runs per edit: ${counts}; median, min–max).`,
+    `Machine: ${latest.machine.cpu} (${latest.machine.cpus} CPUs, ${latest.machine.memory_gb} GB), ${latest.machine.os}; ${latest.machine.rustc}; Node.js ${latest.machine.node}${latest.machine.mold ? `; ${latest.machine.mold.split(" (")[0]}` : ""}.`,
     "",
-    "| Edit on `/` | Rusty (`rusty dev`) | Next.js 16 (`next dev`) |",
-    "|---|---|---|",
+    "| Edit on `/` | Rusty, before | Rusty, after | Next.js 16 (`next dev`) |",
+    "|---|---|---|---|",
   ];
-  const cell = (s) => (s ? `**${s.median_ms} ms** (${s.min_ms}–${s.max_ms})` : "not measured");
+  const cell = (s) => (s ? `**${s.median_ms} ms** (${s.min_ms}–${s.max_ms})` : "–");
   const label = {
     markup: "Markup: the `<h1>` text (Rusty: hot patch, no build)",
     code: "Code: the page title in `metadata()` (Rusty: cargo build + restart)",
   };
+  const next = after?.next ?? before?.next;
   for (const kind of ["markup", "code"]) {
-    lines.push(`| ${label[kind]} | ${cell(report.rusty?.summary[kind])} | ${cell(report.next?.summary[kind])} |`);
+    lines.push(
+      `| ${label[kind]} | ${cell(before?.rusty.summary[kind])} | ${cell(after?.rusty.summary[kind])} | ${cell(next?.summary[kind])} |`,
+    );
   }
-  const t = report.rusty?.runs.markup.map((r) => r.timing).filter(Boolean);
-  const c = report.rusty?.runs.code.map((r) => r.timing).filter(Boolean);
-  if (t?.length && c?.length) {
+  const t = latest.rusty.runs.markup.map((r) => r.timing).filter(Boolean);
+  const c = latest.rusty.runs.code.map((r) => r.timing).filter(Boolean);
+  if (t.length && c.length) {
     const med = (xs, k) => median(xs.map((x) => x[k] ?? 0));
     lines.push(
       "",
@@ -272,10 +268,22 @@ function markdown(report) {
   lines.push(
     "",
     "The clock starts right before the file is written and stops when `GET /` returns the new text",
-    `(polled every ${report.poll_ms} ms), so it includes each tool's file watching and debounce.`,
+    `(polled every ${latest.poll_ms} ms, every 50 ms after the first 200), so it includes each tool's file watching and debounce.`,
     "",
   );
   return lines.join("\n");
+}
+
+const file = path.join(OUT, "devloop.json");
+const all = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+const earlier = process.env.APPEND === "1" ? all[LABEL] : undefined;
+/** `runs` after the ones recorded earlier for `side`. */
+const append = (side, runs) =>
+  Object.fromEntries(Object.entries(runs).map(([k, v]) => [k, [...(earlier?.[side]?.runs[k] ?? []), ...v]]));
+
+if (process.env.RENDER === "1") {
+  fs.writeFileSync(path.join(OUT, "devloop.md"), markdown(all));
+  process.exit(0);
 }
 
 const report = {
@@ -284,18 +292,21 @@ const report = {
   poll_ms: POLL_MS,
   machine: machine(),
 };
-const r = await rusty();
+const r = append("rusty", await rusty());
 report.rusty = { summary: summary(r), runs: r };
 if (WITH_NEXT) {
   try {
-    const n = await next();
+    const n = append("next", await next());
     report.next = { summary: summary(n), runs: n };
   } catch (e) {
     say(`Next.js not measured: ${e.message}`);
   }
 }
 fs.mkdirSync(OUT, { recursive: true });
-fs.writeFileSync(path.join(OUT, "devloop.json"), JSON.stringify(report, null, 2) + "\n");
-fs.writeFileSync(path.join(OUT, "devloop.md"), markdown(report));
+report.runs = r.code.length;
+if (!report.next && earlier?.next) report.next = earlier.next;
+all[LABEL] = report;
+fs.writeFileSync(file, JSON.stringify(all, null, 2) + "\n");
+fs.writeFileSync(path.join(OUT, "devloop.md"), markdown(all));
 say(`wrote ${path.join(OUT, "devloop.md")}`);
-console.log(markdown(report));
+console.log(markdown(all));

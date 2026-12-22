@@ -12,7 +12,7 @@ verified:
 
 - `new.rs` writes `templates/minimal/` and then the chosen template on top, starts a git repository and adds the prebuilt deploy bundle from `bundles.rs`.
 - `dev.rs` proxies to the app, watches files and rebuilds; `hot.rs` patches markup-only edits without cargo.
-- `build.rs` makes the native release and the static export; `workers.rs` makes the Worker.
+- `build.rs` makes the native release and the static export; `workers.rs` makes the Worker: optimized in `deploy/`, or quick and unoptimized in `.rusty/preview/` for `rusty preview`.
 - `js.rs` bundles `js/` entries after `npm.rs` installs from the lockfile; `images.rs` records and resizes the images in `public/`.
 - `tailwind.rs`, `esbuild.rs` and `islands.rs` fetch pinned, checksum-verified tools into the user cache, for the machine they run on: see [the released CLI is musl everywhere](../traps/the-released-cli-is-musl-everywhere.md).
 - `test.rs` runs `cargo test` and turns failures into coded diagnostics; `db.rs` applies migrations to the native SQLite file.

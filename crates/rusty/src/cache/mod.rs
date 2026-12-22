@@ -36,6 +36,8 @@
 mod disk;
 #[cfg(all(feature = "workers", target_arch = "wasm32"))]
 mod edge;
+#[cfg(all(feature = "workers", target_arch = "wasm32"))]
+pub(crate) use edge::set_build_id;
 #[cfg(all(
     feature = "fetch",
     any(not(target_arch = "wasm32"), feature = "workers")

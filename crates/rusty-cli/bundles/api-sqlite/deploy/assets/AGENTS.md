@@ -22,7 +22,7 @@ from the `api-sqlite` template (see [Templates](#templates)).
 | `rusty remove <pkg>...` | Removes them again. |
 | `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
 | `rusty build --target workers` | Builds the app as a Cloudflare Worker (wasm32) into `.rusty/workers/`, writes the deploy bundle `deploy/` (commit it) and copies it to `dist/`, and writes `wrangler.jsonc` if it is missing. See "Cloudflare Workers". |
-| `rusty preview --target workers` | Builds the Worker, applies `migrations/` to a local D1 database, then runs `wrangler dev` on `dist/` (default port 8787, `--port N`). Run it again after an edit. |
+| `rusty preview --target workers` | Builds the Worker quickly (not optimized, in `.rusty/preview/`; `deploy/` and `dist/` are left alone), applies `migrations/` to a local D1 database, then runs `wrangler dev` on it (default port 8787, `--port N`). Run it again after an edit. |
 | `npm run build` | Deploy step, no Rust needed (what Fredrin hosting runs): checks the committed `deploy/` is complete and built from these sources (`RUSTY-E107`, `RUSTY-E108`), then copies it to `dist/`. |
 | `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). The app also applies them when it starts. |
 | `rusty db add-sessions` | Adds a migration creating the `rusty_sessions` table, for `RUSTY_SESSION_STORE=db` (see "Cookies and sessions"). |
@@ -32,7 +32,7 @@ from the `api-sqlite` template (see [Templates](#templates)).
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
-The first build compiles dependencies (about a minute); later rebuilds take a few seconds, and
+The first build compiles dependencies (one to two minutes on 4 CPUs); later rebuilds take a few seconds, and
 markup-only edits apply in well under a second (see "Dev loop").
 
 ## Which Rusty this app uses
@@ -48,12 +48,19 @@ before building anything and stop with `RUSTY-E179` (`RUSTY-E180` for a crates.i
 reports it as `version`. Two ways to fix it:
 
 ```sh
-# Install the command this app needs (the error prints the exact line):
+# Install the command this app needs. Linux x64: download the release `tag` names, check it, put it on PATH.
+version=v0.2.0 # the `tag` in Cargo.toml
+curl -fLO "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64"
+curl -fLO "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64.sha256"
+sha256sum -c rusty-linux-x64.sha256 && install -D -m 755 rusty-linux-x64 ~/.local/bin/rusty
+# Any other platform, or a `rev`: compile it (the error prints the exact line).
 cargo install --locked --git https://github.com/jaequery/rusty --tag v0.2.0 rusty-cli
 # Or move the app to the command's version: change `tag` on all three lines of Cargo.toml.
 ```
 
-Plain `cargo build` and `cargo test` need no `rusty` command and skip the comparison.
+Plain `cargo build` and `cargo test` need no `rusty` command and skip the comparison. To move the app to a newer
+release (the lockfile, the template files to refresh), follow
+https://github.com/jaequery/rusty#upgrade-an-existing-app.
 
 ## Dev loop
 
@@ -96,8 +103,7 @@ app/                      routes (one folder per URL segment)
   api/hello/route.rs      GET /api/hello (JSON)
   counter/page.rs         GET /counter: an example page with an island
   chart/page.rs           GET /chart: an example page with a JS island (minimal template)
-  images/page.rs          GET /images: an example <Image> (minimal template)
-  opengraph_image.rs      GET /opengraph-image: the link-preview PNG, drawn as SVG with view!
+  opengraph_image.rs      optional: the link-preview PNG, drawn as SVG with view! (feature `og`)
 js/chart.ts               a JS island entry: draws a chart with Chart.js from npm (minimal template)
 package.json              browser npm packages (`rusty add`) and `npm run build`; commit it with package-lock.json
 scripts/hosting-build.mjs `npm run build`: checks deploy/ and copies it to dist/ (plain Node, no Rust)
@@ -139,7 +145,7 @@ them from pages with `use crate::module::Item;`. Other `.rs` files inside `app/`
 | `action` / `#[action]` fns in `page.rs` | Server Actions: `POST` to the page (`?/name` for named ones), see "Forms and Server Actions" |
 | `app/not_found.rs` | the 404 page (inside the root layout) |
 | `app/middleware.rs` | runs before route matching for the paths in its `MATCHER` (root only; see "Middleware") |
-| `app/**/opengraph_image.rs` | `<folder>/opengraph-image`: a PNG drawn from `view!` SVG, used as `og:image` by the pages at and below that folder (see "Images") |
+| `app/**/opengraph_image.rs` | `<folder>/opengraph-image`: a PNG drawn from `view!` SVG, used as `og:image` by the pages at and below that folder (feature `og`, see "Optional features") |
 | `app/**/error.rs` | shown when a page at or below that folder fails (inside the layouts at or above it), and in place of a failed `<Suspense>` section (without layouts). The nearest one wins. |
 
 - Static segments win over `[param]`, which wins over `[...rest]`. A trailing slash is ignored.
@@ -969,6 +975,37 @@ that another route, the not-found page or a `public/` file also writes (`app/abo
 `public/about.html`) is `RUSTY-E125`, with the file and both sources. Headers set by middleware are
 not part of the files.
 
+## Optional features
+
+Two features of the `rusty` dependency are off in a new app, because they compile large crates:
+
+| Feature | What it adds | While it is off |
+|---|---|---|
+| `og` | `opengraph_image.rs`: link previews drawn with `view!`, rendered to PNG by resvg, natively and on Workers | the image's URL answers `501` (`RUSTY-E165`) |
+| `images` | `/_rusty/image` resizes and encodes AVIF, WebP, JPEG and PNG in the native server | `/_rusty/image` redirects (`307`) to the original file. `rusty build` still writes the resized copies of `public/` images, so `<Image>` is optimized in production |
+
+To turn one on, edit `Cargo.toml` twice (`rusty dev` picks it up and compiles the new crates once):
+
+1. Add it to the features of `rusty`: `features = ["workers", "og"]`.
+2. Uncomment the `[profile.dev.package]` header at the end of the file and the lines marked with the
+   feature. Without them image work is unoptimized, and slow, under `rusty dev`.
+
+In an app without those lines, add the ones you need:
+
+```toml
+[profile.dev.package]
+tiny-skia.opt-level = 3       # og
+image.opt-level = 3           # images
+zune-jpeg.opt-level = 3       # images
+png.opt-level = 3             # images
+fdeflate.opt-level = 3        # images
+rav1e.opt-level = 3           # images
+libwebp-sys.opt-level = 3     # images
+```
+
+Turn `images` on for remote images, for other `quality` values, or to see resized images under `rusty dev`.
+To turn a feature off again, undo both edits: cargo warns about an override for a crate that is not used.
+
 ## Images
 
 Show images with `<Image>`, never a bare `<img>` for files in `public/`:
@@ -986,7 +1023,8 @@ view! {
 - It renders an `<img>` with `width`/`height` (no layout shift), `loading="lazy" decoding="async"` and a
   blurred preview, plus `srcset`: every allowed width with `sizes`, else the 1x and 2x copies of `width`.
 - Under `rusty dev` each copy is `/_rusty/image?url=/images/hero.jpg&w=640&q=75&v=<hash>`: resized on request
-  and encoded AVIF, WebP or JPEG/PNG from `Accept` (feature `images`). Only widths in `RUSTY_IMAGE_SIZES`,
+  and encoded AVIF, WebP or JPEG/PNG from `Accept` with the feature `images`; without it, a redirect to the original file (see "Optional
+  features"). Only widths in `RUSTY_IMAGE_SIZES`,
   files in `public/` and remote URLs matching `RUSTY_IMAGE_REMOTE_PATTERNS` are accepted (`RUSTY-E160`).
 - `rusty build` (also `--static` and `--target workers`) writes AVIF, WebP and JPEG/PNG copies of every
   JPEG, PNG and WebP in `public/` to `.rusty/images/`; `<Image>` then renders a `<picture>` of those static
@@ -1020,7 +1058,7 @@ pub fn image(req: &Request) -> View {
   unless their `metadata()` sets images. Set `RUSTY_SITE_URL` to make the URLs absolute.
 - Cached like a page until `revalidate_path` of its page; `rusty build --static` writes it (once per
   `generate_static_params()` set of the page beside it in a dynamic folder).
-- Needs the `og` feature (`RUSTY-E165`); no `pub fn image` is `RUSTY-E166`; not in a `[...rest]` folder
+- Needs the `og` feature (`RUSTY-E165` while it is off, see "Optional features"); no `pub fn image` is `RUSTY-E166`; not in a `[...rest]` folder
   (`RUSTY-E167`).
 
 ## Cloudflare Workers
@@ -1040,7 +1078,9 @@ runs wrangler through `npx` (Node.js 22+) unless `wrangler` is installed.
 **Deploying (Fredrin hosting, or any JavaScript-only builder).** `rusty new` leaves a project that deploys
 from its first commit: it comes with a prebuilt `deploy/`, `Cargo.lock` and `wrangler.jsonc`. The host never compiles Rust: it
 runs `npm run build` (`scripts/hosting-build.mjs`, plain Node), which checks the committed `deploy/` and copies it to
-`dist/`, applies new `migrations/*.sql` to D1 and deploys.
+`dist/`, applies new `migrations/*.sql` to D1 and deploys. A host that has Rust can compile the app instead:
+https://github.com/jaequery/rusty#deploy lists what it needs and the commands. Keep the `Dockerfile` until a deploy
+without it has worked.
 
 **Before you commit a change, run `rusty build --target workers` and commit `deploy/` with it.** That is
 the one command. These run it for you:
@@ -2068,7 +2108,7 @@ Opengraph_image.rs could not be rendered. Fix: return SVG markup from `image()`:
 
 #### RUSTY-E165
 
-Opengraph_image.rs needs the `og` feature. Fix: add "og" to the features of the rusty dependency in Cargo.toml.
+Opengraph_image.rs needs the `og` feature. Fix: add "og" to the features of the rusty dependency in Cargo.toml (AGENTS.md, "Optional features").
 
 #### RUSTY-E166
 

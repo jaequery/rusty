@@ -13,7 +13,7 @@ rust-version = "1.82"
 rusty = { path = "crates/rusty", version = "=0.2.0-dev" }
 rusty-macros = { path = "crates/rusty-macros", version = "=0.2.0-dev" }
 rusty-build = { path = "crates/rusty-build", version = "=0.2.0-dev" }
-syn = { version = "2", features = ["full", "extra-traits"] }
+syn = { version = "3", features = ["full", "extra-traits"] }
 quote = "1"
 proc-macro2 = "1"
 serde = { version = "1", features = ["derive"] }

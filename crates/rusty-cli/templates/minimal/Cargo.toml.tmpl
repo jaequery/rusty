@@ -30,4 +30,15 @@ tokio = { version = "1", features = ["macros", "rt"] }
 
 # A standalone project, even when created inside another Cargo workspace.
 [workspace]
-{{dev_profile}}
+
+# Optional features of `rusty`, off because they compile large crates (AGENTS.md, "Optional
+# features"): add "og" or "images" to the features of `rusty` above and uncomment the header
+# and that feature's lines here, which keep image work fast under `rusty dev`.
+# [profile.dev.package]
+# tiny-skia.opt-level = 3       # og
+# image.opt-level = 3           # images
+# zune-jpeg.opt-level = 3       # images
+# png.opt-level = 3             # images
+# fdeflate.opt-level = 3        # images
+# rav1e.opt-level = 3           # images
+# libwebp-sys.opt-level = 3     # images

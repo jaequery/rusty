@@ -47,6 +47,12 @@ fn app() -> &'static App {
     })
 }
 
+/// Called by the generated routes with the `RUSTY_BUILD_ID` the app was compiled with.
+#[doc(hidden)]
+pub fn set_build_id(id: Option<&'static str>) {
+    crate::cache::set_build_id(id);
+}
+
 /// The Worker's bindings (`env`), once the first request has arrived.
 ///
 /// `rusty::db` reads the `DB` binding from it; use it for other bindings:

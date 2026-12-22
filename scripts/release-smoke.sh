@@ -63,6 +63,26 @@ for template in minimal api-sqlite; do
 
   cd "$work/host/$app"
   rm -rf deploy # the committed bundle: everything checked below comes from this build
+  if [ "$template" = minimal ]; then
+    # The starter has no image: an 800 x 500 gradient, for the copies the CLI makes of public/.
+    mkdir -p public/images
+    node -e '
+      const { crc32, deflateSync } = require("node:zlib");
+      const [w, h] = [800, 500];
+      const rows = Buffer.alloc((w * 3 + 1) * h);
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) rows.set([(x * 255) / w, (y * 255) / h, 128], y * (w * 3 + 1) + 1 + x * 3);
+      const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+      const chunk = (type, data) => {
+        const body = Buffer.concat([Buffer.from(type), data]);
+        return Buffer.concat([u32(data.length), body, u32(crc32(body))]);
+      };
+      const header = Buffer.concat([u32(w), u32(h), Buffer.from([8, 2, 0, 0, 0])]);
+      process.stdout.write(Buffer.concat([
+        Buffer.from("89504e470d0a1a0a", "hex"),
+        chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0)),
+      ]));' > public/images/hero.png
+  fi
   rusty build --target workers
   has() { compgen -G "$1" > /dev/null || fail "$template: the build has no $1"; echo "$template: $(compgen -G "$1" | head -n 1)"; }
   has 'dist/worker/index.js'

@@ -91,6 +91,9 @@ enum Command {
         /// Do not rebuild a committed deploy/ (the Worker bundle) that is out of date
         #[arg(long)]
         no_bundle: bool,
+        /// With `--target workers`: only the quick, unoptimized build `rusty preview` serves (.rusty/preview/; deploy/ is left alone)
+        #[arg(long)]
+        preview: bool,
     },
     /// Run the app's tests (`cargo test`) and report failures as coded diagnostics
     ///
@@ -200,12 +203,18 @@ fn main() -> ExitCode {
         Command::Dev { port, json } => dev::run(port, json),
         Command::Build {
             target: Target::Native,
+            preview: true,
+            ..
+        } => Err("[RUSTY-E085] `--preview` is a Workers build: add `--target workers`".into()),
+        Command::Build {
+            target: Target::Native,
             json,
             static_export,
             out,
             trailing_slash,
             host,
             no_bundle,
+            ..
         } => build::run(
             json,
             !no_bundle,
@@ -226,8 +235,15 @@ fn main() -> ExitCode {
         Command::Build {
             target: Target::Workers,
             json: false,
+            preview,
             ..
-        } => workers::build().map(|_| ()),
+        } => {
+            if preview {
+                project::root().and_then(|root| workers::build_preview(&root))
+            } else {
+                workers::build().map(|_| ())
+            }
+        }
         Command::Build {
             target: Target::Workers,
             json: true,

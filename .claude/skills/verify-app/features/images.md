@@ -1,6 +1,8 @@
 # Images: `<Image>`, `/_rusty/image`, build-time copies, Open Graph images
 
-The minimal template has `public/images/hero.jpg`, `/images` (an `<Image>`) and `app/opengraph_image.rs`.
+New apps have none of this: `og` and `images` are off. Copy `bench/hero.jpg` to `public/images/`, add `app/images/page.rs`
+(an `<Image>` with `width=1600 height=1000 sizes=.. priority`) and `app/opengraph_image.rs` as `add_images` in
+`scripts/check-templates.sh` does, then turn the features on ("Optional features" in the template AGENTS.md).
 
 | Check | Expect |
 |---|---|

@@ -184,6 +184,42 @@ pub fn build(root: &Path, release: bool) -> Result<Option<Assets>, Error> {
     Ok(Some(assets))
 }
 
+/// Whether no source of the last `rusty dev` islands build was written since `built`, so
+/// building again would give the same files. The sources are the ones cargo recorded beside
+/// the WASM (the framework's too, when it is a path dependency). True without islands.
+pub fn unchanged_since(root: &Path, built: std::time::SystemTime) -> bool {
+    if source(root).is_none() {
+        return true;
+    }
+    let dep_info = root
+        .join("target")
+        .join(TARGET)
+        .join("debug/rusty_islands.d");
+    let Ok(text) = std::fs::read_to_string(dep_info) else {
+        return false;
+    };
+    let sources = dep_info_sources(&text);
+    !sources.is_empty()
+        && sources.iter().all(|file| {
+            std::fs::metadata(file)
+                .and_then(|m| m.modified())
+                .is_ok_and(|modified| modified < built)
+        })
+}
+
+/// The files after `<output>:` in cargo's dep-info (`\\ ` is a space in a path).
+fn dep_info_sources(text: &str) -> Vec<PathBuf> {
+    let Some((_, files)) = text.lines().next().and_then(|l| l.split_once(": ")) else {
+        return Vec::new();
+    };
+    files
+        .replace("\\ ", "\0")
+        .split(' ')
+        .filter(|f| !f.is_empty())
+        .map(|f| PathBuf::from(f.replace('\0', " ")))
+        .collect()
+}
+
 fn read(path: &Path) -> Result<Vec<u8>, Error> {
     std::fs::read(path)
         .map_err(|e| Error::Build(format!("[RUSTY-E057] cannot read {}: {e}", path.display())))

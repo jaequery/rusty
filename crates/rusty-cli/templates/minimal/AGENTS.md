@@ -48,12 +48,19 @@ before building anything and stop with `RUSTY-E179` (`RUSTY-E180` for a crates.i
 reports it as `version`. Two ways to fix it:
 
 ```sh
-# Install the command this app needs (the error prints the exact line):
+# Install the command this app needs. Linux x64: download the release `tag` names, check it, put it on PATH.
+version=v0.2.0 # the `tag` in Cargo.toml
+curl -fLO "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64"
+curl -fLO "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64.sha256"
+sha256sum -c rusty-linux-x64.sha256 && install -D -m 755 rusty-linux-x64 ~/.local/bin/rusty
+# Any other platform, or a `rev`: compile it (the error prints the exact line).
 cargo install --locked --git https://github.com/jaequery/rusty --tag v0.2.0 rusty-cli
 # Or move the app to the command's version: change `tag` on all three lines of Cargo.toml.
 ```
 
-Plain `cargo build` and `cargo test` need no `rusty` command and skip the comparison.
+Plain `cargo build` and `cargo test` need no `rusty` command and skip the comparison. To move the app to a newer
+release (the lockfile, the template files to refresh), follow
+https://github.com/jaequery/rusty#upgrade-an-existing-app.
 
 ## Dev loop
 
@@ -1040,7 +1047,9 @@ runs wrangler through `npx` (Node.js 22+) unless `wrangler` is installed.
 **Deploying (Fredrin hosting, or any JavaScript-only builder).** `rusty new` leaves a project that deploys
 from its first commit: it comes with a prebuilt `deploy/`, `Cargo.lock` and `wrangler.jsonc`. The host never compiles Rust: it
 runs `npm run build` (`scripts/hosting-build.mjs`, plain Node), which checks the committed `deploy/` and copies it to
-`dist/`, applies new `migrations/*.sql` to D1 and deploys.
+`dist/`, applies new `migrations/*.sql` to D1 and deploys. A host that has Rust can compile the app instead:
+https://github.com/jaequery/rusty#deploy lists what it needs and the commands. Keep the `Dockerfile` until a deploy
+without it has worked.
 
 **Before you commit a change, run `rusty build --target workers` and commit `deploy/` with it.** That is
 the one command. These run it for you:

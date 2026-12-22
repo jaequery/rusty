@@ -1,0 +1,195 @@
+name: release
+
+# A pushed tag `v<workspace version>` publishes the `rusty` command for Linux x64 and its
+# checksum as a GitHub release, after the same files built both smoke-test apps in a clean
+# container ("Releasing" in AGENTS.md). Without a tag (run by hand, or a pull request that
+# changes the version or these files) it is a dry run: everything but the release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - crates/rusty-cli/Cargo.toml
+      - .github/workflows/release.yml
+      - scripts/release-check-tag.sh
+      - scripts/release-smoke.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: tag matches the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      version: ${{ steps.source.outputs.version }}
+      worker-build: ${{ steps.source.outputs.worker-build }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The commit itself for a pull request, not a merge that exists nowhere else.
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          persist-credentials: false
+      - name: The tag is the workspace version, and not a -dev one
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/release-check-tag.sh "$TAG"
+      - id: source
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          worker_build=$(sed -n 's/^pub const WORKER_BUILD_VERSION: &str = "\(.*\)";/\1/p' crates/rusty-cli/src/workers.rs)
+          [ -n "$version" ] && [ -n "$worker_build" ]
+          {
+            echo "version=$version"
+            echo "worker-build=$worker_build"
+            echo "commit=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: static Linux x64 CLI
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      # No build cache: a release holds only what this run compiled.
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+      - name: cargo build
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: cargo build --release --locked -p rusty-cli --target x86_64-unknown-linux-musl
+      - name: The bundles `rusty new` ships are up to date
+        run: target/x86_64-unknown-linux-musl/release/rusty template-bundles --check
+      - name: Package
+        run: |
+          mkdir dist
+          cp target/x86_64-unknown-linux-musl/release/rusty dist/rusty-linux-x64
+          cd dist
+          if readelf --program-headers rusty-linux-x64 | grep INTERP; then
+            echo "::error::the CLI is not static"
+            exit 1
+          fi
+          sha256sum rusty-linux-x64 > rusty-linux-x64.sha256
+          cat rusty-linux-x64.sha256
+          ls -l
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  hosts:
+    name: runs on ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        image: ["debian:12", "ubuntu:22.04"]
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD/dist:/release:ro" "$IMAGE" sh -euc '
+            cd /release && sha256sum -c rusty-linux-x64.sha256
+            install -m 755 rusty-linux-x64 /usr/local/bin/rusty
+            rusty --version
+            cd /tmp && rusty new my-app && test -f my-app/deploy/worker/index.js'
+
+  smoke:
+    name: new, commit, clone, build in a clean container
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # Only the script: neither the runner's checkout nor its toolchain reaches the container.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          sparse-checkout: scripts/release-smoke.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      # New apps of a `-dev` version name its commit, which is on GitHub; those of a release name a
+      # tag, which in a dry run is not there yet. The container then gets this clone for GitHub.
+      - name: A stand-in for the tag
+        if: github.event_name != 'push' && !contains(needs.check.outputs.version, '-')
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: |
+          git clone --quiet --bare "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" rusty.git
+          git -C rusty.git fetch --quiet origin "$COMMIT"
+          git -C rusty.git tag -f "v$VERSION" "$COMMIT"
+          echo "RUSTY_SMOKE_GIT=/rusty.git" >> "$GITHUB_ENV"
+          echo "STAND_IN=-v $PWD/rusty.git:/rusty.git:ro" >> "$GITHUB_ENV"
+      - env:
+          WORKER_BUILD_VERSION: ${{ needs.check.outputs.worker-build }}
+        run: |
+          # shellcheck disable=SC2086 # STAND_IN: no arguments, or two
+          docker run --rm -e WORKER_BUILD_VERSION -e RUSTY_SMOKE_GIT ${STAND_IN:-} \
+            -v "$PWD/dist:/release:ro" -v "$PWD/scripts/release-smoke.sh:/smoke.sh:ro" \
+            node:22-bookworm bash /smoke.sh /release
+
+  publish:
+    name: publish the release
+    if: github.event_name == 'push'
+    needs: [check, build, hosts, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      # A draft until its files, downloaded again, are the ones the smoke test used. A draft left
+      # by a failed run is completed; a public release is never changed.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: |
+          if [ "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" != "$COMMIT" ]; then
+            echo "::error::$TAG moved while this ran: it is no longer $COMMIT"
+            exit 1
+          fi
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || echo none)
+          case "$draft" in
+            false) echo "::error::$TAG is already published"; exit 1 ;;
+            none) gh release create "$TAG" --draft --verify-tag --title "Rusty $TAG" --generate-notes ;;
+          esac
+          gh release upload "$TAG" --clobber dist/rusty-linux-x64 dist/rusty-linux-x64.sha256
+          gh release download "$TAG" --dir uploaded
+          diff -r dist uploaded
+          (cd uploaded && sha256sum -c rusty-linux-x64.sha256)
+          gh release edit "$TAG" --draft=false

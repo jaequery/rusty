@@ -12,7 +12,7 @@ Build and preview locally:
 
 ```sh
 rusty build --target workers           # deploy/ (commit it) and dist/: the Worker + its static files
-rusty preview --target workers         # local D1 migrations, then wrangler dev on :8787 (run again after edits)
+rusty preview --target workers         # local D1 migrations, then wrangler dev on :8787 (a quick, unoptimized build; run again after edits)
 ```
 
 On Workers:

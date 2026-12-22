@@ -35,7 +35,7 @@ use std::net::{SocketAddr, TcpListener as StdListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, StreamBody};
@@ -77,8 +77,19 @@ struct Status {
     js_error: Option<String>,
     /// `RUSTY_JS` of the running app: a JS change that alters it needs a rebuild.
     js_env: String,
+    /// The browser assets of the last rebuild, reused by edits that cannot change them.
+    assets: Option<BrowserAssets>,
     /// The page the browser loaded last (path and query): timed after each reload.
     last_page: Option<String>,
+}
+
+/// The JS bundles and islands compiled for the running app.
+#[derive(Clone)]
+struct BrowserAssets {
+    js_env: String,
+    islands_env: String,
+    /// When the islands build started: a source written later is not in it.
+    started: SystemTime,
 }
 
 struct Shared {
@@ -530,44 +541,29 @@ async fn rebuild(
     let classify_ms = change
         .started
         .map_or(0, |s| started.duration_since(s).as_millis());
-    let root_owned = root.to_path_buf();
-    let bundled = tokio::task::spawn_blocking(move || js::build(&root_owned, false)).await;
-    let js_env = match bundled {
-        Ok(Ok(bundle)) => bundle.map(|b| b.env()).unwrap_or_default(),
-        Ok(Err(failure)) => {
-            eprintln!("{}", failure.text);
-            fail(shared, failure.text, failure.diagnostics);
-            return;
-        }
-        Err(e) => {
-            fail_coded(shared, e.to_string());
-            return;
-        }
+    // An edit of server code only (what `hot` lists) leaves js/ alone, and usually the islands.
+    let reusable = {
+        let mut status = shared.status.lock().unwrap();
+        let assets = status.assets.take();
+        assets.filter(|a| {
+            change.hot.is_some()
+                && status.js_error.is_none()
+                && islands::unchanged_since(root, a.started)
+        })
     };
-    let root_owned = root.to_path_buf();
-    let built = tokio::task::spawn_blocking(move || islands::build(&root_owned, false)).await;
-    let islands_env = match built {
-        Ok(Ok(Some(assets))) => assets.env(),
-        Ok(Ok(None)) => String::new(),
-        // Toolchain not ready: serve the islands as static HTML and say why.
-        Ok(Err(islands::Error::Setup(msg))) => {
-            eprintln!(
-                "rusty dev: warning: {msg}\nrusty dev: islands render on the server but are not interactive"
-            );
-            String::new()
-        }
-        Ok(Err(islands::Error::Build(errors))) => {
-            let text =
-                format!("[RUSTY-E056] src/islands.rs did not build for the browser\n{errors}");
-            let diagnostic = Diagnostic::from_message(&text);
-            fail(shared, text, vec![diagnostic]);
-            return;
-        }
-        Err(e) => {
-            fail_coded(shared, e.to_string());
-            return;
-        }
+    let assets = match reusable {
+        Some(assets) => assets,
+        None => match browser_assets(root, shared).await {
+            Some(assets) => assets,
+            None => return,
+        },
     };
+    let BrowserAssets {
+        js_env,
+        islands_env,
+        ..
+    } = assets.clone();
+    shared.status.lock().unwrap().assets = Some(assets);
     let root_owned = root.to_path_buf();
     let js_env_build = js_env.clone();
     // What this build compiles: the baseline of the next hot patch.
@@ -689,6 +685,54 @@ async fn rebuild(
         },
         serde_json::json!({"event": "build", "ok": true, "kind": "rebuild", "ms": ms, "change": change.description, "file": change.file, "timing": timing.json()}),
     );
+}
+
+/// Bundles js/ and compiles the islands. `None`: it failed, and the failure is reported.
+async fn browser_assets(root: &Path, shared: &Arc<Shared>) -> Option<BrowserAssets> {
+    let root_owned = root.to_path_buf();
+    let bundled = tokio::task::spawn_blocking(move || js::build(&root_owned, false)).await;
+    let js_env = match bundled {
+        Ok(Ok(bundle)) => bundle.map(|b| b.env()).unwrap_or_default(),
+        Ok(Err(failure)) => {
+            eprintln!("{}", failure.text);
+            fail(shared, failure.text, failure.diagnostics);
+            return None;
+        }
+        Err(e) => {
+            fail_coded(shared, e.to_string());
+            return None;
+        }
+    };
+    let started = SystemTime::now();
+    let root_owned = root.to_path_buf();
+    let built = tokio::task::spawn_blocking(move || islands::build(&root_owned, false)).await;
+    let islands_env = match built {
+        Ok(Ok(Some(assets))) => assets.env(),
+        Ok(Ok(None)) => String::new(),
+        // Toolchain not ready: serve the islands as static HTML and say why.
+        Ok(Err(islands::Error::Setup(msg))) => {
+            eprintln!(
+                "rusty dev: warning: {msg}\nrusty dev: islands render on the server but are not interactive"
+            );
+            String::new()
+        }
+        Ok(Err(islands::Error::Build(errors))) => {
+            let text =
+                format!("[RUSTY-E056] src/islands.rs did not build for the browser\n{errors}");
+            let diagnostic = Diagnostic::from_message(&text);
+            fail(shared, text, vec![diagnostic]);
+            return None;
+        }
+        Err(e) => {
+            fail_coded(shared, e.to_string());
+            return None;
+        }
+    };
+    Some(BrowserAssets {
+        js_env,
+        islands_env,
+        started,
+    })
 }
 
 /// How long each step of a reload took, in ms (`None`: not part of this kind of reload).

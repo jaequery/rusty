@@ -2,12 +2,15 @@
 # For every starter template: `rusty new`, `cargo build`, `rusty test` (its example tests),
 # start the app binary and
 # require GET / = 200, plus a per-template check (blog post and 404, api-sqlite
-# create + list round-trip, i18n English at / and French at /fr with the switcher links, `--healthcheck`,
-# `/opengraph-image`, the minimal `/_rusty/image`; the blog exported with `rusty build --static` (with its
-# OG image) and
+# create + list round-trip, i18n English at / and French at /fr with the switcher links, `--healthcheck`;
+# the blog exported with `rusty build --static` and
 # served by `python3 -m http.server`). For minimal, also `rusty build` (npm ci from
 # the lockfile, the pinned esbuild, hashed JS bundles) and the release binary must serve
 # the JS island page, its bundle, and no JavaScript on `/`.
+#
+# Optional features: no template's dependency tree has the image crates (native or wasm32), and
+# what they add says so while it is off (RUSTY-E165, a 307 to the original image). For minimal,
+# `og` and `images` are then turned on the way AGENTS.md says and must serve a PNG and AVIF.
 #
 # Fredrin hosting, for every template: what `rusty new` wrote is committed with no other step and
 # passes `rusty doctor --hosting fredrin`; a clone of it, with no cargo on PATH, runs `npm ci &&
@@ -83,6 +86,25 @@ stop_wrangler() {
   pkill -KILL -f "$WRANGLER_DIR/" 2> /dev/null || true
 }
 stop_clone() { stop_wrangler; wait "$pid" 2>/dev/null || true; pid=""; cd "$WORK/t-$t"; }
+# A page with an <Image> and a link preview, which the templates leave to `og` and `images`.
+add_images() {
+  mkdir -p app/images public/images
+  cp "$REPO/bench/hero.jpg" public/images/hero.jpg
+  cat > app/images/page.rs <<'RS'
+use rusty::prelude::*;
+
+pub fn page() -> View {
+    view! { <Image src="/images/hero.jpg" alt="Mountains" width=1600 height=1000 sizes="(max-width: 720px) 100vw, 672px" priority /> }
+}
+RS
+  cat > app/opengraph_image.rs <<'RS'
+use rusty::prelude::*;
+
+pub fn image() -> View {
+    view! { <svg viewBox="0 0 1200 630"><text x="80" y="330" font-size="96" fill="#111">"My app"</text></svg> }
+}
+RS
+}
 status() { curl -s --max-time 20 -o /dev/null -w '%{http_code}' "$@"; }
 
 # The prebuilt bundles match the templates, and stay valid for any project name: cargo accepts the
@@ -195,6 +217,15 @@ RS
     rm -rf .rusty
   fi
 
+  # Lean by default: none of the crates behind `og` and `images`.
+  for platform in "" "--target wasm32-unknown-unknown"; do
+    # shellcheck disable=SC2086
+    cargo tree --prefix none -e normal,build $platform > tree.txt 2> cargo.log || { cat cargo.log >&2; fail "cargo tree $platform"; }
+    if grep -E '^(resvg|rav1e|image|libwebp-sys) ' tree.txt; then fail "the default app compiles image crates (cargo tree $platform)"; fi
+  done
+  echo "cargo tree: no resvg, rav1e, image or libwebp-sys, native and wasm32"
+  if [ "$t" = minimal ]; then add_images; fi
+
   cargo build -q
   # The template's example tests (tests/app.rs, rusty::test), as `rusty test --json` reports them.
   "$RUSTY" test --json > test.json 2> test.log || { cat test.json; tail -n 30 test.log >&2; fail "rusty test"; }
@@ -214,22 +245,38 @@ RS
   echo "GET / 200"
   PORT=$PORT "$CARGO_TARGET_DIR/debug/t-$t" --healthcheck || fail "--healthcheck failed while serving"
   echo "--healthcheck 0"
-  # Every template draws its link preview from app/opengraph_image.rs.
-  [ "$(curl -s -o og.png -w '%{http_code} %{content_type}' "$URL/opengraph-image")" = "200 image/png" ] || fail "GET /opengraph-image"
-  [ "$(head -c 8 og.png | od -An -tx1 | tr -d ' \n')" = "89504e470d0a1a0a" ] || fail "/opengraph-image is not a PNG"
-  curl -s "$URL/" | grep -q '<meta property="og:image" content="/opengraph-image">' || fail "/ has no og:image"
-  echo "GET /opengraph-image 200 image/png; / names it in og:image"
+
+  if [ "$t" = minimal ]; then
+    [ "$(status "$URL/opengraph-image")" = "501" ] || fail "opengraph_image.rs without the og feature is not 501"
+    curl -s "$URL/opengraph-image" | grep -q 'RUSTY-E165' || fail "opengraph_image.rs without the og feature does not say RUSTY-E165"
+    [ "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$URL/_rusty/image?url=/images/hero.jpg&w=640")" = "307 $URL/images/hero.jpg" ] || fail "/_rusty/image without the images feature is not a 307 to the original"
+    kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
+    echo "og and images off: /opengraph-image 501 RUSTY-E165, /_rusty/image 307 to the original"
+    # The documented step: the two features, and the dev-profile lines uncommented.
+    sed -i 's/features = \["workers"\]/features = ["workers", "og", "images"]/' Cargo.toml
+    sed -i -E 's/^# (\[profile\.dev\.package\]|[a-z0-9-]+\.opt-level = 3 .*)$/\1/' Cargo.toml
+    grep -q '^rav1e.opt-level = 3' Cargo.toml || fail "Cargo.toml has no dev-profile lines to uncomment"
+    cargo build -q 2> cargo.log || { cat cargo.log >&2; fail "cargo build with og and images"; }
+    if grep -q 'did not match any packages' cargo.log; then cat cargo.log >&2; fail "a dev-profile line names a crate that is not used"; fi
+    PORT=$PORT RUSTY_ROOT="$PWD" "$CARGO_TARGET_DIR/debug/t-$t" > app.log 2>&1 &
+    pid=$!
+    for _ in $(seq 1 60); do
+      [ "$(status "$URL/" || true)" = "200" ] && break
+      sleep 0.5
+    done
+    [ "$(curl -s -o og.png -w '%{http_code} %{content_type}' "$URL/opengraph-image")" = "200 image/png" ] || fail "GET /opengraph-image"
+    [ "$(head -c 8 og.png | od -An -tx1 | tr -d ' \n')" = "89504e470d0a1a0a" ] || fail "/opengraph-image is not a PNG"
+    curl -s "$URL/" | grep -q '<meta property="og:image" content="/opengraph-image">' || fail "/ has no og:image"
+    # <Image> through the optimizer: a format from Accept, only allowed widths and sources.
+    curl -s "$URL/images" | grep -q 'srcset="/_rusty/image?url=/images/hero.jpg&amp;w=16&amp;q=75' || fail "/images has no optimizer srcset"
+    [ "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H 'accept: image/avif,image/webp,*/*' "$URL/_rusty/image?url=/images/hero.jpg&w=640&q=75")" = "200 image/avif" ] || fail "AVIF from /_rusty/image"
+    [ "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H 'accept: */*' "$URL/_rusty/image?url=/images/hero.jpg&w=640")" = "200 image/jpeg" ] || fail "JPEG from /_rusty/image"
+    [ "$(status "$URL/_rusty/image?url=/images/hero.jpg&w=641")" = "400" ] || fail "a width not in RUSTY_IMAGE_SIZES is not 400"
+    [ "$(status "$URL/_rusty/image?url=https://example.com/a.jpg&w=640")" = "400" ] || fail "a remote URL without a pattern is not 400"
+    echo "og and images on, as AGENTS.md says: /opengraph-image 200 image/png, /_rusty/image AVIF or JPEG from Accept; width 641 and an unlisted host 400"
+  fi
 
   case "$t" in
-    minimal)
-      # <Image> through the optimizer: a format from Accept, only allowed widths and sources.
-      curl -s "$URL/images" | grep -q 'srcset="/_rusty/image?url=/images/hero.jpg&amp;w=16&amp;q=75' || fail "/images has no optimizer srcset"
-      [ "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H 'accept: image/avif,image/webp,*/*' "$URL/_rusty/image?url=/images/hero.jpg&w=640&q=75")" = "200 image/avif" ] || fail "AVIF from /_rusty/image"
-      [ "$(curl -s -o /dev/null -w '%{http_code} %{content_type}' -H 'accept: */*' "$URL/_rusty/image?url=/images/hero.jpg&w=640")" = "200 image/jpeg" ] || fail "JPEG from /_rusty/image"
-      [ "$(status "$URL/_rusty/image?url=/images/hero.jpg&w=641")" = "400" ] || fail "a width not in RUSTY_IMAGE_SIZES is not 400"
-      [ "$(status "$URL/_rusty/image?url=https://example.com/a.jpg&w=640")" = "400" ] || fail "a remote URL without a pattern is not 400"
-      echo "GET /_rusty/image: AVIF or JPEG from Accept; width 641 and an unlisted host 400"
-      ;;
     blog)
       curl -s "$URL/blog/hello-world" | grep -q '<title>Hello, world · My blog</title>' || fail "post title"
       [ "$(status "$URL/blog/no-such-post")" = "404" ] || fail "unknown post is not 404"
@@ -251,7 +298,6 @@ RS
       [ "$(status "$SURL/_rusty/globals.css")" = "200" ] || { kill "$spid"; fail "static globals.css"; }
       [ "$(status "$SURL/_rusty/nav.js")" = "200" ] || { kill "$spid"; fail "static nav.js"; }
       grep -q 'This page could not be found\|404' dist/404.html || { kill "$spid"; fail "404.html"; }
-      [ "$(head -c 4 dist/opengraph-image | od -An -tx1 | tr -d ' \n')" = "89504e47" ] || { kill "$spid"; fail "dist/opengraph-image is not a PNG"; }
       kill "$spid"; wait "$spid" 2>/dev/null || true
       echo "rusty build --static: / and /blog/hello-world/ served by python3 -m http.server, plus 404.html and assets"
       ;;

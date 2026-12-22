@@ -74,12 +74,35 @@ pub fn cargo_build(root: &Path, release: bool, islands: &str, js: &str) -> Resul
     cmd.current_dir(root)
         .env("RUSTY_ISLANDS", islands)
         .env("RUSTY_JS", js)
-        .env("RUSTY_IMAGES", images);
+        .env("RUSTY_IMAGES", images)
+        .env("RUSTY_INPUTS", rusty_build::optional_inputs(root));
+    if !release && has_cdylib(root) {
+        cmd.env("RUSTY_SKIP_CDYLIB", "1");
+    }
     cargo(cmd, root, "build", release, true, "bin", &[])
 }
 
+/// Whether the app's library is also a `cdylib` (for the Worker build).
+fn has_cdylib(root: &Path) -> bool {
+    std::fs::read_to_string(root.join("Cargo.toml")).is_ok_and(|toml| {
+        toml.lines()
+            .any(|l| l.trim_start().starts_with("crate-type") && l.contains("\"cdylib\""))
+    })
+}
+
+/// The warning of the `cdylib` link that `RUSTY_SKIP_CDYLIB` skips (see `rusty_build`): the
+/// version number `cc -dumpversion` prints.
+fn is_skipped_link(message: &serde_json::Value) -> bool {
+    message["code"]["code"] == "linker_messages"
+        && message["message"].as_str().is_some_and(|text| {
+            text.strip_prefix("linker stdout: ")
+                .is_some_and(|v| v.trim().chars().all(|c| c.is_ascii_digit() || c == '.'))
+        })
+}
+
 /// Runs [`crate::images::prepare`] and prints what it did (on stderr: `--json` keeps stdout
-/// for events). Returns the manifest path for `RUSTY_IMAGES` (empty when it failed).
+/// for events). Returns the manifest path for `RUSTY_IMAGES` (empty when there are
+/// no images, or it failed).
 pub fn prepare_images(root: &Path, variants: bool) -> String {
     let started = std::time::Instant::now();
     match crate::images::prepare(root, variants) {
@@ -99,7 +122,11 @@ pub fn prepare_images(root: &Path, variants: bool) -> String {
                     done.avif_bytes / 1024,
                 );
             }
-            done.manifest.to_string_lossy().into_owned()
+            if done.manifest.is_file() {
+                done.manifest.to_string_lossy().into_owned()
+            } else {
+                String::new() // no images
+            }
         }
         Err(e) => {
             eprintln!(
@@ -183,7 +210,9 @@ fn cargo(
             ]
             .iter()
             .any(|p| trimmed.starts_with(p));
-            if !progress {
+            // The warnings themselves are shown; the count may include a skipped one.
+            let count = trimmed.starts_with("warning: `") && trimmed.contains("(lib) generated ");
+            if !progress && !count {
                 if echo {
                     eprintln!("{line}");
                 }
@@ -210,6 +239,7 @@ fn cargo(
             continue;
         };
         match msg["reason"].as_str() {
+            Some("compiler-message") if is_skipped_link(&msg["message"]) => {}
             Some("compiler-message") => {
                 let coded = Diagnostic::from_rustc(&msg["message"], &prefix);
                 if let Some(rendered) = msg["message"]["rendered"].as_str() {

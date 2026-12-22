@@ -600,12 +600,12 @@ pub async fn og_image_response(
     {
         let _ = (view, size);
         eprintln!(
-            "rusty: [RUSTY-E165] {} needs the `og` feature of rusty: features = [\"og\"] in Cargo.toml",
+            "rusty: [RUSTY-E165] {} needs the `og` feature of rusty: add \"og\" to its features in Cargo.toml (AGENTS.md, \"Optional features\")",
             req.path()
         );
         refuse(
             501,
-            "[RUSTY-E165] opengraph_image.rs needs the `og` feature of rusty: add \"og\" to its features in Cargo.toml",
+            "[RUSTY-E165] opengraph_image.rs needs the `og` feature of rusty: add \"og\" to its features in Cargo.toml (AGENTS.md, \"Optional features\")",
         )
     }
 }

@@ -82,7 +82,7 @@ uses the framework from this checkout (`path` dependencies).
 `devloop.mjs` measures the edit → see loop instead of serving: how long from saving a file to
 the dev server serving the updated HTML. It copies `rusty/` and `next/` to a scratch directory
 (the Rusty copy depends on this checkout's crates by absolute path), starts `rusty dev --json`
-and `next dev`, and for each of `RUNS` (5) runs makes two edits to `/`, timing each until
+and `next dev`, and for each of `RUNS` (9) runs makes two edits to `/`, timing each until
 `GET /` (polled every `POLL_MS`, 5 ms) contains the new text:
 
 | Edit | `rusty/app/page.rs` | `next/app/page.jsx` |
@@ -101,9 +101,47 @@ Rusty's step timing from the `--json` `build` events (`classify_ms`, `patch_ms`,
 profile `rusty new` writes. Install `mold` to measure with it (`rusty dev` then links through
 `mold -run`; the machine line names it).
 
+A baseline to compare with comes from an older checkout and stays in the results as "before":
+
+```sh
+git worktree add /tmp/older <commit>
+LABEL=before RUSTY_CHECKOUT=/tmp/older node bench/devloop.mjs
+```
+
+## Build cost
+
+`build.mjs` measures what building costs, one command for all of it:
+
+```sh
+node bench/build.mjs                       # writes results/build.json and results/build.md
+LABEL=before RUSTY_CHECKOUT=/tmp/older node bench/build.mjs    # the "before" columns
+COLD_RUNS=1 WARM_RUNS=1 ONLY=starter node bench/build.mjs      # a quick look at one app
+```
+
+It builds three apps in a scratch directory: `rusty/` and `next/` (the same five pages) and
+`starter`, what `rusty new` writes. For each:
+
+| Step | What is timed |
+|---|---|
+| first dev build | `rusty dev` / `next dev` with nothing built, until `GET /` answers with the page |
+| production build | `rusty build` / `next build` from nothing, again with no change, and after one edit of a page title |
+| Worker build (`starter`) | `rusty build --target workers` the same three ways, and the quick build `rusty preview` serves (`--preview`) |
+
+- **From nothing** means without `target/`, `.rusty/` or `.next/`. Downloads are not timed: `npm ci`,
+  `cargo fetch` and one untimed build (which fetches Tailwind, esbuild, wasm-bindgen and wasm-opt) run first,
+  and the timed Rust builds run with `CARGO_NET_OFFLINE=true`. The OS file cache is warm on both sides.
+- **Memory** is the peak of the resident memory of the whole process tree, sampled every 100 ms from `/proc`.
+  Pages shared by several processes count once per process, on both sides.
+- **cargo and wasm-opt** times are how long a process of that name was running, from the same samples.
+- **Disk** is what the build wrote plus `node_modules`. The crates in `~/.cargo/registry` are not counted.
+
+It is Linux only and takes about an hour for a baseline of an older version, less for a current one. Run nothing
+else on the machine meanwhile. The settings are at the top of the script.
+
 ## Publishing
 
 `site/content/docs/benchmarks.md` includes `results/latest.md` at the
-`<!-- bench-results -->` marker and `results/devloop.md` at `<!-- devloop-results -->`. After a run you want to publish: commit `results/`, update
+`<!-- bench-results -->` marker, `results/devloop.md` at `<!-- devloop-results -->` and
+`results/build.md` at `<!-- build-results -->`. After a run you want to publish: commit `results/`, update
 the prose in that doc if a conclusion changed, and re-export the site
 (`scripts/export-site.sh`).

@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! .rusty/workers/build/index.js       the Worker module (+ index_bg.wasm)
+//! .rusty/preview/{build,assets}/      the same two from `rusty preview`: dev profile, no wasm-opt
 //! .rusty/workers/assets/              public/**, _rusty/globals.css, _rusty/islands/*, _rusty/js/**, AGENTS.md
 //! deploy/                             the committed deploy bundle: worker/ + assets/ + rusty-bundle.json
 //! dist/                               what wrangler serves: a copy of deploy/ (`npm run build` makes the same)
@@ -58,9 +59,22 @@ const PREBUILT_ENV: &str = "RUSTY_WORKERS_PREBUILT";
 /// Written by `rusty preview` after building, removed by the first build it skips.
 const PREBUILT_MARKER: &str = ".rusty/workers/prebuilt";
 
+/// Where a preview build goes, relative to the project root: `build/` and `assets/`.
+pub const PREVIEW_DIR: &str = ".rusty/preview";
+
 /// Builds the Worker. Returns the project root.
 pub fn build() -> Result<PathBuf> {
     build_in(&project::root()?)
+}
+
+/// Builds the Worker for `rusty preview` in [`PREVIEW_DIR`]: the dev profile, so it shares
+/// what `rusty dev` compiled, and no wasm-opt. Never touches `deploy/` or `dist/`, which
+/// only hold optimized builds.
+pub fn build_preview(root: &Path) -> Result {
+    let _lock = lock(root);
+    compile(root, false)?;
+    println!("rusty: built {PREVIEW_DIR}/ for local preview (not optimized; `rusty build --target workers` makes the one to deploy)");
+    Ok(())
 }
 
 /// [`build`] for the project in `root`.
@@ -76,60 +90,7 @@ pub fn build_in(root: &Path) -> Result<PathBuf> {
         println!("rusty: Worker already built by `rusty preview`");
         return Ok(root);
     }
-    if !root.join("src/lib.rs").is_file() {
-        return Err(
-            "[RUSTY-E080] a Workers build needs the app in a library: move `mod ...;` and `rusty::routes!();` from src/main.rs into src/lib.rs, make src/main.rs `fn main() { rusty::run(<crate_name>::app()); }`, and add `[lib] crate-type = [\"cdylib\", \"rlib\"]` to Cargo.toml (see AGENTS.md, \"Cloudflare Workers\")"
-                .into(),
-        );
-    }
-
-    let program = ensure_toolchain(&root)?;
-    tailwind::build(&root, true)?;
-    println!("rusty: built {} (minified)", tailwind::OUTPUT);
-
-    // JS bundles (release): their hashed names reach the route table through `RUSTY_JS`,
-    // and the files ship as static assets under `_rusty/js/`.
-    let js_env = match js::build(&root, true) {
-        Ok(Some(bundle)) => {
-            println!(
-                "rusty: bundled js/ → {}/ ({} KiB of entries)",
-                js::ASSETS_DIR,
-                bundle.bytes / 1024
-            );
-            bundle.env()
-        }
-        Ok(None) => String::new(),
-        Err(failure) => return Err(failure.text),
-    };
-
-    // Islands: the browser WASM is built first; its hashed names reach the Worker's
-    // route table through `RUSTY_ISLANDS`, and the files ship as static assets.
-    let islands_env = match islands::build(&root, true) {
-        Ok(Some(assets)) => {
-            println!(
-                "rusty: built islands → {}/{} ({} KiB of wasm)",
-                islands::ASSETS_DIR,
-                assets.wasm,
-                assets.wasm_bytes / 1024
-            );
-            assets.env()
-        }
-        Ok(None) => String::new(),
-        Err(islands::Error::Setup(msg)) => return Err(msg),
-        Err(islands::Error::Build(msg)) => {
-            return Err(format!(
-                "[RUSTY-E056] src/islands.rs did not build for the browser\n{msg}"
-            ))
-        }
-    };
-    // Cargo.lock as this build leaves it (a new app has none, a new dependency is not in it
-    // yet), so the build id and the source hash below see the files the Worker is built from.
-    sync_cargo_lock(&root);
-    let id = build_id(&root);
-    // Taken before compiling: when a file changes meanwhile, the bundle must read as stale.
-    let source = source_hash(&root);
-    worker_build(&root, &program, &islands_env, &js_env, &id)?;
-    copy_assets(&root)?;
+    let (id, source) = compile(&root, true)?;
     let wasm = root.join(OUT_DIR).join("build/index_bg.wasm");
     let size = std::fs::metadata(&wasm).map(|m| m.len()).unwrap_or(0);
     println!(
@@ -149,8 +110,7 @@ pub fn build_in(root: &Path) -> Result<PathBuf> {
     }
 
     let config = root.join("wrangler.jsonc");
-    if config.exists() || root.join("wrangler.toml").exists() || root.join("wrangler.json").exists()
-    {
+    if has_config(&root) {
         println!("rusty: using your wrangler config (rusty never overwrites it)");
         if let Some(hint) = config_hint(&root) {
             println!("{hint}");
@@ -163,6 +123,66 @@ pub fn build_in(root: &Path) -> Result<PathBuf> {
     }
     println!("rusty: run it locally with `rusty preview --target workers`");
     Ok(root)
+}
+
+/// The steps of every Worker build: CSS, JS bundles, islands, the wasm and the static assets,
+/// in [`OUT_DIR`] (`release`) or [`PREVIEW_DIR`]. Returns the build id and the source hash.
+fn compile(root: &Path, release: bool) -> Result<(String, String)> {
+    if !root.join("src/lib.rs").is_file() {
+        return Err(
+            "[RUSTY-E080] a Workers build needs the app in a library: move `mod ...;` and `rusty::routes!();` from src/main.rs into src/lib.rs, make src/main.rs `fn main() { rusty::run(<crate_name>::app()); }`, and add `[lib] crate-type = [\"cdylib\", \"rlib\"]` to Cargo.toml (see AGENTS.md, \"Cloudflare Workers\")"
+                .into(),
+        );
+    }
+
+    let program = ensure_toolchain(root)?;
+    tailwind::build(root, true)?;
+    println!("rusty: built {} (minified)", tailwind::OUTPUT);
+
+    // JS bundles (release): their hashed names reach the route table through `RUSTY_JS`,
+    // and the files ship as static assets under `_rusty/js/`.
+    let js_env = match js::build(root, true) {
+        Ok(Some(bundle)) => {
+            println!(
+                "rusty: bundled js/ → {}/ ({} KiB of entries)",
+                js::ASSETS_DIR,
+                bundle.bytes / 1024
+            );
+            bundle.env()
+        }
+        Ok(None) => String::new(),
+        Err(failure) => return Err(failure.text),
+    };
+
+    // Islands: the browser WASM is built first; its hashed names reach the Worker's
+    // route table through `RUSTY_ISLANDS`, and the files ship as static assets.
+    let islands_env = match islands::build(root, release) {
+        Ok(Some(assets)) => {
+            println!(
+                "rusty: built islands → {}/{} ({} KiB of wasm)",
+                islands::ASSETS_DIR,
+                assets.wasm,
+                assets.wasm_bytes / 1024
+            );
+            assets.env()
+        }
+        Ok(None) => String::new(),
+        Err(islands::Error::Setup(msg)) => return Err(msg),
+        Err(islands::Error::Build(msg)) => {
+            return Err(format!(
+                "[RUSTY-E056] src/islands.rs did not build for the browser\n{msg}"
+            ))
+        }
+    };
+    // Cargo.lock as this build leaves it (a new app has none, a new dependency is not in it
+    // yet), so the build id and the source hash below see the files the Worker is built from.
+    sync_cargo_lock(root);
+    let id = build_id(root);
+    // Taken before compiling: when a file changes meanwhile, the bundle must read as stale.
+    let source = source_hash(root);
+    worker_build(root, &program, &islands_env, &js_env, &id, release)?;
+    copy_assets(root, release)?;
+    Ok((id, source))
 }
 
 /// Held while a bundle is built: an exclusive SQLite transaction on `.rusty/bundle.lock`,
@@ -178,6 +198,13 @@ fn lock(root: &Path) -> Option<rusqlite::Connection> {
     db.busy_timeout(std::time::Duration::from_secs(900)).ok()?;
     db.execute_batch("BEGIN EXCLUSIVE").ok()?;
     Some(db)
+}
+
+/// Whether the project has a wrangler config.
+fn has_config(root: &Path) -> bool {
+    ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]
+        .iter()
+        .any(|name| root.join(name).exists())
 }
 
 /// Lets cargo write what is missing from Cargo.lock (never upgrading what is there).
@@ -327,14 +354,37 @@ pub fn refresh(root: &Path) -> Result<bool> {
     }
 }
 
-fn worker_build(root: &Path, program: &str, islands: &str, js: &str, build_id: &str) -> Result {
-    let out = format!("{OUT_DIR}/build");
-    println!("rusty: compiling to wasm32 with {program} (release)");
+/// The output directory of a `release` or preview build.
+fn out_dir(release: bool) -> &'static str {
+    if release {
+        OUT_DIR
+    } else {
+        PREVIEW_DIR
+    }
+}
+
+fn worker_build(
+    root: &Path,
+    program: &str,
+    islands: &str,
+    js: &str,
+    build_id: &str,
+    release: bool,
+) -> Result {
+    let out = format!("{}/build", out_dir(release));
+    let (profile, args): (_, &[&str]) = if release {
+        ("release", &["--release"])
+    } else {
+        ("dev", &["--dev", "--no-opt"])
+    };
+    println!("rusty: compiling to wasm32 with {program} ({profile})");
     // The images in public/ and their resized copies (served as static assets).
     let images = crate::project::prepare_images(root, true);
     let status = Command::new(program)
-        .args(["--release", "--out-dir", &out])
+        .args(args)
+        .args(["--out-dir", &out])
         .env("RUSTY_IMAGES", images)
+        .env("RUSTY_INPUTS", rusty_build::optional_inputs(root))
         // Namespaces the page cache (Cache API keys): a new build never serves pages
         // stored by an old one. Stable while the sources are unchanged.
         .env("RUSTY_BUILD_ID", build_id)
@@ -361,8 +411,8 @@ fn worker_build(root: &Path, program: &str, islands: &str, js: &str, build_id: &
 
 /// Copies `public/**`, the compiled CSS, the island assets, the JS bundles and `AGENTS.md` into the assets directory,
 /// at the same URLs the native server serves them from.
-fn copy_assets(root: &Path) -> Result {
-    let assets = root.join(ASSETS);
+fn copy_assets(root: &Path, release: bool) -> Result {
+    let assets = root.join(out_dir(release)).join("assets");
     if assets.exists() {
         std::fs::remove_dir_all(&assets).map_err(|e| format!("clear {}: {e}", assets.display()))?;
     }
@@ -854,9 +904,17 @@ fn has_migrations(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Builds the Worker, applies `migrations/` to the local D1, then runs `wrangler dev`.
+/// Builds the Worker for local use, applies `migrations/` to the local D1, then runs
+/// `wrangler dev`.
 pub fn preview(port: u16) -> Result {
-    let root = build()?;
+    let root = project::root()?;
+    // With an older config wrangler runs `rusty build --target workers` itself and serves that.
+    let own_build = config_hint(&root).is_none() && has_config(&root);
+    if own_build {
+        build_preview(&root)?;
+    } else {
+        build_in(&root)?;
+    }
     let wrangler = wrangler()?;
 
     // A config from an older `rusty` has `build.command` (`rusty build --target workers`),
@@ -900,6 +958,14 @@ pub fn preview(port: u16) -> Result {
     let port = port.to_string();
     println!("rusty: starting wrangler dev on http://127.0.0.1:{port}");
     let mut args = vec!["dev", "--port", &port, "--ip", "127.0.0.1"];
+    let (main, assets) = (
+        format!("{PREVIEW_DIR}/build/index.js"),
+        format!("{PREVIEW_DIR}/assets"),
+    );
+    if own_build {
+        // Instead of the config's `main` and `assets.directory`; the rest of it applies.
+        args.extend([main.as_str(), "--assets", assets.as_str()]);
+    }
     // Signed cookies and sessions need RUSTY_SECRET: unless `.dev.vars` sets one, the
     // preview gets a random one. Never the environment's: it would show in `ps`.
     let secret_var;

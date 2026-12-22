@@ -1048,7 +1048,8 @@ nothing for it: plain `<a href>` and `<form method="get">` are enough.
   resolved, no streaming.
 - **Prefetch** on hover, focus and touch (30 s); `data-rusty-prefetch` on a link prefetches it when it
   scrolls into view, `data-rusty-prefetch="false"` never. Not with Save-Data, `rel="nofollow"` or other
-  origins.
+  origins. A successful Server Action (a redirect or a 2xx answer, not a `422`) drops every prefetched
+  page, so the next click shows fresh data.
 - **Back/forward** restore the page and its scroll position. New pages scroll to the top or `#hash`,
   focus `<main>`, and the title is announced in an `aria-live` region.
 - **Falls back to a full load** on a 5xx, a non-HTML response, a network error, links to files

@@ -32,6 +32,7 @@ printf 'use rusty::prelude::*;\npub fn metadata() -> Metadata { Metadata::new().
 | `curl -sI "$URL/_rusty/nav.js?v=x"` | `200`, `text/javascript`, `cache-control: public, max-age=31536000, immutable` |
 | `curl -s -H 'x-rusty-nav: 1' -D - $URL/<streamed page>` | `x-rusty-render: buffered`, sections resolved, no `<template>` |
 | Browser: open `/shop`, set `window.__m = 1`, click `+` three times, hover `#to-b`, click it | a fetch of `/shop/b` with `x-rusty-nav: 1` on hover (prefetch), no document request on click; URL `/shop/b`, title `Page B · <app>`, `window.__m === 1`, the count still `3`, focus on `<main>`, `[aria-live]` reads the title |
+| Browser: hover a link to a page showing a count, then submit a POST form whose action changes the count (redirect, 2xx re-render or JSON), then click the link | a second fetch of the page and the new count; with no action, or a `422` answer, the click sends no second fetch |
 | Browser: back, then forward | URLs and titles follow, the count stays `3`, the scroll position of `/shop` comes back |
 | Browser: from `/` (no islands) click the `/counter` link | the counter hydrates (the loader is inserted) and counts |
 | Browser: navigate away from a page with an island | the removed `<rusty-island>` has `__rustyDispose === null` (disposed) |

@@ -8,6 +8,7 @@ const scrolls = new Map(); // history key -> [x, y]
 let key = (H.state && H.state.rusty) || newKey();
 let current = here(); // path + query of the page on screen
 let seq = 0, ctrl = null, announcer = null;
+let actions = 0; // successful actions so far: pages requested before the last one are stale
 function newKey() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
 function here() { return L.pathname + L.search; }
 function state(extra) { const s = H.state; return Object.assign({}, s && typeof s === "object" ? s : null, extra); }
@@ -76,6 +77,7 @@ const keep = [scrollX, scrollY];
 let r, type, html;
 try {
 r = await fetch(url.href, { method: "POST", body, headers: { "x-rusty-nav": "1", accept: "text/html" }, credentials: "same-origin" });
+if (r.ok || r.redirected) { actions++; prefetched.clear(); }
 type = r.headers.get("content-type") || "";
 if (type.startsWith("text/html")) html = await r.text();
 } catch (error) {
@@ -157,7 +159,10 @@ if (ctrl) ctrl.abort();
 const c = (ctrl = new AbortController());
 let page = o.page || null;
 if (!page) {
-try { page = await (takePrefetched(href) || request(href, c.signal)); } catch { if (c.signal.aborted) return; page = null; }
+let at;
+try {
+do { at = actions; page = await (takePrefetched(href) || request(href, c.signal)); } while (at !== actions && id === seq);
+} catch { if (c.signal.aborted) return; page = null; }
 }
 if (id !== seq) return;
 if (!page) return hard(href, o);

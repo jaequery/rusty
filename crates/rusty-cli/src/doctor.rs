@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use crate::diag::Diagnostic;
 use crate::tailwind::{self, BinaryStatus};
-use crate::{esbuild, js, npm, project, routes, Result};
+use crate::{esbuild, js, npm, project, release, routes, Result};
 
 /// A host whose rules `rusty doctor --hosting` checks.
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -134,6 +134,20 @@ fn tailwind_binary() -> Check {
             )),
         ),
         Err(e) => failed(name, Diagnostic::from_message(&e)),
+    }
+}
+
+/// Whether the app uses this command's version of Rusty (see `release.rs`).
+fn rusty_version(root: &Path) -> Check {
+    let name = "version";
+    match release::check(root) {
+        Ok(Some(version)) => check(
+            name,
+            Status::Ok,
+            format!("the app and this command use Rusty {version}"),
+        ),
+        Ok(None) => check(name, Status::Skip, "the app does not depend on `rusty`"),
+        Err(problem) => failed(name, Diagnostic::from_message(&String::from(problem))),
     }
 }
 
@@ -365,6 +379,7 @@ pub fn checks() -> (Option<std::path::PathBuf>, Vec<Check>) {
         }
     };
     checks.push(check("project", Status::Ok, root.display().to_string()));
+    checks.push(rusty_version(&root));
     checks.extend(inspect_project(&root));
     checks.push(esbuild_binary(&root));
     checks.push(package_manager(&root));
@@ -434,7 +449,8 @@ mod tests {
     fn project(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("rusty-doctor-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        crate::new::write_template(&dir, "minimal", "demo").unwrap();
+        let source = crate::release::Source::Path("/rusty".into());
+        crate::new::write_template(&dir, "minimal", "demo", &source).unwrap();
         dir
     }
 

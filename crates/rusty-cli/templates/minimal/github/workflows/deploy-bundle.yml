@@ -50,7 +50,12 @@ jobs:
       - name: Rebuild and commit deploy/
         if: steps.check.outputs.stale == 'true'
         run: |
-          command -v rusty > /dev/null || cargo install --locked {{rusty_install}}
+          # The `rusty` command must be the version of Rusty the app uses: the one in Cargo.lock.
+          if ! command -v rusty > /dev/null; then
+            source=$(sed -n '/^name = "rusty-build"$/,/^$/s/^source = "git+\(.*\)"$/\1/p' Cargo.lock)
+            [ -n "$source" ] || { echo "::error::Cargo.lock does not say which commit of Rusty the app uses. Run 'rusty build --target workers' and commit Cargo.lock and deploy/."; exit 1; }
+            cargo install --locked --git "${source%%[?#]*}" --rev "${source##*#}" rusty-cli
+          fi
           rusty build --target workers
           node scripts/hosting-build.mjs --check
           git config user.name "github-actions[bot]"

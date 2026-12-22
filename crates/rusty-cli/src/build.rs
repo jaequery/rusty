@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::diag::{self, Diagnostic};
-use crate::{islands, js, project, tailwind, Result};
+use crate::{islands, js, project, release, tailwind, Result};
 
 /// Where `rusty build` records the release binary for `rusty start`.
 const BIN_RECORD: &str = ".rusty/release-bin";
@@ -103,6 +103,7 @@ fn build(json: bool, export: Option<&StaticExport>) -> std::result::Result<Built
         }
     };
     let root = project::root().map_err(coded)?;
+    release::check(&root).map_err(|p| coded(p.into()))?;
     tailwind::build(&root, true).map_err(coded)?;
     say(format!("rusty: built {} (minified)", tailwind::OUTPUT));
     let js_env = match js::build(&root, true) {

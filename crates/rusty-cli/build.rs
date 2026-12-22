@@ -1,6 +1,7 @@
 //! Embeds `templates/<name>/**` into the binary as `TEMPLATES`, the prebuilt Worker bundles
 //! `bundles/<name>/**` as `BUNDLES`, and (built from a checkout) hashes of the framework's
 //! manifests and sources, which say when a bundle has to be made again (see `bundles.rs`).
+//! Also bakes in the commit being built (`RUSTY_COMMIT`, see `release.rs`).
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -50,6 +51,40 @@ fn hash(base: &Path, files: &[PathBuf]) -> String {
     format!("{h:016x}")
 }
 
+/// The commit of the checkout in `workspace`; empty when git does not say (a source archive), or
+/// when the repository around it is not Rusty's own.
+fn commit(workspace: &Path) -> String {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(workspace)
+            // A git hook's variables name another repository.
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let top =
+        git(&["rev-parse", "--show-toplevel"]).and_then(|t| Path::new(&t).canonicalize().ok());
+    if top.is_none() || top != workspace.canonicalize().ok() {
+        return String::new();
+    }
+    // What changes when HEAD moves: a checkout, a commit on the branch.
+    let branch = git(&["symbolic-ref", "-q", "HEAD"]);
+    for name in ["HEAD", "logs/HEAD"].into_iter().chain(branch.as_deref()) {
+        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+            let path = workspace.join(path);
+            if path.is_file() {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
+    }
+    git(&["rev-parse", "HEAD"]).unwrap_or_default()
+}
+
 fn main() {
     let cli = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut code = embed(&cli.join("templates"), "TEMPLATES");
@@ -57,6 +92,14 @@ fn main() {
 
     let workspace = cli.join("../..");
     let crates = ["rusty", "rusty-build", "rusty-macros"].map(|c| workspace.join("crates").join(c));
+    let commit = commit(&workspace);
+    println!("cargo:rustc-env=RUSTY_COMMIT={commit}");
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let long = match commit.get(..7) {
+        Some(short) => format!("{version} ({short})"),
+        None => version,
+    };
+    println!("cargo:rustc-env=RUSTY_LONG_VERSION={long}");
     let mut manifests = vec![workspace.join("Cargo.toml")];
     manifests.extend(crates.iter().map(|c| c.join("Cargo.toml")));
     let mut sources = Vec::new();

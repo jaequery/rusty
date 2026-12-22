@@ -72,6 +72,7 @@ pub fn cargo_build(root: &Path, release: bool, islands: &str, js: &str) -> Resul
         None => cargo_command(),
     };
     cmd.current_dir(root)
+        .env(crate::release::VERSION_ENV, crate::release::VERSION)
         .env("RUSTY_ISLANDS", islands)
         .env("RUSTY_JS", js)
         .env("RUSTY_IMAGES", images);

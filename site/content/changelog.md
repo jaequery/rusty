@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased: v0.1
+## Unreleased: v0.2
 
 The first version of Rusty, built in the open.
 
@@ -30,6 +30,7 @@ The first version of Rusty, built in the open.
 
 - **`rusty new`, `rusty dev`, `rusty build`, `rusty start`.** Live reload, an in-browser error overlay and a C2 welcome page drawn from the real route table.
 - **A faster dev loop.** Markup-only `view!` edits (text, classes, static elements) are hot-patched into the running app with no `cargo build`. Every reload prints its timing (classify, build or patch, restart, first byte; `timing` in `--json`). New projects get a lean dev profile, `rusty dev` links through `mold -run` when mold is installed, and `rusty doctor` reports all three. See [Benchmarks](/docs/benchmarks#dev-loop).
+- **One version for the app and the command.** `rusty new` pins Rusty by git tag (or commit, for a `-dev` version), and `rusty build`, `rusty dev` and `rusty preview` refuse an app of another version (`RUSTY-E179`) instead of building it without its JavaScript or images. See [Getting started](/docs/getting-started#install-the-cli).
 - **Tailwind v4.** The official standalone CLI, pinned and checksum-verified, run by `rusty dev` and `rusty build`.
 - **Agent tooling.** `AGENTS.md` in every project, `/llms.txt`, `/_rusty/routes.json`, Markdown responses for `Accept: text/markdown`, `rusty routes --json`, `rusty doctor --json` and NDJSON diagnostics from `rusty dev --json`.
 - **`rusty capture <url>`.** Saves a site's look (screenshots, layout outline, design tokens, a Tailwind `@theme`) as a reference to rebuild its style, without copying its content.

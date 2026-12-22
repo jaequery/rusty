@@ -34,7 +34,7 @@ Fredrin hosting runs only `npm run build`, then `wrangler deploy`. Prove that pa
 | Action | Expected state |
 |---|---|
 | `npm run build` after `rm -rf deploy` in a fresh `rusty new` app | exit 1, `[RUSTY-E107] no Worker bundle: deploy/rusty-bundle.json is missing` |
-| `rusty new` (seconds: `deploy/` is prebuilt), `git add -A && git commit`, then `git clone` it elsewhere | `git ls-files deploy/worker` lists `index.js` and `index_bg.wasm` |
+| `RUSTY_PATH=<checkout> rusty new` (seconds: `deploy/` is prebuilt), `git add -A && git commit`, then `git clone` it elsewhere | `git ls-files deploy/worker` lists `index.js` and `index_bg.wasm` |
 | In the clone: `env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin bash -c 'command -v cargo; npm ci && npm run build && npx wrangler@4.176.0 deploy --dry-run'` | no cargo; `copied deploy/ to dist/`; the dry run lists `env.DB` and exits 0 |
 | Same env: `npx wrangler@4.176.0 d1 migrations apply DB --local`, then `npx wrangler@4.176.0 dev --port 8790` | `/` and `/_rusty/globals.css` 200; api-sqlite: `POST /api/items` 201, then `GET /api/items` lists it |
 | Append a line to `app/page.rs` in the clone, `npm run build` | exit 1, `[RUSTY-E108] deploy/ was built from other sources`; `RUSTY_ALLOW_STALE_BUNDLE=1 npm run build` copies it anyway |

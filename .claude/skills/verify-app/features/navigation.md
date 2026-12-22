@@ -3,7 +3,7 @@
 Code: `crates/rusty/src/nav.rs` (markers, injection, `/_rusty/nav.js`), `crates/rusty/src/nav.js` (the
 runtime), `layout_open`/`layout_close` calls in `crates/rusty-build/src/lib.rs` codegen, the loader's
 `window.__rustyIslands.scan()` and `__rustyDispose` in `crates/rusty/src/island.rs`.
-Tests: `cargo test -p rusty --lib nav` and the `nav_*` tests in `fixtures/app/tests/app.rs`.
+Tests: `node --test crates/rusty/tests/nav.test.mjs` (POST forms), `cargo test -p rusty --lib nav` and the `nav_*` tests in `fixtures/app/tests/app.rs`.
 
 Set up two pages that share a layout with an island in it (the template's `Counter`):
 
@@ -37,6 +37,7 @@ printf 'use rusty::prelude::*;\npub fn metadata() -> Metadata { Metadata::new().
 | Browser: from `/` (no islands) click the `/counter` link | the counter hydrates (the loader is inserted) and counts |
 | Browser: navigate away from a page with an island | the removed `<rusty-island>` has `__rustyDispose === null` (disposed) |
 | Browser: GET form submit | URL gets `?q=…`, no document request |
+| Browser: submit a POST form whose response is dropped after the server got it | one POST, no document request, the typed values stay, no `aria-busy`/`data-pending`, `rusty:action` with `detail.status === 0` |
 | Browser: add `data-rusty-reload` to a link and click it | a real document load (`window.__m` is gone) |
 | Browser with JavaScript disabled: click `#to-b` | a normal document load, page renders |
 | Edit a page file after a client navigation | `rusty dev` reloads the current (navigated) URL; a broken build shows the overlay |

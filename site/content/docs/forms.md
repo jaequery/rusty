@@ -110,3 +110,15 @@ Anything else is a `403` (`RUSTY-E017`). You write nothing for it. Forms that po
 ## Without a reload
 
 With JavaScript on, POST forms to this site are sent with `fetch`. While the request is pending the form has `aria-busy="true"` and `data-pending` (style it with `data-[pending]:opacity-60` in Tailwind), and a second submit is ignored. A redirect becomes a client navigation (to another origin: a full one). A re-rendered page is swapped in place, keeps the scroll position, and focuses the first `aria-invalid="true"` field. A JSON answer fires `rusty:action` on the form with `detail: { status, json }`. `data-rusty-reload` on a form submits it the normal way, and cancelling the `rusty:submit` event lets your own code take over.
+
+### When the connection drops
+
+If the request fails or its answer is lost, the action may still have run on the server, so Rusty never sends the form again by itself. The form stops being pending, keeps what was typed, and fires `rusty:action` with `detail: { status: 0, json: null, error }`. Nothing is shown by default, so tell the visitor and let them decide:
+
+```js
+document.addEventListener("rusty:action", (e) => {
+  if (e.detail.status !== 0) return;
+  document.querySelector("#form-status").textContent =
+    "The connection dropped. This may have been saved already: check before sending it again.";
+});
+```

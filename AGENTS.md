@@ -292,6 +292,8 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
      the deepest shared pair (no shared marker: the whole `<body>`). Islands in removed nodes are disposed
      through `el.__rustyDispose()` (set by `hydrate_island`); new ones hydrate through
      `window.__rustyIslands.scan()` from the loader, which it inserts if the page had none.
+   - Prefetched pages (30 s) are dropped by a successful action (`post()`: a redirect or a 2xx, not a `422`),
+     and `navigate()` loads again a page that was still in flight at that moment.
 
 15. JS islands and npm (`crates/rusty-cli/src/{esbuild,js,npm}.rs`, `crates/rusty/src/js.rs`): `rusty add`
    runs npm, pnpm or bun (the lockfile's, else the first installed) on `package.json` + the lockfile. Every

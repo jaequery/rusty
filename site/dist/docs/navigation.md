@@ -76,6 +76,8 @@ The hash covers the layout's own markup, without its children. Two pages whose l
 
 Links are fetched ahead when the pointer rests on them, when they get keyboard focus, or on touch. The result is kept for 30 seconds and used by the click. Add `data-rusty-prefetch` to prefetch a link as soon as it scrolls into view; `data-rusty-prefetch="false"` never prefetches. Nothing is prefetched with Save-Data on, for `rel="nofollow"` links, or for other origins.
 
+A successful [Server Action](/docs/forms) (a redirect or a 2xx answer) drops every prefetched page, including those still loading, so the next click shows the data the action changed. A `422` re-render or any other error answer keeps them. A submission your own `rusty:submit` listener takes over does not drop them.
+
 ## Back and forward
 
 Back and forward show the page from memory when it was visited in this tab, or fetch it again, and restore the scroll position of that entry.

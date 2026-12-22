@@ -151,7 +151,7 @@ git config core.hooksPath .githooks
 <p>Then compare these with the new app's and change them by hand, because yours may hold your own edits:</p>
 <ul>
 <li><code>package.json</code>: <code>"build": "node scripts/hosting-build.mjs"</code> under <code>scripts</code>. No <code>package.json</code> yet: copy it and <code>package-lock.json</code>.</li>
-<li><code>wrangler.jsonc</code>: <code>main</code> is <code>dist/worker/index.js</code>, <code>assets.directory</code> is <code>dist/assets</code>, and there is no <code>build</code> section. <code>rusty build --target workers</code> names what is left to change.</li>
+<li><code>wrangler.jsonc</code>: <code>main</code> is <code>dist/worker/index.js</code>, <code>assets.directory</code> is <code>dist/assets</code>, and there is no <code>build</code> section. <code>rusty build --target workers</code> writes the file when it is missing, else names what is left to change.</li>
 <li><code>.gitignore</code>: ignores <code>/dist</code>, and does not ignore <code>deploy/</code>.</li>
 <li><code>Dockerfile</code> and <code>.dockerignore</code>: they pin the Tailwind and esbuild versions of the <code>rusty</code> that wrote them.</li>
 </ul>

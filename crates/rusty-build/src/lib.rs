@@ -433,29 +433,29 @@ fn island_assets(root: &Path) -> Option<(String, String)> {
 /// the assets it announces (`announces`: `RUSTY_ISLANDS`, `RUSTY_JS` or `RUSTY_IMAGES` is set).
 /// It would leave out what it does not know of. Plain cargo sets none of them.
 fn cli_mismatch(cli: Option<&str>, announces: bool) -> Option<BuildError> {
-    let cli = match cli {
-        Some(cli) if cli == VERSION => return None,
-        Some(cli) => cli,
-        None if announces => "0.1.0 or older",
-        None => return None,
-    };
+    if cli == Some(VERSION) || (cli.is_none() && !announces) {
+        return None;
+    }
     let install = if is_release(VERSION) {
         format!("`cargo install --locked --git {REPOSITORY} --tag v{VERSION} rusty-cli`")
     } else {
         "`cargo install --locked --git <url> --rev <commit> rusty-cli` with the url and commit of `rusty` in Cargo.lock (`--path <checkout>/crates/rusty-cli` for a path dependency)".to_string()
     };
-    let pin = if !is_release(cli) {
-        "the commit `rusty --version` prints (`rev`)".to_string()
-    } else if cli.contains(' ') {
-        "the release you install".to_string()
-    } else {
-        format!("`tag = \"v{cli}\"`")
-    };
+    // 0.1.0 was never released: an app cannot move to it.
+    let pin = cli.map(|cli| {
+        let pin = if is_release(cli) {
+            format!("`tag = \"v{cli}\"`")
+        } else {
+            "`rev = \"<commit>\"`, the commit `rusty --version` prints".to_string()
+        };
+        format!(". Or move the app to the command's version: set `rusty` (also under [dev-dependencies]) and `rusty-build` in Cargo.toml to {pin}")
+    });
+    let (cli, pin) = (cli.unwrap_or("0.1.0 or older"), pin.unwrap_or_default());
     Some(err(
         "RUSTY-E179",
         "Cargo.toml",
         0,
-        format!("this app uses Rusty {VERSION}, but the `rusty` command building it is {cli}; they must be the same version. Install the matching command: {install}. Or move the app to the command's version: set `rusty` (also under [dev-dependencies]) and `rusty-build` in Cargo.toml to {pin}"),
+        format!("this app uses Rusty {VERSION}, but the `rusty` command building it is {cli}; they must be the same version. Install the matching command: {install}{pin}"),
     ))
 }
 

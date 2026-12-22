@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::release::{Dependencies, Source};
 use crate::{bundles, workers, Result};
 
 include!(concat!(env!("OUT_DIR"), "/templates.rs"));
@@ -116,84 +117,6 @@ fn output_name(rel: &str) -> String {
     }
 }
 
-/// The `rusty` dependency of the template plus the dev-dependency `rusty test` uses
-/// (`features = ["test"]`, same source), and `rusty-build`.
-pub fn all_dependencies(features: &[&str]) -> Dependencies {
-    let (rusty, build) = dependencies(features);
-    let (test, _) = dependencies(&["test"]);
-    (rusty, build, test)
-}
-
-/// The arguments of `cargo install` that give CI this CLI (see [`dependencies`]): a project on
-/// path dependencies gets the upstream repository.
-fn install_args() -> String {
-    let git = |url: &str| format!("--git {url} rusty-cli");
-    if let Ok(url) = std::env::var("RUSTY_GIT") {
-        git(&url)
-    } else if path_dependencies() {
-        git("https://github.com/jaequery/rusty")
-    } else {
-        format!("rusty-cli --version {}", env!("CARGO_PKG_VERSION"))
-    }
-}
-
-/// How a generated project depends on Rusty. The `rusty` dependency enables the
-/// template's features: always `workers` (inert natively, it adds the Cloudflare Workers adapter
-/// when `rusty build --target workers` compiles the app to wasm32), and `db` for api-sqlite.
-/// `og` and `images` are left off: they compile large crates, and an app that uses them turns
-/// them on (the commented lines at the end of the template's Cargo.toml).
-///
-/// * `RUSTY_PATH=/path/to/rusty-checkout`: path dependencies on that checkout.
-/// * `RUSTY_GIT=https://...`: git dependencies.
-/// * otherwise, when this CLI was built from a checkout that still exists: path dependencies on it.
-/// * otherwise: the crates.io release matching this CLI.
-fn dependencies(features: &[&str]) -> (String, String) {
-    let features = features
-        .iter()
-        .map(|f| format!("\"{f}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let path_deps = |root: &Path| {
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let p = |c: &str| {
-            root.join("crates")
-                .join(c)
-                .to_string_lossy()
-                .replace('\\', "/")
-        };
-        (
-            format!(
-                "rusty = {{ path = \"{}\", features = [{features}] }}",
-                p("rusty")
-            ),
-            format!("rusty-build = {{ path = \"{}\" }}", p("rusty-build")),
-        )
-    };
-    if let Ok(path) = std::env::var("RUSTY_PATH") {
-        return path_deps(Path::new(&path));
-    }
-    if let Ok(git) = std::env::var("RUSTY_GIT") {
-        return (
-            format!("rusty = {{ git = \"{git}\", features = [{features}] }}"),
-            format!("rusty-build = {{ git = \"{git}\" }}"),
-        );
-    }
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if checkout.join("crates/rusty/Cargo.toml").is_file() {
-        return path_deps(&checkout);
-    }
-    let version = env!("CARGO_PKG_VERSION");
-    (
-        format!("rusty = {{ version = \"{version}\", features = [{features}] }}"),
-        format!("rusty-build = \"{version}\""),
-    )
-}
-
-/// Whether projects made by this CLI depend on Rusty by path (see [`dependencies`]).
-pub fn path_dependencies() -> bool {
-    dependencies(&[]).0.contains("path = ")
-}
-
 fn crate_name(name: &str) -> Result<String> {
     let base = Path::new(name)
         .file_name()
@@ -215,9 +138,6 @@ fn crate_name(name: &str) -> Result<String> {
     }
     Ok(base.to_lowercase())
 }
-
-/// The project's dependency lines: `rusty`, `rusty-build`, and `rusty` for the tests.
-pub type Dependencies = (String, String, String);
 
 /// The files of a project called `name`, by path, with every placeholder replaced.
 pub fn render(
@@ -249,7 +169,6 @@ pub fn render(
                 .replace("{{rusty_test_dep}}", &test_dep)
                 .replace("{{rusty_version}}", env!("CARGO_PKG_VERSION"))
                 .replace("{{template}}", template)
-                .replace("{{rusty_install}}", &install_args())
                 .replace("{{tailwind_version}}", crate::tailwind::VERSION)
                 .replace("{{tailwind_sha256_linux_x64}}", tw_x64)
                 .replace("{{tailwind_sha256_linux_arm64}}", tw_arm64)
@@ -271,10 +190,15 @@ pub fn render(
     Ok(out)
 }
 
-/// Writes the template into `dir`, replacing placeholders.
-pub fn write_template(dir: &Path, template: &str, name: &str) -> Result<Vec<PathBuf>> {
+/// Writes the template into `dir`, replacing placeholders, with Rusty from `source`.
+pub fn write_template(
+    dir: &Path,
+    template: &str,
+    name: &str,
+    source: &Source,
+) -> Result<Vec<PathBuf>> {
     let mut written = Vec::new();
-    for (rel, contents) in render(template, name, all_dependencies)? {
+    for (rel, contents) in render(template, name, |features| source.dependencies(features))? {
         let path = dir.join(rel);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -328,7 +252,8 @@ pub fn run(name: &str, template: &str) -> Result {
             dir.display()
         ));
     }
-    let written = write_template(&dir, template, &crate_name)?;
+    let source = Source::from_env()?;
+    let written = write_template(&dir, template, &crate_name, &source)?;
     let about = TEMPLATE_LIST
         .iter()
         .find(|t| t.name == template)
@@ -339,7 +264,7 @@ pub fn run(name: &str, template: &str) -> Result {
         dir.display(),
         written.len()
     );
-    let ready = match bundles::install(&dir, template, &crate_name) {
+    let ready = match bundles::install(&dir, template, &crate_name, &source) {
         Ok(()) => true,
         Err(e) => {
             eprintln!("rusty: warning: {e}\nrusty: warning: before the first push to Fredrin hosting, run `rusty build --target workers` in the project and commit deploy/");
@@ -416,7 +341,7 @@ mod tests {
     fn writes_template_with_placeholders_filled() {
         let dir = std::env::temp_dir().join(format!("rusty-new-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        write_template(&dir, "minimal", "demo").unwrap();
+        write_template(&dir, "minimal", "demo", &Source::Path("/rusty".into())).unwrap();
         let cargo = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert!(cargo.contains("name = \"demo\""), "{cargo}");
         assert!(cargo.contains("features = [\"test\"]"), "{cargo}");

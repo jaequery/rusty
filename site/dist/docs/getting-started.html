@@ -7,10 +7,24 @@
 <li>For Cloudflare Workers and Fredrin hosting: <code>rusty</code> installs the <code>wasm32-unknown-unknown</code> target and <code>worker-build</code> when they are missing; <code>npm run build</code> and previews need Node.js 22+ (see <a href="/docs/deploying">Deploying</a>).</li>
 </ul>
 <h2 id="install-the-cli">Install the CLI</h2>
-<p>Rusty is installed from a checkout of its repository:</p>
-<pre><code class="language-sh">cargo install --path crates/rusty-cli     # installs the `rusty` binary
+<p><strong>Linux x64: download it.</strong> Every <a href="https://github.com/jaequery/rusty/releases">release</a> from v0.2.0 on has the <code>rusty</code> command as one static file, <code>rusty-linux-x64</code>, that runs on any distribution, and its SHA-256 in <code>rusty-linux-x64.sha256</code>:</p>
+<pre><code class="language-sh">version=v0.2.0
+curl -fLO "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64"
+curl -fLO "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64.sha256"
+sha256sum -c rusty-linux-x64.sha256 &amp;&amp; install -D -m 755 rusty-linux-x64 ~/.local/bin/rusty
+export PATH="$HOME/.local/bin:$PATH"                   # also in your shell's profile
+rusty --version
 </code></pre>
-<p>Projects created from a checkout depend on it by path. Set <code>RUSTY_PATH=/path/to/checkout</code> or <code>RUSTY_GIT=&lt;url&gt;</code> before <code>rusty new</code> to choose another source.</p>
+<p><strong>Anywhere else: compile it.</strong> On macOS, Windows and arm64 this is the only way (about five minutes):</p>
+<pre><code class="language-sh">cargo install --locked --git https://github.com/jaequery/rusty --tag v0.2.0 rusty-cli
+</code></pre>
+<p>In a checkout of this repository, <code>cargo install --locked --path crates/rusty-cli</code> installs that revision. Both put <code>rusty</code> in <code>~/.cargo/bin</code>. If you have it there and in <code>~/.local/bin</code>, <code>PATH</code> decides which one runs: remove the compiled one with <code>cargo uninstall rusty-cli</code>.</p>
+<p>A new project gets Rusty from <code>https://github.com/jaequery/rusty</code>, at the version of the <code>rusty</code> command that created it: the tag of a release (<code>tag = "v0.2.0"</code>), or the commit of a <code>-dev</code> version (<code>rusty --version</code> prints it; the commit must be on GitHub). Rusty is not on crates.io, where <code>rusty</code> is someone else's project. Set one of these before <code>rusty new</code> to choose another source:</p>
+<ul>
+<li><code>RUSTY_PATH=/path/to/checkout</code>: a local checkout, by path. Use it when you work on Rusty itself; the project then builds only on machines with that checkout.</li>
+<li><code>RUSTY_GIT=&lt;url&gt;</code>: a fork, at the same tag or commit.</li>
+</ul>
+<p>The command and the app must be exactly the same version. <code>rusty build</code>, <code>rusty dev</code> and <code>rusty preview</code> compare them before building and stop with <code>RUSTY-E179</code> when they differ; the error prints both fixes (install the matching command, or move the app). To move an app, see <a href="/docs/deploying#upgrading-an-app">Upgrading an app</a>.</p>
 <h2 id="create-and-run-an-app">Create and run an app</h2>
 <pre><code class="language-sh">rusty new my-app
 cd my-app
@@ -58,6 +72,7 @@ AGENTS.md                 the contract for coding agents: conventions, commands,
 <tr><td><code>rusty start [--port 3000]</code></td><td>run the release build</td></tr>
 <tr><td><code>rusty routes [--json]</code></td><td>the route table</td></tr>
 <tr><td><code>rusty doctor [--json]</code></td><td>read-only health check; exit 0 or 1</td></tr>
+<tr><td><code>rusty --version</code></td><td>the command's version and commit</td></tr>
 <tr><td><code>rusty capture &lt;url&gt;</code></td><td>save a site's look as a design reference</td></tr>
 <tr><td><code>rusty build --target workers</code></td><td>a Cloudflare Worker in <code>deploy/</code> (commit it; <code>npm run build</code> deploys it without Rust), plus <code>wrangler.jsonc</code></td></tr>
 <tr><td><code>rusty preview --target workers</code></td><td>the Worker under <code>wrangler dev</code>, with a local D1 database</td></tr>

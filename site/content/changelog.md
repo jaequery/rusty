@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased: v0.1
+## Unreleased: v0.2
 
 The first version of Rusty, built in the open.
 
@@ -31,6 +31,8 @@ The first version of Rusty, built in the open.
 - **`rusty new`, `rusty dev`, `rusty build`, `rusty start`.** Live reload, an in-browser error overlay and a C2 welcome page drawn from the real route table.
 - **A faster dev loop.** Markup-only `view!` edits (text, classes, static elements) are hot-patched into the running app with no `cargo build`. Every reload prints its timing (classify, build or patch, restart, first byte; `timing` in `--json`). New projects get a lean dev profile, `rusty dev` links through `mold -run` when mold is installed, and `rusty doctor` reports all three. See [Benchmarks](/docs/benchmarks#dev-loop).
 - **Lighter builds.** New apps leave the image features off, so their first build took 79 s instead of 361 s and their Worker is a quarter of the size on the [benchmark machine](/docs/benchmarks#build-cost). Code edits skip islands and bundles they do not touch, unchanged builds compile nothing, and `rusty preview` makes a quick build of its own.
+- **One version for the app and the command.** `rusty new` pins Rusty by git tag (or commit, for a `-dev` version), and `rusty build`, `rusty dev` and `rusty preview` refuse an app of another version (`RUSTY-E179`) instead of building it without its JavaScript or images. See [Getting started](/docs/getting-started#install-the-cli).
+- **A prebuilt command.** Each release has `rusty` for Linux x64 as one static file with its SHA-256, published only after it built two new apps from a clean clone. The docs cover [installing it](/docs/getting-started#install-the-cli), [building on a host with Rust](/docs/deploying#building-on-a-host-with-rust) and [upgrading an app](/docs/deploying#upgrading-an-app).
 - **Tailwind v4.** The official standalone CLI, pinned and checksum-verified, run by `rusty dev` and `rusty build`.
 - **Agent tooling.** `AGENTS.md` in every project, `/llms.txt`, `/_rusty/routes.json`, Markdown responses for `Accept: text/markdown`, `rusty routes --json`, `rusty doctor --json` and NDJSON diagnostics from `rusty dev --json`.
 - **`rusty capture <url>`.** Saves a site's look (screenshots, layout outline, design tokens, a Tailwind `@theme`) as a reference to rebuild its style, without copying its content.

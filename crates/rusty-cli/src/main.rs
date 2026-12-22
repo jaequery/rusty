@@ -17,6 +17,7 @@ mod js;
 mod new;
 mod npm;
 mod project;
+mod release;
 mod routes;
 mod speed;
 mod tailwind;
@@ -30,7 +31,7 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 #[derive(Parser)]
 #[command(
     name = "rusty",
-    version,
+    version = env!("RUSTY_LONG_VERSION"),
     about = "Rusty: a Next.js-style web framework for Rust, built for AI agents",
     after_help = "Run `rusty new my-app && cd my-app && rusty dev`, then open http://localhost:3000"
 )]

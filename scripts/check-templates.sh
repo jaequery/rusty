@@ -28,6 +28,7 @@ REPO="$(pwd)"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 cargo build -q -p rusty-cli
 RUSTY="$REPO/target/debug/rusty"
+export RUSTY_PATH="$REPO" # new projects use the code under review, not a commit from GitHub
 export PATH="$REPO/target/debug:$PATH" # the pre-commit hook of the new projects runs `rusty`
 export GIT_AUTHOR_NAME=ci GIT_AUTHOR_EMAIL=ci@example.com GIT_COMMITTER_NAME=ci GIT_COMMITTER_EMAIL=ci@example.com
 TEMPLATES=("$@")

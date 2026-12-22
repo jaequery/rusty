@@ -71,6 +71,7 @@ pub fn build() -> Result<PathBuf> {
 /// what `rusty dev` compiled, and no wasm-opt. Never touches `deploy/` or `dist/`, which
 /// only hold optimized builds.
 pub fn build_preview(root: &Path) -> Result {
+    crate::release::check(root)?;
     let _lock = lock(root);
     compile(root, false)?;
     println!("rusty: built {PREVIEW_DIR}/ for local preview (not optimized; `rusty build --target workers` makes the one to deploy)");
@@ -80,6 +81,7 @@ pub fn build_preview(root: &Path) -> Result {
 /// [`build`] for the project in `root`.
 pub fn build_in(root: &Path) -> Result<PathBuf> {
     let root = root.to_path_buf();
+    crate::release::check(&root)?;
     // `rusty dev`, the pre-commit hook and a person may all refresh deploy/: one at a time.
     let _lock = lock(&root);
     let marker = root.join(PREBUILT_MARKER);
@@ -383,6 +385,7 @@ fn worker_build(
     let status = Command::new(program)
         .args(args)
         .args(["--out-dir", &out])
+        .env(crate::release::VERSION_ENV, crate::release::VERSION)
         .env("RUSTY_IMAGES", images)
         .env("RUSTY_INPUTS", rusty_build::optional_inputs(root))
         // Namespaces the page cache (Cache API keys): a new build never serves pages

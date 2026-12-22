@@ -12,6 +12,7 @@ cargo build -q -p rusty-cli
 VERIFY_DIR="${VERIFY_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/rusty-verify.XXXXXX")}"
 mkdir -p "$VERIFY_DIR"
 cd "$VERIFY_DIR"
+export RUSTY_PATH="$REPO" # the project uses this checkout, not a commit from GitHub
 "$REPO/target/debug/rusty" new demo --template "$TEMPLATE" > new.log
 cd demo
 nohup "$REPO/target/debug/rusty" dev --port "$PORT" > "$VERIFY_DIR/dev.log" 2>&1 &

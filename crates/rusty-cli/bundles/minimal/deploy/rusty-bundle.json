@@ -1,11 +1,11 @@
 {
   "assets": "assets",
-  "build_id": "bc58bb81e2e41a6b",
+  "build_id": "bff77122b0495422",
   "files": [
     "assets/AGENTS.md",
     "assets/_rusty/globals.css",
     "assets/_rusty/islands/rusty_islands-4f09b50a0d4d.js",
-    "assets/_rusty/islands/rusty_islands-fa481c119a4c.wasm",
+    "assets/_rusty/islands/rusty_islands-c912de311876.wasm",
     "assets/_rusty/js/chart-QRSUN355.js",
     "assets/favicon.svg",
     "assets/fonts/Inter-OFL.txt",
@@ -19,6 +19,6 @@
   "format": 1,
   "main": "worker/index.js",
   "npm": "d53a498c6ac16e03e8a0e7cd597d5062",
-  "rusty": "0.1.0",
-  "source": "11cca45a76872ffcac36b56328531abe"
+  "rusty": "0.2.0-dev",
+  "source": "1007f69a445eb36ecd8db69a2525f833"
 }

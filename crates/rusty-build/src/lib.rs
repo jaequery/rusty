@@ -42,6 +42,18 @@ pub use typed::{
     lint_links, path_is_served, route_names, route_table, routes_module, LinkLint, RouteName,
 };
 
+/// This crate's version: the version of Rusty the app is built with.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Where Rusty is released, as git tags `v<version>`. It is not on crates.io, where `rusty`
+/// is another project.
+pub const REPOSITORY: &str = "https://github.com/jaequery/rusty";
+
+/// Whether `version` is a release (tagged), not a `-dev` version many commits share.
+pub fn is_release(version: &str) -> bool {
+    !version.contains('-')
+}
+
 /// HTTP methods a `route.rs` may export.
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -457,6 +469,38 @@ fn skip_cdylib_link() {
     }
 }
 
+/// `RUSTY-E179` when the `rusty` command running this build is not of this version.
+///
+/// `cli` is its `RUSTY_CLI_VERSION`. A command from before that variable existed is known by
+/// the assets it announces (`announces`: `RUSTY_ISLANDS`, `RUSTY_JS` or `RUSTY_IMAGES` is set).
+/// It would leave out what it does not know of. Plain cargo sets none of them.
+fn cli_mismatch(cli: Option<&str>, announces: bool) -> Option<BuildError> {
+    if cli == Some(VERSION) || (cli.is_none() && !announces) {
+        return None;
+    }
+    let install = if is_release(VERSION) {
+        format!("`cargo install --locked --git {REPOSITORY} --tag v{VERSION} rusty-cli`")
+    } else {
+        "`cargo install --locked --git <url> --rev <commit> rusty-cli` with the url and commit of `rusty` in Cargo.lock (`--path <checkout>/crates/rusty-cli` for a path dependency)".to_string()
+    };
+    // 0.1.0 was never released: an app cannot move to it.
+    let pin = cli.map(|cli| {
+        let pin = if is_release(cli) {
+            format!("`tag = \"v{cli}\"`")
+        } else {
+            "`rev = \"<commit>\"`, the commit `rusty --version` prints".to_string()
+        };
+        format!(". Or move the app to the command's version: set `rusty` (also under [dev-dependencies]) and `rusty-build` in Cargo.toml to {pin}")
+    });
+    let (cli, pin) = (cli.unwrap_or("0.1.0 or older"), pin.unwrap_or_default());
+    Some(err(
+        "RUSTY-E179",
+        "Cargo.toml",
+        0,
+        format!("this app uses Rusty {VERSION}, but the `rusty` command building it is {cli}; they must be the same version. Install the matching command: {install}{pin}"),
+    ))
+}
+
 /// For `build.rs`: scans the crate's `app/` and writes `$OUT_DIR/rusty_routes.rs`.
 ///
 /// On a routing error it prints the error (with its `RUSTY-Exxx` code) and exits
@@ -471,7 +515,14 @@ pub fn generate() {
     println!("cargo:rerun-if-changed=app");
     watch_optional(&root);
     skip_cdylib_link();
-    let scanned = scan(&root).map(|mut scan| {
+    println!("cargo:rerun-if-env-changed=RUSTY_CLI_VERSION");
+    let mismatch = cli_mismatch(
+        std::env::var("RUSTY_CLI_VERSION").ok().as_deref(),
+        ["RUSTY_ISLANDS", "RUSTY_JS", "RUSTY_IMAGES"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some()),
+    );
+    let scanned = mismatch.map_or_else(|| scan(&root), Err).map(|mut scan| {
         if let Ok(name) = std::env::var("CARGO_PKG_NAME") {
             scan.name = name;
         }
@@ -1961,6 +2012,24 @@ pub fn codegen(scan: &Scan) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_by_another_version_of_the_cli_is_refused() {
+        // Plain cargo, and the matching command.
+        assert_eq!(cli_mismatch(None, false), None);
+        assert_eq!(cli_mismatch(Some(VERSION), true), None);
+        for (cli, announces) in [(Some("0.1.9"), true), (Some("99.0.0"), false), (None, true)] {
+            let error = cli_mismatch(cli, announces).unwrap();
+            assert_eq!(error.code, "RUSTY-E179");
+            assert!(error.message.contains(VERSION), "{error}");
+            assert!(
+                error.message.contains(cli.unwrap_or("0.1.0 or older")),
+                "{error}"
+            );
+        }
+        let newer = cli_mismatch(Some("99.0.0"), true).unwrap();
+        assert!(newer.message.contains("`tag = \"v99.0.0\"`"), "{newer}");
+    }
 
     struct TempApp(PathBuf);
     impl TempApp {

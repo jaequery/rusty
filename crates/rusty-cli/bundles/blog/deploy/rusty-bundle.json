@@ -1,6 +1,6 @@
 {
   "assets": "assets",
-  "build_id": "d1e038b772a7f584",
+  "build_id": "39e63ff4814c6110",
   "files": [
     "assets/AGENTS.md",
     "assets/_rusty/globals.css",
@@ -16,6 +16,6 @@
   "format": 1,
   "main": "worker/index.js",
   "npm": "897830f4ffb994e17b8c49f338365436",
-  "rusty": "0.1.0",
-  "source": "3e3d5aca01f3377bd8f38dda5c7ac463"
+  "rusty": "0.2.0-dev",
+  "source": "70b95d84a17b9c9cf0717ab6df668cf4"
 }

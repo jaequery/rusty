@@ -204,6 +204,9 @@ Each code below has an anchor: `/docs/error-index#rusty-e005`. In a project, the
 | `RUSTY-E176` | file storage is unavailable | on Workers bind an R2 bucket as FILES under `r2_buckets` in wrangler.jsonc; natively check that RUSTY_FILES (default .rusty/files) is writable |
 | `RUSTY-E177` | a rate limiter is unavailable | declare it under `ratelimits` in wrangler.jsonc: { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } } |
 | `RUSTY-E178` | a template's prebuilt Worker bundle is out of date | in a Rusty checkout run `cargo run -p rusty-cli -- template-bundles` and commit crates/rusty-cli/bundles/ (needed after a template, dependency or version change); in a project, run `rusty build --target workers` |
+| `RUSTY-E179` | the `rusty` command and the app use different versions of Rusty | install the `rusty` command of the app's version, or point `rusty` (also under [dev-dependencies]) and `rusty-build` in Cargo.toml at the command's version; the error has both lines |
+| `RUSTY-E180` | `rusty` or `rusty-build` comes from crates.io | Rusty is not on crates.io (`rusty` there is someone else's project): use the git dependency the error prints |
+| `RUSTY-E181` | this `rusty` does not know which commit it was built from | set RUSTY_PATH=/path/to/rusty (a checkout) before `rusty new`, or install a release or a git revision: `cargo install --locked --git https://github.com/jaequery/rusty --tag v<version> rusty-cli` |
 | `RUSTY-V015` | `on:event` without a handler | write `on:click={move \|ev\| ...}` with the handler in braces |
 | `RUSTY-V016` | an island takes `children` | pass data as props, or wrap the island in a #[component] that takes children |
 | `RUSTY-V017` | a generic island | islands are looked up by name in the browser: use concrete prop types |

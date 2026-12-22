@@ -48,6 +48,7 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use tokio::sync::broadcast;
 
 use crate::diag::{self, Diagnostic};
+use crate::release::{self, Problem};
 use crate::{hot, islands, js, npm, project, tailwind, workers, Result};
 
 /// `--json`: print NDJSON events instead of messages.
@@ -116,6 +117,18 @@ struct Change {
 pub fn run(port: u16, json: bool) -> Result {
     JSON.store(json, Ordering::Relaxed);
     let root = project::root()?;
+    // Another version of Rusty: nothing to serve until one of the two is replaced. What cargo
+    // cannot resolve is a mistake in Cargo.toml, for the overlay.
+    if let Err(Problem::Mismatch(message)) = release::check(&root) {
+        if json {
+            let d = [Diagnostic::from_message(&message)];
+            println!(
+                "{}",
+                serde_json::json!({"event": "build", "ok": false, "diagnostics": diag::to_json(&d)})
+            );
+        }
+        return Err(message);
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -541,6 +554,13 @@ async fn rebuild(
     let classify_ms = change
         .started
         .map_or(0, |s| started.duration_since(s).as_millis());
+    // Cargo.toml may have moved to another version of Rusty meanwhile.
+    let root_owned = root.to_path_buf();
+    let checked = tokio::task::spawn_blocking(move || release::check(&root_owned)).await;
+    if let Ok(Err(problem)) = checked {
+        fail_coded(shared, problem.into());
+        return;
+    }
     // An edit of server code only (what `hot` lists) leaves js/ alone, and usually the islands.
     let reusable = {
         let mut status = shared.status.lock().unwrap();

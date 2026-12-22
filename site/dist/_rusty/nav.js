@@ -73,13 +73,13 @@ for (const [k, v] of data) body.append(k, typeof v === "string" ? v : v.name);
 form.setAttribute("aria-busy", "true");
 form.setAttribute("data-pending", "");
 const keep = [scrollX, scrollY];
-let r;
+let r, type, html;
 try {
 r = await fetch(url.href, { method: "POST", body, headers: { "x-rusty-nav": "1", accept: "text/html" }, credentials: "same-origin" });
-} catch {
-done(form);
-if (sub && sub.name) { const i = d.createElement("input"); i.type = "hidden"; i.name = sub.name; i.value = sub.value; form.append(i); }
-return HTMLFormElement.prototype.submit.call(form);
+type = r.headers.get("content-type") || "";
+if (type.startsWith("text/html")) html = await r.text();
+} catch (error) {
+return lost(form, error);
 }
 try {
 const away = r.headers.get("x-rusty-location");
@@ -89,9 +89,7 @@ try { to = new URL(away, L.href); } catch { to = null; }
 if (to && /^https?:$/.test(to.protocol)) return L.assign(to.href);
 return;
 }
-const type = r.headers.get("content-type") || "";
-if (type.startsWith("text/html")) {
-const html = await r.text();
+if (html !== undefined) {
 if (r.redirected) return await navigate(r.url, { page: { url: r.url, html, status: r.status } });
 return await navigate(L.href, { replace: true, keep, invalid: true, page: { url: L.href, html, status: r.status } });
 }
@@ -101,6 +99,10 @@ form.dispatchEvent(new CustomEvent("rusty:action", { bubbles: true, detail: { st
 } finally {
 done(form);
 }
+}
+function lost(form, error) {
+done(form);
+form.dispatchEvent(new CustomEvent("rusty:action", { bubbles: true, detail: { status: 0, json: null, error } }));
 }
 function done(form) {
 form.removeAttribute("aria-busy");

@@ -16,8 +16,7 @@ Rusty is a Next.js-style web framework written in Rust. Pages are Rust functions
 version=v0.2.0
 curl -fLO "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64"
 curl -fLO "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64.sha256"
-sha256sum -c rusty-linux-x64.sha256                    # rusty-linux-x64: OK
-install -D -m 755 rusty-linux-x64 ~/.local/bin/rusty
+sha256sum -c rusty-linux-x64.sha256 && install -D -m 755 rusty-linux-x64 ~/.local/bin/rusty
 export PATH="$HOME/.local/bin:$PATH"                   # also in your shell's profile
 rusty --version
 ```

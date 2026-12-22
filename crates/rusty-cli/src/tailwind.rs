@@ -59,12 +59,12 @@ pub const OUTPUT: &str = ".rusty/globals.css";
 
 /// Whether programs here need the musl builds. The released CLI is a static musl binary that
 /// runs on every Linux, so what it was compiled for says nothing about the machine: the
-/// glibc loader does.
+/// glibc loader does (on Alpine it is only a compatibility shim).
 fn musl_host() -> bool {
+    let exists = |path: &str| Path::new(path).exists();
     cfg!(target_env = "musl")
-        && !["/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1"]
-            .iter()
-            .any(|loader| Path::new(loader).exists())
+        && (exists("/etc/alpine-release")
+            || !(exists("/lib64/ld-linux-x86-64.so.2") || exists("/lib/ld-linux-aarch64.so.1")))
 }
 
 fn asset_name() -> Result<&'static str> {

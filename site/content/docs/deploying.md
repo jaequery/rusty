@@ -101,12 +101,12 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profil
 rustup target add wasm32-unknown-unknown
 cargo install worker-build --version 0.9.0 --locked
 
-# The `rusty` command of the version Cargo.toml names
+# The `rusty` command of the version Cargo.toml names (a `tag`; for a `rev`, compile it: see below)
 version=$(sed -n 's/^rusty-build = .*tag = "\([^"]*\)".*/\1/p' Cargo.toml)
 curl -fLO --output-dir /tmp "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64"
 curl -fLO --output-dir /tmp "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64.sha256"
-(cd /tmp && sha256sum -c rusty-linux-x64.sha256)
-install -D -m 755 /tmp/rusty-linux-x64 ~/.local/bin/rusty
+(cd /tmp && sha256sum -c rusty-linux-x64.sha256) \
+  && install -D -m 755 /tmp/rusty-linux-x64 ~/.local/bin/rusty
 export PATH="$HOME/.local/bin:$PATH"
 
 rusty build --target workers              # dist/: the Worker and its static files
@@ -114,6 +114,10 @@ npx wrangler@4.176.0 deploy               # reads wrangler.jsonc
 ```
 
 `rusty` also installs the target and `worker-build` itself when they are missing; installing them once per machine keeps that out of every build. On another platform, [compile the command](/docs/getting-started#install-the-cli) instead of downloading it.
+
+An app made by a `-dev` command names a `rev`, which has no download: use `cargo install --locked --git https://github.com/jaequery/rusty --rev <commit> rusty-cli`.
+
+Fredrin hosting also prepares what the Worker uses. On your own Cloudflare account that is up to you: give wrangler credentials (`CLOUDFLARE_API_TOKEN`), create the D1 database and R2 bucket that `wrangler.jsonc` binds and add the `database_id`, run `npx wrangler@4.176.0 d1 migrations apply DB --remote` before each deploy that has new `migrations/`, and set `RUSTY_SECRET` once with `npx wrangler@4.176.0 secret put RUSTY_SECRET` if the app has forms or sessions.
 
 Keep committing `deploy/` in such a project too: its pre-commit hook and workflow expect it, and the build on the host just overwrites it.
 
@@ -166,7 +170,7 @@ The app names its version of Rusty in `Cargo.toml` and `Cargo.lock`; the command
 3. **Update the lockfile:** `cargo update --workspace`.
 4. **Refresh the template files** (below), if the app was made by an older version.
 5. **Rebuild and check:** `rusty build --target workers`, `rusty test`, then `rusty doctor`.
-6. **Commit** `Cargo.toml`, `Cargo.lock` and `deploy/` together.
+6. **Commit** everything together (`git add -A`): `Cargo.toml`, `Cargo.lock`, `deploy/` and the template files.
 
 If the versions still differ, `rusty build`, `rusty dev` and `rusty preview` stop with `RUSTY-E179` and print both fixes (`RUSTY-E180` for the crates.io package).
 
@@ -188,7 +192,7 @@ git config core.hooksPath .githooks
 Then compare these with the new app's and change them by hand, because yours may hold your own edits:
 
 - `package.json`: `"build": "node scripts/hosting-build.mjs"` under `scripts`. No `package.json` yet: copy it and `package-lock.json`.
-- `wrangler.jsonc`: `main` is `dist/worker/index.js`, `assets.directory` is `dist/assets`, and there is no `build` section. `rusty build --target workers` names what is left to change.
+- `wrangler.jsonc`: `main` is `dist/worker/index.js`, `assets.directory` is `dist/assets`, and there is no `build` section. `rusty build --target workers` writes the file when it is missing, else names what is left to change.
 - `.gitignore`: ignores `/dist`, and does not ignore `deploy/`.
 - `Dockerfile` and `.dockerignore`: they pin the Tailwind and esbuild versions of the `rusty` that wrote them.
 

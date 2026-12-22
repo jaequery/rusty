@@ -50,7 +50,8 @@ jobs:
         run: |
           version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           worker_build=$(sed -n 's/^pub const WORKER_BUILD_VERSION: &str = "\(.*\)";/\1/p' crates/rusty-cli/src/workers.rs)
-          [ -n "$version" ] && [ -n "$worker_build" ]
+          [ -n "$version" ]
+          [ -n "$worker_build" ]
           {
             echo "version=$version"
             echo "worker-build=$worker_build"
@@ -79,7 +80,19 @@ jobs:
           CARGO_PROFILE_RELEASE_STRIP: symbols
         run: cargo build --release --locked -p rusty-cli --target x86_64-unknown-linux-musl
       - name: The bundles `rusty new` ships are up to date
-        run: target/x86_64-unknown-linux-musl/release/rusty template-bundles --check
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          report=$(target/x86_64-unknown-linux-musl/release/rusty template-bundles --check)
+          echo "$report"
+          # Only a note while developing; a release must not ship a Worker of older sources.
+          case "$VERSION" in
+            *-*) ;;
+            *) if grep -q "rusty: note:" <<< "$report"; then
+                 echo "::error::rebuild the bundles (rusty template-bundles) in the release commit"
+                 exit 1
+               fi ;;
+          esac
       - name: Package
         run: |
           mkdir dist
@@ -183,10 +196,11 @@ jobs:
             echo "::error::$TAG moved while this ran: it is no longer $COMMIT"
             exit 1
           fi
-          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || echo none)
-          case "$draft" in
-            false) echo "::error::$TAG is already published"; exit 1 ;;
-            none) gh release create "$TAG" --draft --verify-tag --title "Rusty $TAG" --generate-notes ;;
+          # From the list, which includes drafts: an API error stops here instead of reading as "none".
+          drafts=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .draft')
+          case "$drafts" in
+            *false*) echo "::error::$TAG is already published"; exit 1 ;;
+            "") gh release create "$TAG" --draft --verify-tag --title "Rusty $TAG" --generate-notes ;;
           esac
           gh release upload "$TAG" --clobber dist/rusty-linux-x64 dist/rusty-linux-x64.sha256
           gh release download "$TAG" --dir uploaded

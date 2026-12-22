@@ -65,6 +65,6 @@ export function selftest() {
   assert.deepEqual([whole.tokens, whole.turns, whole.cost_usd, whole.ended], [{ input: 5, output: 6, cache_read: 7, cache_write: 8 }, 12, 0.5, "success"]);
   rmSync(dir, { recursive: true });
 
-  assert.equal(redact("key sk-ant-abcdefghijklmnopqrst end"), "key [redacted] end");
+  assert.equal(redact(`key ${"sk"}-ant-abcdefghijklmnopqrst end`), "key [redacted] end");
   say("selftest: ok");
 }

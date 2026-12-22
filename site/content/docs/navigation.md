@@ -36,11 +36,11 @@ Islands outside the swapped region keep their state. Islands in the new HTML hyd
 
 ## Forms
 
-GET forms navigate the same way (`/search?q=…`). POST forms to this site are sent with `fetch` and answered by a [Server Action](/docs/forms): a redirect becomes a client navigation and a re-rendered page with errors is swapped in place. Other methods submit normally. Before any non-GET submission, the form dispatches a cancelable `rusty:submit` event (`detail: { form, submitter, method, action }`); a listener that cancels it takes the submission over.
+GET forms navigate the same way (`/search?q=…`). POST forms to this site are sent with `fetch` and answered by a [Server Action](/docs/forms): a redirect becomes a client navigation and a re-rendered page with errors is swapped in place. If the connection drops, the form is not sent again: it fires [`rusty:action` with `status: 0`](/docs/forms#when-the-connection-drops). Other methods submit normally. Before any non-GET submission, the form dispatches a cancelable `rusty:submit` event (`detail: { form, submitter, method, action }`); a listener that cancels it takes the submission over.
 
 ## When it falls back
 
-These all do a normal full navigation: a 5xx response, a response that is not HTML, a network error, links to files (`/report.pdf`), and pages whose `<html>` or `<body>` has `data-rusty-reload`. Redirects are followed and the final URL is shown.
+For links and GET forms, these all do a normal full navigation: a 5xx response, a response that is not HTML, a network error, links to files (`/report.pdf`), and pages whose `<html>` or `<body>` has `data-rusty-reload`. Redirects are followed and the final URL is shown. A POST form never falls back this way, because that would send it twice.
 
 ## Opting out
 

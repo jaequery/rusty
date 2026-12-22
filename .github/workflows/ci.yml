@@ -33,6 +33,11 @@ jobs:
         run: cargo clippy -p rusty --target wasm32-unknown-unknown --no-default-features --features workers,db,images,og -- -D warnings
       - name: cargo test
         run: cargo test --workspace
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: node --test (client navigation runtime)
+        run: node --test crates/rusty/tests/nav.test.mjs
 
   templates:
     name: templates build and serve

@@ -2,6 +2,9 @@
   "name": "{{name}}",
   "private": true,
   "type": "module",
+  "scripts": {
+    "build": "node scripts/hosting-build.mjs"
+  },
   "dependencies": {
     "chart.js": "^4.6.3"
   }

@@ -6,8 +6,15 @@
 //! ```text
 //! .rusty/workers/build/index.js       the Worker module (+ index_bg.wasm)
 //! .rusty/workers/assets/              public/**, _rusty/globals.css, _rusty/islands/*, _rusty/js/**, AGENTS.md
+//! deploy/                             the committed deploy bundle: worker/ + assets/ + rusty-bundle.json
+//! dist/                               what wrangler serves: a copy of deploy/ (`npm run build` makes the same)
 //! wrangler.jsonc                      written once if missing, then yours to edit
 //! ```
+//!
+//! Fredrin hosting builds with JavaScript only (no cargo, no wasm32 target), so the Rust
+//! build happens ahead of time: `deploy/` is committed, and the template's `npm run build`
+//! (`scripts/hosting-build.mjs`, plain Node) checks it against the sources
+//! ([`source_hash`], the same algorithm in JS) and copies it to `dist/`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,6 +34,21 @@ pub const OUT_DIR: &str = ".rusty/workers";
 pub const MAIN: &str = ".rusty/workers/build/index.js";
 /// The static assets directory.
 pub const ASSETS: &str = ".rusty/workers/assets";
+/// The committed deploy bundle, relative to the project root.
+pub const BUNDLE: &str = "deploy";
+/// The bundle's manifest, inside [`BUNDLE`].
+pub const BUNDLE_MANIFEST: &str = "rusty-bundle.json";
+/// What wrangler serves: the bundle copied by `npm run build` (or by `rusty build --target workers`).
+pub const DIST: &str = "dist";
+/// The Worker module in [`DIST`], as `wrangler.jsonc` names it.
+pub const DIST_MAIN: &str = "dist/worker/index.js";
+/// The static assets in [`DIST`], as `wrangler.jsonc` names them.
+pub const DIST_ASSETS: &str = "dist/assets";
+/// The bundle format `scripts/hosting-build.mjs` understands.
+const BUNDLE_FORMAT: u32 = 1;
+/// What [`source_hash`] reads: these files and every file under these directories.
+const SOURCE_FILES: &[&str] = &["Cargo.toml", "Cargo.lock", "build.rs", "rusty.toml"];
+const SOURCE_DIRS: &[&str] = &["app", "src", "public", "js", "messages", "content"];
 
 /// Set by `rusty preview` for the `wrangler dev` it starts. Together with the
 /// one-shot [`PREBUILT_MARKER`], it lets wrangler's first `build.command` run
@@ -92,7 +114,16 @@ pub fn build() -> Result<PathBuf> {
             ))
         }
     };
-    worker_build(&root, &islands_env, &js_env)?;
+    // A new app has no Cargo.lock until cargo first runs: make it now, so the build id
+    // (compiled in) and the bundle's source hash see the same files on every build.
+    if !root.join("Cargo.lock").exists() {
+        let _ = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            .arg("generate-lockfile")
+            .current_dir(&root)
+            .status();
+    }
+    let id = build_id(&root);
+    worker_build(&root, &islands_env, &js_env, &id)?;
     copy_assets(&root)?;
     let wasm = root.join(OUT_DIR).join("build/index_bg.wasm");
     let size = std::fs::metadata(&wasm).map(|m| m.len()).unwrap_or(0);
@@ -100,11 +131,21 @@ pub fn build() -> Result<PathBuf> {
         "rusty: built {MAIN} ({} KiB of wasm) and {ASSETS}/",
         size / 1024
     );
+    let files = write_bundle(&root, &id)?;
+    println!("rusty: wrote {BUNDLE}/ ({files} files; commit it: Fredrin hosting deploys it with `npm run build`, no Rust)");
+    if sync_dist(&root)? {
+        println!("rusty: copied {BUNDLE}/ to {DIST}/ (what wrangler.jsonc serves)");
+    } else {
+        println!("rusty: left {DIST}/ alone: it holds other files (a `rusty build --static` export?); `npm run build` copies {BUNDLE}/ there");
+    }
 
     let config = root.join("wrangler.jsonc");
     if config.exists() || root.join("wrangler.toml").exists() || root.join("wrangler.json").exists()
     {
         println!("rusty: using your wrangler config (rusty never overwrites it)");
+        if let Some(hint) = config_hint(&root) {
+            println!("{hint}");
+        }
     } else {
         let name = worker_name(&root);
         std::fs::write(&config, wrangler_config(&name))
@@ -115,7 +156,7 @@ pub fn build() -> Result<PathBuf> {
     Ok(root)
 }
 
-fn worker_build(root: &Path, islands: &str, js: &str) -> Result {
+fn worker_build(root: &Path, islands: &str, js: &str, build_id: &str) -> Result {
     let program = std::env::var("RUSTY_WORKER_BUILD").unwrap_or_else(|_| "worker-build".into());
     let out = format!("{OUT_DIR}/build");
     println!("rusty: compiling to wasm32 with {program} (release)");
@@ -126,7 +167,7 @@ fn worker_build(root: &Path, islands: &str, js: &str) -> Result {
         .env("RUSTY_IMAGES", images)
         // Namespaces the page cache (Cache API keys): a new build never serves pages
         // stored by an old one. Stable while the sources are unchanged.
-        .env("RUSTY_BUILD_ID", build_id(root))
+        .env("RUSTY_BUILD_ID", build_id)
         .current_dir(root)
         .env("RUSTY_ISLANDS", islands)
         .env("RUSTY_JS", js)
@@ -209,6 +250,203 @@ fn copy_assets(root: &Path) -> Result {
         std::fs::copy(&agents, assets.join("AGENTS.md")).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Writes [`BUNDLE`]: the Worker files worker-build made (`worker/`), the static assets
+/// (`assets/`) and `rusty-bundle.json` (format, CLI version, [`source_hash`], the [`build_id`] compiled in,
+/// every file). No absolute paths, and the same sources give the same bundle. Returns the
+/// number of files.
+fn write_bundle(root: &Path, build_id: &str) -> Result<usize> {
+    let bundle = root.join(BUNDLE);
+    for sub in ["worker", "assets"] {
+        let dir = bundle.join(sub);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|e| format!("clear {}: {e}", dir.display()))?;
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    // Not worker-build's `.gitignore` (`*`: git would leave the Worker out of the commit)
+    // nor its `package.json`: only the module, the wasm and their imports.
+    let mut worker = Vec::new();
+    walk_files(&root.join(OUT_DIR).join("build"), &mut worker);
+    for from in worker {
+        let rel = rel_path(&root.join(OUT_DIR).join("build"), &from);
+        if rel == "package.json" || rel.split('/').any(|part| part.starts_with('.')) {
+            continue;
+        }
+        let dest = bundle.join("worker").join(&rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(&from, &dest).map_err(|e| format!("copy {}: {e}", from.display()))?;
+    }
+    copy_dir(&root.join(ASSETS), &bundle.join("assets"))?;
+    let mut files = Vec::new();
+    for sub in ["worker", "assets"] {
+        let mut found = Vec::new();
+        walk_files(&bundle.join(sub), &mut found);
+        files.extend(found.iter().map(|p| rel_path(&bundle, p)));
+    }
+    files.sort();
+    if !files.iter().any(|f| f == "worker/index.js") {
+        return Err(format!(
+            "[RUSTY-E082] worker-build wrote no index.js in {OUT_DIR}/build"
+        ));
+    }
+    let manifest = serde_json::json!({
+        "format": BUNDLE_FORMAT,
+        "rusty": env!("CARGO_PKG_VERSION"),
+        "source": source_hash(root),
+        "build_id": build_id,
+        "main": "worker/index.js",
+        "assets": "assets",
+        "files": files,
+    });
+    let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n";
+    let path = bundle.join(BUNDLE_MANIFEST);
+    std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(files.len())
+}
+
+/// Replaces [`DIST`] with a copy of [`BUNDLE`] (the same thing `npm run build` does), so
+/// `wrangler dev` and `rusty preview` serve what Fredrin hosting deploys. A `dist/` holding
+/// anything but `worker/` and `assets/` (a static export) is left alone: returns false.
+fn sync_dist(root: &Path) -> Result<bool> {
+    let dist = root.join(DIST);
+    if let Ok(entries) = std::fs::read_dir(&dist) {
+        if entries
+            .flatten()
+            .any(|e| !matches!(e.file_name().to_str(), Some("worker" | "assets")))
+        {
+            return Ok(false);
+        }
+    }
+    if dist.exists() {
+        std::fs::remove_dir_all(&dist).map_err(|e| format!("clear {}: {e}", dist.display()))?;
+    }
+    for sub in ["worker", "assets"] {
+        let dest = dist.join(sub);
+        std::fs::create_dir_all(&dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+        copy_dir(&root.join(BUNDLE).join(sub), &dest)?;
+    }
+    Ok(true)
+}
+
+/// What to change in an existing wrangler config written by an older `rusty` (a Rust
+/// `build.command`, or the Worker in `.rusty/`), which Fredrin hosting cannot build.
+fn config_hint(root: &Path) -> Option<String> {
+    let text = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"]
+        .iter()
+        .find_map(|name| std::fs::read_to_string(root.join(name)).ok())?;
+    let rust_build = text.lines().any(|l| {
+        let l = l.trim_start();
+        !l.starts_with("//")
+            && !l.starts_with('#')
+            && l.contains("command")
+            && l.contains("rusty build")
+    });
+    if !rust_build && !text.contains(".rusty/workers") {
+        return None;
+    }
+    Some(format!(
+        "rusty: your wrangler config builds with Rust or serves {OUT_DIR}/, which Fredrin hosting (JavaScript builds only) cannot do. To deploy the committed {BUNDLE}/ bundle instead: set \"main\" to \"{DIST_MAIN}\", set \"assets\" \"directory\" to \"{DIST_ASSETS}\", remove the \"build\" section, and add \"build\": \"node scripts/hosting-build.mjs\" to the \"scripts\" of package.json (see AGENTS.md, \"Cloudflare Workers\")"
+    ))
+}
+
+fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => walk_files(&path, out),
+            Ok(kind) if kind.is_file() => out.push(path),
+            _ => {}
+        }
+    }
+}
+
+/// `path` relative to `base`, with `/` separators on every platform.
+fn rel_path(base: &Path, path: &Path) -> String {
+    path.strip_prefix(base)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The sources a Worker bundle is built from, hashed the same way on every platform and
+/// by `scripts/hosting-build.mjs` (which refuses a bundle whose hash differs, `RUSTY-E108`):
+/// [`SOURCE_FILES`] plus every file under [`SOURCE_DIRS`], skipping dotfiles, sorted by
+/// their `/`-separated relative path (bytewise); for each, SHA-256 over the path, a NUL,
+/// the byte length (decimal), a NUL and the contents with CRLF read as LF (so a Windows
+/// checkout hashes like a Linux one). The first 16 bytes, in hex.
+pub fn source_hash(root: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    fn hidden(path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+    }
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if hidden(&path) {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => walk(&path, out),
+                Ok(kind) if kind.is_file() => out.push(path),
+                _ => {}
+            }
+        }
+    }
+    let mut files: Vec<PathBuf> = SOURCE_FILES
+        .iter()
+        .map(|f| root.join(f))
+        .filter(|p| p.is_file())
+        .collect();
+    for dir in SOURCE_DIRS {
+        walk(&root.join(dir), &mut files);
+    }
+    let mut files: Vec<(String, PathBuf)> =
+        files.into_iter().map(|p| (rel_path(root, &p), p)).collect();
+    files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut hash = Sha256::new();
+    for (rel, path) in files {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let bytes = lf(&bytes);
+        hash.update(rel.as_bytes());
+        hash.update([0]);
+        hash.update(bytes.len().to_string().as_bytes());
+        hash.update([0]);
+        hash.update(&bytes);
+    }
+    hash.finalize()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `bytes` with every CRLF replaced by LF.
+fn lf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result {
@@ -306,25 +544,26 @@ pub fn build_id(root: &Path) -> String {
         .collect()
 }
 
-/// A new `wrangler.jsonc`: the Worker, its static assets and the D1 database bound as `DB`.
+/// A new `wrangler.jsonc`: the Worker and its static assets from `dist/` (the committed
+/// `deploy/` bundle, copied by `npm run build`) and the D1 database bound as `DB`. No
+/// `build.command`: Fredrin hosting builds with JavaScript only, so the Rust build runs
+/// ahead of time (`rusty build --target workers`).
 pub fn wrangler_config(name: &str) -> String {
     format!(
         r#"// Cloudflare Workers config for this Rusty app, written by `rusty build --target workers`.
 // rusty never overwrites it: edit freely (rate limits, R2, vars). See AGENTS.md.
+//
+// No Rust build here: `rusty build --target workers` writes the deploy bundle (deploy/,
+// commit it), and `npm run build` (plain Node) checks it is up to date and copies it to
+// dist/, which is all this config serves. Fredrin hosting runs only that npm step.
 {{
   "name": "{name}",
-  // The Worker module that worker-build emits (the app's src/lib.rs compiled to wasm32).
-  "main": "{MAIN}",
+  // The Worker module worker-build emitted (the app's src/lib.rs compiled to wasm32).
+  "main": "{DIST_MAIN}",
   "compatibility_date": "{COMPATIBILITY_DATE}",
-  // Builds the Worker before `wrangler dev` / `wrangler deploy` (needs the rusty CLI,
-  // worker-build {WORKER_BUILD_VERSION} and the wasm32-unknown-unknown target).
-  "build": {{
-    "command": "rusty build --target workers",
-    "watch_dir": ["app", "src", "public"]
-  }},
-  // public/**, /_rusty/globals.css and /AGENTS.md, served before the Worker runs.
+  // public/**, /_rusty/globals.css, islands, JS bundles and /AGENTS.md, served before the Worker runs.
   "assets": {{
-    "directory": "{ASSETS}"
+    "directory": "{DIST_ASSETS}"
   }},
   // SQLite on Cloudflare D1, read by `rusty::db` as env.DB. No database_id: the host
   // binds the real database at deploy; `wrangler dev` uses a local one.
@@ -401,8 +640,9 @@ pub fn preview(port: u16) -> Result {
     let root = build()?;
     let wrangler = wrangler()?;
 
-    // `wrangler dev` runs `build.command` (`rusty build --target workers`) itself:
-    // make sure it finds this `rusty`, and that it reuses the build above.
+    // A config from an older `rusty` has `build.command` (`rusty build --target workers`),
+    // which `wrangler dev` runs itself: make sure it finds this `rusty`, and that it reuses
+    // the build above. New configs have no build command and serve dist/.
     let mut path = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
@@ -413,7 +653,9 @@ pub fn preview(port: u16) -> Result {
     }
     let path = std::env::join_paths(path).map_err(|e| e.to_string())?;
     // One-shot: the first `rusty build --target workers` wrangler runs skips the build.
-    std::fs::write(root.join(PREBUILT_MARKER), b"").map_err(|e| e.to_string())?;
+    if config_hint(&root).is_some() {
+        std::fs::write(root.join(PREBUILT_MARKER), b"").map_err(|e| e.to_string())?;
+    }
     let run = |args: &[&str]| -> Result<std::process::ExitStatus> {
         Command::new(&wrangler[0])
             .args(&wrangler[1..])

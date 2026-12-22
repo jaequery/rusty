@@ -1,0 +1,8 @@
+{
+  "name": "{{name}}",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/hosting-build.mjs"
+  }
+}

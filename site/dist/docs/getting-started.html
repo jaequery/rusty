@@ -57,7 +57,7 @@ AGENTS.md                 the contract for coding agents: conventions, commands,
 <tr><td><code>rusty routes [--json]</code></td><td>the route table</td></tr>
 <tr><td><code>rusty doctor [--json]</code></td><td>read-only health check; exit 0 or 1</td></tr>
 <tr><td><code>rusty capture &lt;url&gt;</code></td><td>save a site's look as a design reference</td></tr>
-<tr><td><code>rusty build --target workers</code></td><td>a Cloudflare Worker in <code>.rusty/workers/</code>, plus <code>wrangler.jsonc</code></td></tr>
+<tr><td><code>rusty build --target workers</code></td><td>a Cloudflare Worker in <code>deploy/</code> (commit it; <code>npm run build</code> deploys it without Rust), plus <code>wrangler.jsonc</code></td></tr>
 <tr><td><code>rusty preview --target workers</code></td><td>the Worker under <code>wrangler dev</code>, with a local D1 database</td></tr>
 <tr><td><code>rusty db migrate</code></td><td>apply <code>migrations/*.sql</code> to the native SQLite database</td></tr>
 </tbody></table>

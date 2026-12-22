@@ -2,3 +2,5 @@
 /.rusty
 /.wrangler
 /node_modules
+# `npm run build` copies the committed deploy/ bundle here (see AGENTS.md, "Cloudflare Workers").
+/dist

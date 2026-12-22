@@ -54,7 +54,7 @@ A Rusty app runs in two places from the same code: **Cloudflare Workers** (what 
 
 ## Cloudflare Workers
 
-`rusty build --target workers` compiles `src/lib.rs` to WebAssembly with `worker-build` (workers-rs), copies `public/`, the compiled CSS and `AGENTS.md` into `.rusty/workers/assets/`, and writes `wrangler.jsonc` once (then it is yours to edit) with the D1 database bound as `DB`.
+`rusty build --target workers` compiles `src/lib.rs` to WebAssembly with `worker-build` (workers-rs), copies `public/`, the compiled CSS and `AGENTS.md` into `.rusty/workers/assets/`, writes the deploy bundle `deploy/` (the Worker in `worker/`, the static files in `assets/`, and `rusty-bundle.json`), copies it to `dist/`, and writes `wrangler.jsonc` once (then it is yours to edit): `main` is `dist/worker/index.js`, `assets.directory` is `dist/assets`, there is no build command, and the D1 database is bound as `DB`.
 
 One-time setup:
 
@@ -67,8 +67,8 @@ cargo install worker-build --version 0.9.0 --locked
 Build and preview locally:
 
 ```sh
-rusty build --target workers           # .rusty/workers/build/index.js + index_bg.wasm
-rusty preview --target workers         # local D1 migrations, then wrangler dev on :8787
+rusty build --target workers           # deploy/ (commit it) and dist/: the Worker + its static files
+rusty preview --target workers         # local D1 migrations, then wrangler dev on :8787 (run again after edits)
 ```
 
 On Workers:
@@ -83,7 +83,22 @@ On Workers:
 
 Fredrin hosting runs apps on Cloudflare Workers with D1 bound as `env.DB`, applies `migrations/` in name order before a deploy goes live, and binds the real database at deploy: never hard-code a `database_id`.
 
-A deploy is started from the Hosting app. The `wrangler.jsonc` that `rusty build --target workers` writes is the standard shape it expects: `main` is `.rusty/workers/build/index.js`, `build.command` is `rusty build --target workers`, `assets.directory` is `.rusty/workers/assets`, and `d1_databases` binds `DB` with `migrations_dir: "migrations"`. The builder needs stable Rust with the `wasm32-unknown-unknown` target, `worker-build` 0.9.0 and the `rusty` CLI to run that build command.
+Its builder runs JavaScript only (no cargo, no wasm32 target), so a Rusty app is compiled ahead of time and the compiled Worker is committed. The host runs `npm run build`, which every `rusty new` project defines as `node scripts/hosting-build.mjs` (plain Node, no dependencies): it checks the committed `deploy/` and copies it to `dist/`, which `wrangler.jsonc` serves.
+
+```sh
+rusty build --target workers           # where Rust is installed: writes deploy/
+git add deploy && git commit -m "..."  # commit the bundle with the change it was built from
+git push                               # the host runs `npm run build`, then deploys dist/
+```
+
+`npm run build` fails instead of deploying something wrong:
+
+- `RUSTY-E107`: no `deploy/rusty-bundle.json`, or a file it lists is missing. Run `rusty build --target workers` and commit `deploy/`.
+- `RUSTY-E108`: `deploy/` was built from other sources. The bundle records a hash of `Cargo.toml`, `Cargo.lock`, `build.rs`, `rusty.toml`, `app/`, `src/`, `public/`, `js/`, `messages/` and `content/` (dotfiles skipped, CRLF read as LF), and the script hashes the checkout the same way. Rebuild and commit; `RUSTY_ALLOW_STALE_BUNDLE=1` deploys the old bundle on purpose.
+
+Check a deploy locally without Rust: `npm run build && npx wrangler deploy --dry-run`. In CI, `node scripts/hosting-build.mjs --check` fails a pull request whose bundle is out of date.
+
+A `wrangler.jsonc` written by an older `rusty` (`main` in `.rusty/workers/`, `build.command` = `rusty build --target workers`) needs the Rust toolchain on the builder. `rusty` never rewrites it; `rusty build --target workers` prints what to change: `main` to `dist/worker/index.js`, `assets.directory` to `dist/assets`, remove `build`, and add `"build": "node scripts/hosting-build.mjs"` to `package.json` (copy the script from a new `rusty new` app).
 
 Cookies on a shared hosting domain must use the `__Host-` prefix with `Secure`, `Path=/` and no `Domain`.
 

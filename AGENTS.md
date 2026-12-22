@@ -79,7 +79,9 @@ crates/
     templates/minimal/   the base starter project (every template starts from it), embedded by build.rs:
                          Hello World page, src/components.rs (starter components), Dockerfile, .dockerignore,
                          the JS island demo (js/chart.ts, /chart, package.json + package-lock.json),
-                         the image demo (public/images/hero.jpg, /images) and app/opengraph_image.rs
+                         the image demo (public/images/hero.jpg, /images) and app/opengraph_image.rs,
+                         scripts/hosting-build.mjs (`npm run build`: deploy/ → dist/; the other templates
+                         overlay their own package.json + package-lock.json without dependencies)
     templates/blog/      overlay: content/posts/*.md, src/posts.rs, src/markdown.rs, /blog/[slug]
     templates/api-sqlite/  overlay: migrations/0001_init.sql, src/items.rs, app/api/items/ CRUD
     templates/i18n/      overlay: rusty.toml (en, fr), messages/*.toml, app/ pages using t!, a language switcher
@@ -229,6 +231,15 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    `App::handle_stream` (a streamed page becomes a `ReadableStream` body). Static files, including the island assets (`_rusty/islands/`), are copied to
    `.rusty/workers/assets/` and served by Workers Static Assets. `wrangler.jsonc` is written once (D1 bound as `DB`, `migrations_dir: "migrations"`).
    `rusty preview --target workers` applies migrations to the local D1 and runs `wrangler dev`.
+   Deploy bundle (Fredrin hosting builds with JavaScript only): the build also writes `deploy/` (`worker/`:
+   worker-build's JS + wasm minus its `.gitignore`/`package.json`; `assets/`; `rusty-bundle.json`: format,
+   CLI version, `source` = `workers::source_hash`, the compiled-in `build_id`, every file) and copies it to
+   `dist/` (left alone when `dist/` holds anything else, e.g. a static export). New configs point `main` at
+   `dist/worker/index.js` and `assets.directory` at `dist/assets`, with no `build.command`; an older config
+   (Rust `build.command` or `.rusty/workers` paths) is never rewritten, a hint is printed, and `preview`
+   keeps its one-shot prebuilt marker for it. The template's `npm run build` is `scripts/hosting-build.mjs`
+   (plain Node): `RUSTY-E107` missing/incomplete bundle, `RUSTY-E108` source hash mismatch
+   (`RUSTY_ALLOW_STALE_BUNDLE=1`, `--check`). Its hash must stay byte-for-byte the same as `source_hash`.
 10. `rusty::db` (feature `db`): one async API (`query`, `query_one`, `execute`, `execute_batch`,
    `params!`). Rows go through `serde_json` objects so both backends deserialize the same way.
    `rusty db migrate` applies `migrations/*.sql` natively and records them in `d1_migrations`, the

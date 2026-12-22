@@ -119,6 +119,9 @@ pub const ERRORS: &[ErrorInfo] = &[
     e("RUSTY-E104", "esbuild failed its checksum", "delete the cached download and run again; never skip the checksum"),
     e("RUSTY-E105", "a js/ entry does not bundle", "fix the JavaScript or TypeScript error at the file and line shown; run `rusty add <package>` for a missing import"),
     e("RUSTY-E106", "invalid js/ entry", "name entries js/<name>.{js,mjs,jsx,ts,tsx} with letters, digits, `-` or `_`, one file per name"),
+    // The committed Workers deploy bundle (`npm run build`, scripts/hosting-build.mjs).
+    e("RUSTY-E107", "no complete Worker bundle in deploy/", "run `rusty build --target workers` where Rust is installed and commit deploy/; `npm run build` only copies it (Fredrin hosting builds with JavaScript only)"),
+    e("RUSTY-E108", "deploy/ was built from other sources", "run `rusty build --target workers` again and commit deploy/ with your changes; RUSTY_ALLOW_STALE_BUNDLE=1 deploys the old bundle anyway"),
 
     // Middleware (rusty-build, runtime).
     e("RUSTY-E110", "middleware.rs is not at the root of app/", "move it to app/middleware.rs and limit it with `pub const MATCHER: &[&str] = &[\"/section\", \"/section/*rest\"];`"),

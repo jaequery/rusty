@@ -4,3 +4,5 @@ target
 .wrangler
 .git
 node_modules
+deploy
+dist

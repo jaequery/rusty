@@ -19,8 +19,9 @@ from the `{{template}}` template (see [Templates](#templates)).
 | `rusty add <pkg>[@version]...` | Adds browser npm packages to `package.json` and the lockfile with npm, pnpm or bun (whichever lockfile the project has, else the first installed). Import them from `js/`. See "JS islands and npm packages". |
 | `rusty remove <pkg>...` | Removes them again. |
 | `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
-| `rusty build --target workers` | Builds the app as a Cloudflare Worker (wasm32) into `.rusty/workers/`, and writes `wrangler.jsonc` if it is missing. See "Cloudflare Workers". |
-| `rusty preview --target workers` | Builds the Worker, applies `migrations/` to a local D1 database, then runs `wrangler dev` (default port 8787, `--port N`). Edits under `app/`, `src/` and `public/` rebuild it. |
+| `rusty build --target workers` | Builds the app as a Cloudflare Worker (wasm32) into `.rusty/workers/`, writes the deploy bundle `deploy/` (commit it) and copies it to `dist/`, and writes `wrangler.jsonc` if it is missing. See "Cloudflare Workers". |
+| `rusty preview --target workers` | Builds the Worker, applies `migrations/` to a local D1 database, then runs `wrangler dev` on `dist/` (default port 8787, `--port N`). Run it again after an edit. |
+| `npm run build` | Deploy step, no Rust needed (what Fredrin hosting runs): checks the committed `deploy/` is complete and built from these sources (`RUSTY-E107`, `RUSTY-E108`), then copies it to `dist/`. |
 | `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). The app also applies them when it starts. |
 | `rusty db add-sessions` | Adds a migration creating the `rusty_sessions` table, for `RUSTY_SESSION_STORE=db` (see "Cookies and sessions"). |
 | `rusty docker [--json]` | Prints the `docker build` and `docker run` commands for this project's `Dockerfile` (runs nothing). See "Docker". |
@@ -76,7 +77,8 @@ app/                      routes (one folder per URL segment)
   images/page.rs          GET /images: an example <Image> (minimal template)
   opengraph_image.rs      GET /opengraph-image: the link-preview PNG, drawn as SVG with view!
 js/chart.ts               a JS island entry: draws a chart with Chart.js from npm (minimal template)
-package.json              browser npm packages (`rusty add`); commit it with package-lock.json
+package.json              browser npm packages (`rusty add`) and `npm run build`; commit it with package-lock.json
+scripts/hosting-build.mjs `npm run build`: checks deploy/ and copies it to dist/ (plain Node, no Rust)
 src/lib.rs                the app: declares modules and includes the route table
 src/main.rs               native entry point (`rusty::run(<crate>::app())`); rarely edited
 src/components.rs         starter components: Nav, Hero, Button, FeatureGrid, Card, CtaBand, Footer
@@ -88,6 +90,8 @@ migrations/               plain SQL migrations (0001_init.sql, ...), when the ap
 content/posts/            Markdown posts (blog template)
 Dockerfile                multi-stage image for the native server; .dockerignore beside it
 wrangler.jsonc            Cloudflare Workers config, written by `rusty build --target workers`
+deploy/                   the prebuilt Worker + static assets, written by `rusty build --target workers`; commit it
+dist/                     what wrangler serves: a copy of deploy/ made by `npm run build`; git-ignored
 .rusty/                   generated (compiled CSS, JS bundles, island WASM, resized images, Worker build, SQLite file); git-ignored
 node_modules/             installed npm packages; git-ignored
 ```
@@ -987,13 +991,32 @@ pub fn image(req: &Request) -> View {
 
 The same app runs on Cloudflare Workers, which is what Fredrin hosting runs. `rusty build --target
 workers` compiles `src/lib.rs` to WebAssembly with `worker-build` (workers-rs), copies `public/`, the
-CSS and `AGENTS.md` into `.rusty/workers/assets/`, and writes `wrangler.jsonc` (once; edit it freely)
-with the D1 database bound as `DB`. Pages, layouts, async pages, API routes, 404 and error pages all
-behave as they do natively.
+CSS and `AGENTS.md` into `.rusty/workers/assets/`, writes the deploy bundle `deploy/` (`worker/`,
+`assets/`, `rusty-bundle.json`), copies it to `dist/`, and writes `wrangler.jsonc` (once; edit it
+freely) with `main` = `dist/worker/index.js`, `assets.directory` = `dist/assets`, no build command, and
+the D1 database bound as `DB`. Pages, layouts, async pages, API routes, 404 and error pages all behave
+as they do natively.
 
 One-time setup: `rustup target add wasm32-unknown-unknown`, then
 `cargo install worker-build --version 0.9.0 --locked`. `rusty preview` runs wrangler through `npx`
 (Node.js 22+) unless `wrangler` is installed.
+
+**Deploying (Fredrin hosting, or any JavaScript-only builder).** The host never compiles Rust: it runs
+`npm run build`, then deploys with `wrangler.jsonc`. So the Worker is built ahead of time and committed:
+
+1. `rusty build --target workers` (where Rust, the wasm32 target and worker-build are installed).
+2. Commit `deploy/` with the source change it was built from (`dist/` stays git-ignored).
+3. Push. The host's `npm run build` (`scripts/hosting-build.mjs`, plain Node) checks `deploy/` and copies
+   it to `dist/`; Fredrin applies new `migrations/*.sql` to D1 and deploys.
+
+`deploy/rusty-bundle.json` records a hash of the sources (`Cargo.toml`, `Cargo.lock`, `build.rs`,
+`rusty.toml`, `app/`, `src/`, `public/`, `js/`, `messages/`, `content/`; dotfiles skipped, CRLF read as LF).
+`npm run build` refuses a missing or incomplete bundle (`RUSTY-E107`) and one built from other sources
+(`RUSTY-E108`), so a deploy never serves old code; `node scripts/hosting-build.mjs --check` runs only the
+check (for CI), and `RUSTY_ALLOW_STALE_BUNDLE=1` deploys an old bundle on purpose. Check it locally with
+`npm run build && npx wrangler deploy --dry-run`. A `wrangler.jsonc` from an older `rusty` (its `main` in
+`.rusty/workers/`, `build.command` = `rusty build --target workers`) is never rewritten: `rusty build
+--target workers` prints the three lines to change.
 
 On Workers:
 - `src/lib.rs` must include `rusty::routes!();` exactly once: the Worker gets the app from it.
@@ -1342,6 +1365,8 @@ The most common:
 | `RUSTY-E083` | wrangler (or `npx`) not found |
 | `RUSTY-E084` | `wrangler` failed (migrations or `wrangler dev`) |
 | `RUSTY-E085` | `rusty preview` only previews `--target workers` |
+| `RUSTY-E107` | `npm run build`: no complete Worker bundle in `deploy/` (run `rusty build --target workers`, commit it) |
+| `RUSTY-E108` | `npm run build`: `deploy/` is older than the sources (rebuild and commit it) |
 | `RUSTY-E086` | a database query failed (the message names the SQL) |
 | `RUSTY-E087` | the database is unavailable (file cannot be opened, or no `DB` binding) |
 | `RUSTY-E088` | a row does not match the type it was read into |
@@ -1820,6 +1845,14 @@ A js/ entry does not bundle. Fix: fix the JavaScript or TypeScript error at the 
 #### RUSTY-E106
 
 Invalid js/ entry. Fix: name entries js/<name>.{js,mjs,jsx,ts,tsx} with letters, digits, `-` or `_`, one file per name.
+
+#### RUSTY-E107
+
+No complete Worker bundle in deploy/ (from `npm run build`). Fix: run `rusty build --target workers` where Rust is installed and commit deploy/; `npm run build` only copies it (Fredrin hosting builds with JavaScript only).
+
+#### RUSTY-E108
+
+deploy/ was built from other sources (from `npm run build`: the sources changed since `rusty build --target workers`). Fix: run `rusty build --target workers` again and commit deploy/ with your changes; `RUSTY_ALLOW_STALE_BUNDLE=1` deploys the old bundle anyway.
 
 #### RUSTY-E110
 

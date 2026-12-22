@@ -1,6 +1,6 @@
 {
-  "framework": "761c64159e514cad",
-  "manifests": "0d738877188bb3d7",
-  "rusty": "0.1.0",
+  "framework": "c602f94bd02fce04",
+  "manifests": "eb60ad668c31d90c",
+  "rusty": "0.2.0-dev",
   "template": "626b606903720c501a35229dfcc8b19e"
 }

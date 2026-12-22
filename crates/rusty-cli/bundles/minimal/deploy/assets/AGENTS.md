@@ -16,7 +16,8 @@ from the `minimal` template (see [Templates](#templates)).
 | `rusty start` | Runs the release build (`--port N`), serving prerendered pages from `.rusty/cache`. Run it from the project root. |
 | `rusty routes [--json]` | The route table: every page, API route and layout with its methods, params and file. `--json` is exactly what `/_rusty/routes.json` serves. |
 | `rusty doctor --hosting fredrin [--json]` | Checks only what Fredrin hosting asks: the bundle and its size, `wrangler.jsonc`, migrations, cookies. No Rust or network needed. See "Cloudflare Workers". |
-| `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, the esbuild binary and package manager (checks `esbuild` and `packages`), build speed (`dev-profile`, `linker`, `cranelift`: suggestions only), `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
+| `rusty --version` | The command's version and commit. The app must use the same version: see "Which Rusty this app uses". |
+| `rusty doctor [--json]` | Read-only health check: toolchain, Rusty's version (`version`), Tailwind binary and checksum, project layout, route conflicts, the esbuild binary and package manager (checks `esbuild` and `packages`), build speed (`dev-profile`, `linker`, `cranelift`: suggestions only), `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
 | `rusty add <pkg>[@version]...` | Adds browser npm packages to `package.json` and the lockfile with npm, pnpm or bun (whichever lockfile the project has, else the first installed). Import them from `js/`. See "JS islands and npm packages". |
 | `rusty remove <pkg>...` | Removes them again. |
 | `rusty capture <url>` | Saves a site's look as a design reference in `design/refs/<domain>/` (see "To match a site's look"). `--json` for machine output. |
@@ -26,13 +27,33 @@ from the `minimal` template (see [Templates](#templates)).
 | `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). The app also applies them when it starts. |
 | `rusty db add-sessions` | Adds a migration creating the `rusty_sessions` table, for `RUSTY_SESSION_STORE=db` (see "Cookies and sessions"). |
 | `rusty docker [--json]` | Prints the `docker build` and `docker run` commands for this project's `Dockerfile` (runs nothing). See "Docker". |
-| `rusty new <name> --template T [--no-bundle]` | Creates a project from `minimal` (default), `blog`, `api-sqlite` or `i18n`, starts a git repository and builds `deploy/`, so the first push deploys (`--no-bundle`: only the files). See "Templates". |
+| `rusty new <name> --template T ` | Creates a project from `minimal` (default), `blog`, `api-sqlite` or `i18n`, starts a git repository and adds a prebuilt `deploy/`, so the first push deploys. See "Templates". |
 | `rusty test [--json]` | Runs `cargo test` (the tests in `tests/`, written with `rusty::test`) and reports each failure as a coded diagnostic with its file and line (`RUSTY-E140`..`RUSTY-E142`). Arguments go to `cargo test`: `rusty test home_page`. `--json` prints one event per line: `building`, `build`, `test` (`name`, `ok`, `diagnostics`), `done`. See "Testing". |
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
 
 The first build compiles dependencies (about a minute); later rebuilds take a few seconds, and
 markup-only edits apply in well under a second (see "Dev loop").
+
+## Which Rusty this app uses
+
+Rusty is not on crates.io: `rusty` there is someone else's project. `rusty`, its copy under
+`[dev-dependencies]` and `rusty-build` in `Cargo.toml` name one version of
+https://github.com/jaequery/rusty: `tag = "v0.2.0"` for a release, `rev = "<commit>"` for a `-dev` version
+(or a local `path`, when the project was created with `RUSTY_PATH`). Those lines and `Cargo.lock` are the only
+record of the version: commit both, and keep the three lines the same.
+
+The `rusty` command must be **exactly** that version. `rusty build`, `rusty dev` and `rusty preview` compare
+before building anything and stop with `RUSTY-E179` (`RUSTY-E180` for a crates.io package); `rusty doctor`
+reports it as `version`. Two ways to fix it:
+
+```sh
+# Install the command this app needs (the error prints the exact line):
+cargo install --locked --git https://github.com/jaequery/rusty --tag v0.2.0 rusty-cli
+# Or move the app to the command's version: change `tag` on all three lines of Cargo.toml.
+```
+
+Plain `cargo build` and `cargo test` need no `rusty` command and skip the comparison.
 
 ## Dev loop
 
@@ -1012,12 +1033,12 @@ freely) with `main` = `dist/worker/index.js`, `assets.directory` = `dist/assets`
 the D1 database bound as `DB` and the R2 bucket bound as `FILES`. Pages, layouts, async pages, API routes, 404 and error pages all behave
 as they do natively.
 
-The first Worker build installs what it needs: the wasm32 target (through rustup) and the pinned
+The first Worker build of your own (after you change a source file) installs what it needs: the wasm32 target (through rustup) and the pinned
 worker-build (into the user cache; or `cargo install worker-build --version 0.9.0 --locked`). `rusty preview`
 runs wrangler through `npx` (Node.js 22+) unless `wrangler` is installed.
 
 **Deploying (Fredrin hosting, or any JavaScript-only builder).** `rusty new` leaves a project that deploys
-from its first commit: `deploy/` is built, `wrangler.jsonc` is written. The host never compiles Rust: it
+from its first commit: it comes with a prebuilt `deploy/`, `Cargo.lock` and `wrangler.jsonc`. The host never compiles Rust: it
 runs `npm run build` (`scripts/hosting-build.mjs`, plain Node), which checks the committed `deploy/` and copies it to
 `dist/`, applies new `migrations/*.sql` to D1 and deploys.
 
@@ -1452,6 +1473,8 @@ The most common:
 | `RUSTY-H007` | a JS island's module is missing, not bundled, or has no `mount` export (browser console) |
 | `RUSTY-H001` | hydration mismatch (browser console): server and browser HTML differ |
 | `RUSTY-H002` | an island's props could not be read back in the browser |
+| `RUSTY-E179` | the `rusty` command is not the version of Rusty the app uses (the error has both fixes) |
+| `RUSTY-E180` | `rusty` or `rusty-build` comes from crates.io, where it is someone else's project |
 | `RUSTY-H009` | a component changed the order of its hooks (browser console; H010: a hook outside a render, H011: too many re-renders) |
 | `RUSTY-V022` | a `for` loop in an island renders items without `key=` (browser console warning) |
 
@@ -1475,7 +1498,7 @@ docker run --rm -p 3000:3000 rusty-app        # add -v rusty-app-data:/app/data 
   for a 2xx/3xx answer (`RUSTY_HEALTHCHECK_PATH` to check another path).
 - SQLite lives in `/app/data/db.sqlite` (`RUSTY_DB=data/db.sqlite`); mount a volume on `/app/data` to keep
   it. Migrations are applied when the container starts.
-- When `Cargo.toml` depends on Rusty by `path` (a CLI built from a checkout), the build needs that
+- When `Cargo.toml` depends on Rusty by `path` (created with `RUSTY_PATH`), the build needs that
   checkout: `rusty docker` adds `--build-context rusty-src=<checkout> --build-arg RUSTY_SRC=<checkout>`.
 - `rusty docker --json` prints `{"image","build","run","rusty_src"}`.
 
@@ -2090,6 +2113,22 @@ File storage is unavailable. Fix: on Workers bind an R2 bucket as FILES under `r
 #### RUSTY-E177
 
 A rate limiter is unavailable. Fix: declare it under `ratelimits` in wrangler.jsonc: { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }.
+
+#### RUSTY-E178
+
+A template's prebuilt Worker bundle is out of date. Fix: in a Rusty checkout run `cargo run -p rusty-cli -- template-bundles` and commit crates/rusty-cli/bundles/ (needed after a template, dependency or version change); in a project, run `rusty build --target workers`.
+
+#### RUSTY-E179
+
+The `rusty` command and the app use different versions of Rusty. They must be exactly the same version (and, for a `-dev` version from git, the same commit): another command could leave out JavaScript, islands or images without saying so. Fix: install the `rusty` command of the app's version, or point `rusty` (also under [dev-dependencies]) and `rusty-build` in Cargo.toml at the command's version; the error has both lines. See "Which Rusty this app uses".
+
+#### RUSTY-E180
+
+`rusty` or `rusty-build` comes from crates.io. Fix: Rusty is not on crates.io (`rusty` there is someone else's project): use the git dependency the error prints.
+
+#### RUSTY-E181
+
+This `rusty` does not know which commit it was built from, so `rusty new` cannot name it in Cargo.toml. Fix: set RUSTY_PATH=/path/to/rusty (a checkout) before `rusty new`, or install a release or a git revision: `cargo install --locked --git https://github.com/jaequery/rusty --tag v<version> rusty-cli`.
 
 #### RUSTY-E500
 

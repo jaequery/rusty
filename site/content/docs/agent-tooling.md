@@ -11,7 +11,7 @@ Rusty is built for AI coding agents first. Every app explains itself in files an
 | `/_rusty/routes.json` | the route table: under `rusty dev`, or in production with `RUSTY_EXPOSE_ROUTES=1` |
 | `Accept: text/markdown` | any page converted to Markdown (headings, links, lists, tables, code) |
 | `rusty routes --json` | the same table as `/_rusty/routes.json`, without a server |
-| `rusty doctor --json` | a read-only health check: toolchain, Tailwind binary and checksum, layout, route conflicts, `cargo check`; exit 0 or 1 |
+| `rusty doctor --json` | a read-only health check: toolchain, Rusty's version, Tailwind binary and checksum, layout, route conflicts, `cargo check`; exit 0 or 1 |
 | `rusty dev --json`, `rusty build --json` | NDJSON events with coded diagnostics |
 
 ## The route table

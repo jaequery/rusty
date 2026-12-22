@@ -3,15 +3,16 @@ resolver = "2"
 members = ["crates/rusty", "crates/rusty-macros", "crates/rusty-build", "crates/rusty-cli", "fixtures/app", "site"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0-dev"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.82"
 
 [workspace.dependencies]
-rusty = { path = "crates/rusty", version = "0.1.0" }
-rusty-macros = { path = "crates/rusty-macros", version = "0.1.0" }
-rusty-build = { path = "crates/rusty-build", version = "0.1.0" }
+# `=`: cargo refuses a workspace whose versions drifted apart (see "Releasing" in AGENTS.md).
+rusty = { path = "crates/rusty", version = "=0.2.0-dev" }
+rusty-macros = { path = "crates/rusty-macros", version = "=0.2.0-dev" }
+rusty-build = { path = "crates/rusty-build", version = "=0.2.0-dev" }
 syn = { version = "2", features = ["full", "extra-traits"] }
 quote = "1"
 proc-macro2 = "1"

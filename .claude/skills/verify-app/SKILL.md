@@ -27,7 +27,8 @@ TEMPLATE=blog bash .claude/skills/verify-app/scripts/launch.sh       # or api-sq
 ```
 
 It runs `cargo build -p rusty-cli` and `rusty new demo --template $TEMPLATE` in a new temp directory, then starts `rusty dev` in
-the background. It waits until `GET /` returns **200** (the first build compiles dependencies: allow about
+the background. It sets `RUSTY_PATH` to this checkout: do the same whenever you run `rusty new` yourself, or the
+project gets Rusty from GitHub (`git = ...`) instead of the code you are testing. It waits until `GET /` returns **200** (the first build compiles dependencies: allow about
 2 minutes) and prints:
 
 ```

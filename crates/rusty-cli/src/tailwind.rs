@@ -57,8 +57,18 @@ pub const INPUT: &str = "app/globals.css";
 /// Output stylesheet, relative to the project root.
 pub const OUTPUT: &str = ".rusty/globals.css";
 
+/// Whether programs here need the musl builds. The released CLI is a static musl binary that
+/// runs on every Linux, so what it was compiled for says nothing about the machine: the
+/// glibc loader does (on Alpine it is only a compatibility shim).
+fn musl_host() -> bool {
+    let exists = |path: &str| Path::new(path).exists();
+    cfg!(target_env = "musl")
+        && (exists("/etc/alpine-release")
+            || !(exists("/lib64/ld-linux-x86-64.so.2") || exists("/lib/ld-linux-aarch64.so.1")))
+}
+
 fn asset_name() -> Result<&'static str> {
-    let musl = cfg!(target_env = "musl");
+    let musl = musl_host();
     let name = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") if musl => "tailwindcss-linux-x64-musl",
         ("linux", "x86_64") => "tailwindcss-linux-x64",

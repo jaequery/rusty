@@ -82,6 +82,47 @@ A `wrangler.jsonc` written by an older `rusty` (`main` in `.rusty/workers/`, `bu
 
 Name your own login cookies `__Host-…` too (`Secure`, `Path=/`, no `Domain`): apps share the hosting domain.
 
+## Building on a host with Rust
+
+There are two ways to build for Workers, with the same command. Which one applies depends only on whether the host has Rust:
+
+| | The host has no Rust | The host compiles the app |
+| --- | --- | --- |
+| Example | [Fredrin hosting](#fredrin-hosting) | your own CI or build server |
+| You commit | the sources and `deploy/`, the Worker built from them | the sources |
+| The host runs | `npm run build`: checks `deploy/` and copies it to `dist/` | `rusty build --target workers`: compiles, then writes `deploy/` and `dist/` |
+
+A host that compiles needs Rust and a C linker (`gcc`), the wasm32 target, `worker-build` 0.9.0 and Node.js 22+, and the `rusty` command of exactly the app's version. On Linux x64, in a clone of the app:
+
+```sh
+# Once per machine (or in its image)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+. "$HOME/.cargo/env"
+rustup target add wasm32-unknown-unknown
+cargo install worker-build --version 0.9.0 --locked
+
+# The `rusty` command of the version Cargo.toml names (a `tag`; for a `rev`, compile it: see below)
+version=$(sed -n 's/^rusty-build = .*tag = "\([^"]*\)".*/\1/p' Cargo.toml)
+curl -fLO --output-dir /tmp "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64"
+curl -fLO --output-dir /tmp "https://github.com/jaequery/rusty/releases/download/$version/rusty-linux-x64.sha256"
+(cd /tmp && sha256sum -c rusty-linux-x64.sha256) \
+  && install -D -m 755 /tmp/rusty-linux-x64 ~/.local/bin/rusty
+export PATH="$HOME/.local/bin:$PATH"
+
+rusty build --target workers              # dist/: the Worker and its static files
+npx wrangler@4.176.0 deploy               # reads wrangler.jsonc
+```
+
+`rusty` also installs the target and `worker-build` itself when they are missing; installing them once per machine keeps that out of every build. On another platform, [compile the command](/docs/getting-started#install-the-cli) instead of downloading it.
+
+An app made by a `-dev` command names a `rev`, which has no download: use `cargo install --locked --git https://github.com/jaequery/rusty --rev <commit> rusty-cli`.
+
+Fredrin hosting also prepares what the Worker uses. On your own Cloudflare account that is up to you: give wrangler credentials (`CLOUDFLARE_API_TOKEN`), create the D1 database and R2 bucket that `wrangler.jsonc` binds and add the `database_id`, run `npx wrangler@4.176.0 d1 migrations apply DB --remote` before each deploy that has new `migrations/`, and set `RUSTY_SECRET` once with `npx wrangler@4.176.0 secret put RUSTY_SECRET` if the app has forms or sessions.
+
+Keep committing `deploy/` in such a project too: its pre-commit hook and workflow expect it, and the build on the host just overwrites it.
+
+**Keep the `Dockerfile` until a deploy without it has worked.** It builds the native server, not the Worker, and a host may be using it today. Delete it only after the app is live from one of the two ways above.
+
 ## Native server and Docker
 
 ```sh
@@ -106,3 +147,53 @@ The image caches dependencies with cargo-chef, builds the CSS with the same pinn
 ## Static files
 
 `rusty build --static` writes every page (and every param set from `generate_static_params`), its Markdown twin, `404.html`, `public/` and the built assets to `dist/`. Upload that folder to any static host: Cloudflare Workers static assets, Netlify, S3, GitHub Pages (with `--trailing-slash`). Routes that need a server (Server Actions, non-`GET` API routes, pages that read cookies) make it fail with `RUSTY-E121`, listed one by one. See [Static generation](/docs/static-export).
+
+## Upgrading an app
+
+The app names its version of Rusty in `Cargo.toml` and `Cargo.lock`; the command must be the same version. Commit first, so that `git diff` shows what each step changed.
+
+1. **Point `Cargo.toml` at the release.** Replace what `rusty` (also under `[dev-dependencies]`) and `rusty-build` have now (`path = "..."`, a crates.io `version = "..."` or bare `"0.1.0"`, a `git` without `tag`, or an older `tag`) and keep the `features`:
+
+   ```toml
+   [dependencies]
+   rusty = { git = "https://github.com/jaequery/rusty", tag = "v0.2.0", features = ["workers", "og"] }
+
+   [build-dependencies]
+   rusty-build = { git = "https://github.com/jaequery/rusty", tag = "v0.2.0" }
+
+   [dev-dependencies]
+   rusty = { git = "https://github.com/jaequery/rusty", tag = "v0.2.0", features = ["test"] }
+   ```
+
+   `rusty` on crates.io is someone else's project.
+2. **[Install](/docs/getting-started#install-the-cli) the `rusty` command of that version.** `rusty --version` prints it.
+3. **Update the lockfile:** `cargo update --workspace`.
+4. **Refresh the template files** (below), if the app was made by an older version.
+5. **Rebuild and check:** `rusty build --target workers`, `rusty test`, then `rusty doctor`.
+6. **Commit** everything together (`git add -A`): `Cargo.toml`, `Cargo.lock`, `deploy/` and the template files.
+
+If the versions still differ, `rusty build`, `rusty dev` and `rusty preview` stop with `RUSTY-E179` and print both fixes (`RUSTY-E180` for the crates.io package).
+
+### Apps made with 0.1.0
+
+`rusty` never rewrites the files `rusty new` wrote, so an app from 0.1.0 still has that version's build script, hook and guide, or none. Copy the current ones from a new app with the same name and template:
+
+```sh
+fresh=$(mktemp -d)
+(cd "$fresh" && rusty new my-app --template minimal)   # your app's name and template
+mkdir -p scripts .githooks .github/workflows
+cp "$fresh/my-app/scripts/hosting-build.mjs" scripts/
+cp "$fresh/my-app/.githooks/pre-commit" .githooks/
+cp "$fresh/my-app/.github/workflows/deploy-bundle.yml" .github/workflows/
+cp "$fresh/my-app/AGENTS.md" "$fresh/my-app/FREDRIN.md" .
+git config core.hooksPath .githooks
+```
+
+Then compare these with the new app's and change them by hand, because yours may hold your own edits:
+
+- `package.json`: `"build": "node scripts/hosting-build.mjs"` under `scripts`. No `package.json` yet: copy it and `package-lock.json`.
+- `wrangler.jsonc`: `main` is `dist/worker/index.js`, `assets.directory` is `dist/assets`, and there is no `build` section. `rusty build --target workers` writes the file when it is missing, else names what is left to change.
+- `.gitignore`: ignores `/dist`, and does not ignore `deploy/`.
+- `Dockerfile` and `.dockerignore`: they pin the Tailwind and esbuild versions of the `rusty` that wrote them.
+
+`rusty doctor --hosting fredrin` checks the result.

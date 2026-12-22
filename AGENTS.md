@@ -32,6 +32,8 @@ crates/
                     `FieldErrors`, view helpers (`value`, `invalid`, `field_error`)
     src/csrf.rs     Server Action CSRF: Origin/Sec-Fetch-Site checks, signed `__Host-rusty-csrf` token,
                     token injection into same-origin POST forms of every HTML response
+    src/files.rs    `rusty::files::{put,get,delete}`: R2 (`FILES`) on Workers, `.rusty/files` natively; key rules
+    src/rate_limit.rs `rusty::rate_limit::{allow,per_visitor}` over Workers `ratelimits` bindings (native: allowed)
     src/config.rs   `config_var` (env natively, Worker vars/secrets) and size values
     src/cookie.rs   `Cookie` builder (secure defaults, validation), `Cookie` header parsing
     src/secret.rs   `RUSTY_SECRET` → `Keys`: HMAC-SHA256 signing, XChaCha20-Poly1305 encryption, rotation
@@ -43,7 +45,8 @@ crates/
                     markdown tokenizer), snapshot.rs (`assert_snapshot!`, masking, diff); `test::db()` uses
                     `db::testing` (a per-thread in-memory SQLite that `rusty::db::db()` returns)
     src/cache/      `rusty::cache`: page cache (ISR), revalidate_path/tag, `cached`, `fetch` (feature);
-                    memory.rs (LRU), disk.rs (native), edge.rs (Workers Cache API + optional KV)
+                    memory.rs (LRU), disk.rs (native), edge.rs (Workers: `caches.open("rusty")`,
+                    never `caches.default`; tag times in KV, else R2 `FILES`, else the Cache API)
     src/export.rs   `rusty::export` (not wasm32): `prerender` into the page cache, `render`/`export` static files
     src/image/      `rusty::image`: `<Image>` (mod.rs: srcset/sizes, blur, `<picture>` of build copies, the
                     `ImageInfo` table), serve.rs (`/_rusty/image` checks, remote allowlist, cache; Workers:
@@ -68,6 +71,8 @@ crates/
     src/diag.rs     coded diagnostics (rustc JSON, build-script errors, CLI errors) for people and --json
     src/capture/    `rusty capture`: CDP client (browser.rs), robots.txt (robots.rs), in-page extract.js
     src/workers.rs  `rusty build --target workers` and `rusty preview`; src/db.rs: `rusty db migrate`
+    src/hosting.rs  `rusty doctor --hosting fredrin` (bundle, size, wrangler.jsonc, migrations, runtime, cookies) and
+                    `check_size` (`RUSTY-E109`, also run by every Worker build; limits mirrored in hosting-build.mjs)
     src/test.rs     `rusty test [--json]`: `cargo test --no-run` (coded build errors), then `cargo test`; parses
                     libtest output into diagnostics (`RUSTY-E140`, or the code the panic starts with)
     src/docker.rs   `rusty docker [--json]`: prints docker build/run for the generated Dockerfile
@@ -80,7 +85,8 @@ crates/
                          Hello World page, src/components.rs (starter components), Dockerfile, .dockerignore,
                          the JS island demo (js/chart.ts, /chart, package.json + package-lock.json),
                          the image demo (public/images/hero.jpg, /images) and app/opengraph_image.rs,
-                         scripts/hosting-build.mjs (`npm run build`: deploy/ → dist/; the other templates
+                         githooks/pre-commit and github/workflows/deploy-bundle.yml (written as `.githooks/`,
+                         `.github/`), FREDRIN.md, scripts/hosting-build.mjs (`npm run build`: deploy/ → dist/; the other templates
                          overlay their own package.json + package-lock.json without dependencies)
     templates/blog/      overlay: content/posts/*.md, src/posts.rs, src/markdown.rs, /blog/[slug]
     templates/api-sqlite/  overlay: migrations/0001_init.sql, src/items.rs, app/api/items/ CRUD
@@ -229,7 +235,7 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    generated routes file defines `#[no_mangle] __rusty_workers_app()`, and `rusty::workers` exports the
    Worker's `fetch`, which converts `worker::Request` ↔ `Request` and answers with the same
    `App::handle_stream` (a streamed page becomes a `ReadableStream` body). Static files, including the island assets (`_rusty/islands/`), are copied to
-   `.rusty/workers/assets/` and served by Workers Static Assets. `wrangler.jsonc` is written once (D1 bound as `DB`, `migrations_dir: "migrations"`).
+   `.rusty/workers/assets/` and served by Workers Static Assets. `wrangler.jsonc` is written once, by `rusty new` (D1 bound as `DB`, `migrations_dir: "migrations"`, R2 as `FILES`).
    `rusty preview --target workers` applies migrations to the local D1 and runs `wrangler dev`.
    Deploy bundle (Fredrin hosting builds with JavaScript only): the build also writes `deploy/` (`worker/`:
    worker-build's JS + wasm minus its `.gitignore`/`package.json`; `assets/`; `rusty-bundle.json`: format,
@@ -239,7 +245,18 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
    (Rust `build.command` or `.rusty/workers` paths) is never rewritten, a hint is printed, and `preview`
    keeps its one-shot prebuilt marker for it. The template's `npm run build` is `scripts/hosting-build.mjs`
    (plain Node): `RUSTY-E107` missing/incomplete bundle, `RUSTY-E108` source hash mismatch
-   (`RUSTY_ALLOW_STALE_BUNDLE=1`, `--check`). Its hash must stay byte-for-byte the same as `source_hash`.
+   (`RUSTY_ALLOW_STALE_BUNDLE=1`, `--check`). Its hashes must stay byte-for-byte the same as `source_hash`/`npm_hash`.
+   A new project gets a prebuilt one: `crates/rusty-cli/bundles/<template>/` (`src/bundles.rs`: `deploy/`,
+   `Cargo.lock.tmpl`, `template.json`), embedded in the CLI. `rusty new` compiles nothing: it copies the bundle, renames
+   the app in the lockfile the way cargo would, and records the project's own source hash. So **a template must
+   not put `{{name}}` in anything the Worker is compiled from** (`app/`, `src/` except `main.rs`, `messages/`).
+   **After changing a template's sources, the crates' `Cargo.toml` or the version, run `cargo run -p rusty-cli --
+   template-bundles [template]` and commit `bundles/`**; CI runs it with `--check` (`RUSTY-E178`). A change in the
+   framework's sources alone only prints a note there: rebuild them before a release.
+   Keeping it in sync: `rusty new` runs `git init` plus `core.hooksPath .githooks` when it is not inside a repository. `workers::build_in` installs a missing wasm32
+   target and worker-build, takes `.rusty/bundle.lock` (an SQLite lock), and hashes the sources *before* compiling,
+   so an edit meanwhile reads as stale. `workers::refresh` (after `rusty build`) and `start_bundle` (`rusty dev`, 30 s
+   idle) rebuild a stale one. The hook checks the index (`git checkout-index`), not the working tree.
 10. `rusty::db` (feature `db`): one async API (`query`, `query_one`, `execute`, `execute_batch`,
    `params!`). Rows go through `serde_json` objects so both backends deserialize the same way.
    `rusty db migrate` applies `migrations/*.sql` natively and records them in `d1_migrations`, the
@@ -445,6 +462,8 @@ utilities, and fill it with the person's own content.
   `FromRequest`, `$OUT_DIR/rusty_routes.txt`, `RUSTY_ROUTES_TABLE`),
   i18n (`rusty.toml` `[i18n]`, `messages/<locale>.toml`, `t!`, `I18n`, `Request::locale`, `Href::locale`,
   the `rusty-locale` cookie, `/{locale}/…` URLs, `href!(.., locale =)`, the `i18n` key of routes.json),
+  hosting (`rusty::files` and its key rules, the `FILES` binding and its `_rusty/` prefix, `rusty::rate_limit`,
+  `deploy/rusty-bundle.json`, `rusty doctor --hosting fredrin` check names),
   middleware (`app/middleware.rs`, `Next`, `MATCHER`, `Request::set_response_header`,
   `Request::matches`, the `middleware` key of `/_rusty/routes.json`), the test kit (`rusty::test`,
   `assert_snapshot!`, the snapshot file names and masks, `RUSTY_UPDATE_SNAPSHOTS`), and static generation

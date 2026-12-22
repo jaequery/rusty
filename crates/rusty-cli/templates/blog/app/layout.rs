@@ -2,11 +2,11 @@ use crate::components::{Footer, Link, Nav};
 use rusty::prelude::*;
 
 /// `<head>` defaults for every page. A post's `metadata()` overrides them; a
-/// title it sets becomes "Title · {{name}}" through the template.
+/// title it sets becomes "Title · My blog" through the template.
 pub fn metadata() -> Metadata {
     Metadata::new()
-        .title("{{name}}")
-        .title_template("%s · {{name}}")
+        .title("My blog")
+        .title_template("%s · My blog")
         .description("A blog built with Rusty")
 }
 
@@ -28,9 +28,9 @@ pub fn layout(children: View) -> View {
                 <link rel="stylesheet" href="/_rusty/globals.css" />
             </head>
             <body class="grain min-h-screen bg-ink font-sans text-paper antialiased">
-                <Nav brand="{{name}}" links={links.clone()} />
+                <Nav brand="My blog" links={links.clone()} />
                 {children}
-                <Footer brand="{{name}}" links={links} note="Posts live in content/posts/*.md. Built with Rusty." />
+                <Footer brand="My blog" links={links} note="Posts live in content/posts/*.md. Built with Rusty." />
             </body>
         </html>
     }

@@ -141,6 +141,7 @@ Each code below has an anchor: `/docs/error-index#rusty-e005`. In a project, the
 | `RUSTY-E106` | invalid js/ entry | name entries js/.{js,mjs,jsx,ts,tsx} with letters, digits, `-` or `_`, one file per name |
 | `RUSTY-E107` | no complete Worker bundle in deploy/ | run `rusty build --target workers` where Rust is installed and commit deploy/; `npm run build` only copies it (Fredrin hosting builds with JavaScript only) |
 | `RUSTY-E108` | deploy/ was built from other sources | run `rusty build --target workers` again and commit deploy/ with your changes; RUSTY_ALLOW_STALE_BUNDLE=1 deploys the old bundle anyway |
+| `RUSTY-E109` | the Worker bundle is over a hosting limit | keep the compressed Worker under 10 MB (drop unused features and crates, move data to public/ or the database), every static file under 25 MB (split it, or store it with rusty::files) and the wasm memory under 128 MB |
 | `RUSTY-E110` | middleware.rs is not at the root of app/ | move it to app/middleware.rs and limit it with `pub const MATCHER: &[&str] = &["/section", "/section/*rest"];` |
 | `RUSTY-E111` | middleware.rs has no `pub fn middleware` | add `pub fn middleware(req: &Request) -> Next` or `pub async fn middleware(req: &Request) -> Result<Next>` |
 | `RUSTY-E112` | invalid MATCHER in middleware.rs | write `pub const MATCHER: &[&str] = &["/admin", "/admin/*rest"];` with string literals in the route syntax (`/path`, `:param`, `*rest` last) |
@@ -194,6 +195,15 @@ Each code below has an anchor: `/docs/error-index#rusty-e005`. In a project, the
 | `RUSTY-E166` | opengraph_image.rs has no `pub fn image` | add `pub fn image(req: &Request) -> View` (or `pub async fn`) returning SVG markup, and optionally `pub const SIZE: (u32, u32) = (1200, 630);` |
 | `RUSTY-E167` | opengraph_image.rs is in a catch-all folder | move it to the folder above the `[...name]` folder |
 | `RUSTY-E168` | the image variants could not be generated | fix or remove the file named in the error (a JPEG, PNG, WebP or GIF in public/); the app still serves it through /_rusty/image |
+| `RUSTY-E170` | the wrangler config does not deploy on Fredrin hosting | compare it with the wrangler.jsonc of a new `rusty new` app: `main` dist/worker/index.js, `assets.directory` dist/assets, no `build.command`, D1 bound as DB without `database_id`, one R2 bucket bound as FILES, `ratelimits` with a period of 10 or 60 |
+| `RUSTY-E171` | a migration does not run on Fredrin hosting | name migrations/ files 0001_name.sql with a unique number each, keep a file under 10 MB and one SQL statement under 100 KB |
+| `RUSTY-E172` | the JavaScript-only hosting build is missing | set "build": "node scripts/hosting-build.mjs" under "scripts" in package.json, copy scripts/hosting-build.mjs from a new `rusty new` app, and commit both with deploy/ and wrangler.jsonc |
+| `RUSTY-E173` | code that cannot run on Workers | use rusty::db instead of DATABASE_URL or a Postgres driver, rusty::files instead of std::fs, and no threads or background tasks; put native-only code behind #[cfg(not(target_arch = "wasm32"))] |
+| `RUSTY-E174` | a session or auth cookie without the `__Host-` prefix | name it `__Host-...` and keep Path=/ and no Domain (or use rusty::session): apps on a shared domain could plant it otherwise |
+| `RUSTY-E175` | invalid file key | use `/`-separated names you choose (`photos/42.png`): at most 512 bytes, no empty segment, none starting with a dot, no backslash or colon, not under `_rusty/` |
+| `RUSTY-E176` | file storage is unavailable | on Workers bind an R2 bucket as FILES under `r2_buckets` in wrangler.jsonc; natively check that RUSTY_FILES (default .rusty/files) is writable |
+| `RUSTY-E177` | a rate limiter is unavailable | declare it under `ratelimits` in wrangler.jsonc: { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } } |
+| `RUSTY-E178` | a template's prebuilt Worker bundle is out of date | in a Rusty checkout run `cargo run -p rusty-cli -- template-bundles` and commit crates/rusty-cli/bundles/ (needed after a template, dependency or version change); in a project, run `rusty build --target workers` |
 | `RUSTY-V015` | `on:event` without a handler | write `on:click={move \|ev\| ...}` with the handler in braces |
 | `RUSTY-V016` | an island takes `children` | pass data as props, or wrap the island in a #[component] that takes children |
 | `RUSTY-V017` | a generic island | islands are looked up by name in the browser: use concrete prop types |

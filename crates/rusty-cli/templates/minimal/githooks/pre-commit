@@ -1,0 +1,34 @@
+#!/bin/sh
+# Keeps deploy/ (the prebuilt Worker that Fredrin hosting deploys) in step with every commit.
+# Checks the files being committed, not the working tree: when they no longer match deploy/,
+# it runs `rusty build --target workers`, adds the result, and checks again.
+#
+# On after `rusty new`. In a clone: git config core.hooksPath .githooks
+# Skip once: git commit --no-verify (then the deploy-bundle workflow rebuilds it on push).
+cd "$(git rev-parse --show-toplevel)" || exit 1
+command -v node > /dev/null || { echo "pre-commit: node not found, deploy/ is not checked" >&2; exit 0; }
+[ -f scripts/hosting-build.mjs ] || exit 0
+
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+# `npm run build --check` on exactly what the commit holds.
+check() {
+  rm -rf "$tmp/tree"
+  git checkout-index --all --prefix="$tmp/tree/" || return 1
+  (cd "$tmp/tree" && node scripts/hosting-build.mjs --check) > "$tmp/out" 2>&1
+}
+
+check && exit 0
+if ! command -v rusty > /dev/null; then
+  cat "$tmp/out" >&2
+  echo "pre-commit: \`rusty\` is not on PATH, so deploy/ cannot be rebuilt here" >&2
+  exit 1
+fi
+echo "pre-commit: deploy/ does not match this commit; running \`rusty build --target workers\`" >&2
+# Git's variables describe this repository: cargo must not see them.
+env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_PREFIX rusty build --target workers >&2 || exit 1
+git add -A -- deploy Cargo.lock || exit 1
+check && exit 0
+cat "$tmp/out" >&2
+echo "pre-commit: deploy/ is built from the working tree, which differs from this commit: stage or stash the other changes in the sources (ignored files under app/, src/ or public/ count too)" >&2
+exit 1

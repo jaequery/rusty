@@ -15,6 +15,7 @@ from the `{{template}}` template (see [Templates](#templates)).
 | `rusty build --static [--out dist] [--trailing-slash] [--host H]` | The same build, then writes the whole app as plain files for any file server (see "Static generation"). `--json` adds `export` (`out`, `pages`, `files`). |
 | `rusty start` | Runs the release build (`--port N`), serving prerendered pages from `.rusty/cache`. Run it from the project root. |
 | `rusty routes [--json]` | The route table: every page, API route and layout with its methods, params and file. `--json` is exactly what `/_rusty/routes.json` serves. |
+| `rusty doctor --hosting fredrin [--json]` | Checks only what Fredrin hosting asks: the bundle and its size, `wrangler.jsonc`, migrations, cookies. No Rust or network needed. See "Cloudflare Workers". |
 | `rusty doctor [--json]` | Read-only health check: toolchain, Tailwind binary and checksum, project layout, route conflicts, the esbuild binary and package manager (checks `esbuild` and `packages`), build speed (`dev-profile`, `linker`, `cranelift`: suggestions only), `cargo check`. Exit 0 when nothing failed, 1 otherwise. |
 | `rusty add <pkg>[@version]...` | Adds browser npm packages to `package.json` and the lockfile with npm, pnpm or bun (whichever lockfile the project has, else the first installed). Import them from `js/`. See "JS islands and npm packages". |
 | `rusty remove <pkg>...` | Removes them again. |
@@ -25,7 +26,7 @@ from the `{{template}}` template (see [Templates](#templates)).
 | `rusty db migrate` | Applies new `migrations/*.sql` files to the native SQLite database (`.rusty/db.sqlite`). The app also applies them when it starts. |
 | `rusty db add-sessions` | Adds a migration creating the `rusty_sessions` table, for `RUSTY_SESSION_STORE=db` (see "Cookies and sessions"). |
 | `rusty docker [--json]` | Prints the `docker build` and `docker run` commands for this project's `Dockerfile` (runs nothing). See "Docker". |
-| `rusty new <name> --template T` | Creates a project from `minimal` (default), `blog`, `api-sqlite` or `i18n`. See "Templates". |
+| `rusty new <name> --template T ` | Creates a project from `minimal` (default), `blog`, `api-sqlite` or `i18n`, starts a git repository and adds a prebuilt `deploy/`, so the first push deploys. See "Templates". |
 | `rusty test [--json]` | Runs `cargo test` (the tests in `tests/`, written with `rusty::test`) and reports each failure as a coded diagnostic with its file and line (`RUSTY-E140`..`RUSTY-E142`). Arguments go to `cargo test`: `rusty test home_page`. `--json` prints one event per line: `building`, `build`, `test` (`name`, `ok`, `diagnostics`), `done`. See "Testing". |
 | `cargo check` | The fastest way to type-check without running anything. |
 | `curl -s localhost:3000/<path>` | Check a route while `rusty dev` runs. Add `-H 'Accept: text/markdown'` to read a page as Markdown. |
@@ -89,8 +90,11 @@ tests/app.rs              example tests (`rusty test`); snapshots go to tests/sn
 migrations/               plain SQL migrations (0001_init.sql, ...), when the app has a database
 content/posts/            Markdown posts (blog template)
 Dockerfile                multi-stage image for the native server; .dockerignore beside it
-wrangler.jsonc            Cloudflare Workers config, written by `rusty build --target workers`
+wrangler.jsonc            Cloudflare Workers config (D1 as DB, R2 as FILES), written by `rusty new`, then yours
 deploy/                   the prebuilt Worker + static assets, written by `rusty build --target workers`; commit it
+.githooks/pre-commit      rebuilds deploy/ when a commit changes the sources
+.github/workflows/        deploy-bundle.yml: the same on push
+FREDRIN.md                the short version for Fredrin Workers
 dist/                     what wrangler serves: a copy of deploy/ made by `npm run build`; git-ignored
 .rusty/                   generated (compiled CSS, JS bundles, island WASM, resized images, Worker build, SQLite file); git-ignored
 node_modules/             installed npm packages; git-ignored
@@ -785,10 +789,14 @@ pub async fn archive(req: &Request) -> Result<ActionResult> { Ok(ActionResult::o
   `.form::<T>()`, `.file(name)`, `.files()`. A `FilePart` has `name()`, `filename()` (last path component,
   control characters removed: still never a path), `content_type()` (what the client claims),
   `detected_type()` / `extension()` (from the first bytes: png, jpeg, gif, webp, avif, pdf, zip),
-  `bytes()`, `len()`. An empty file input sends no file. Save it yourself: natively
-  `std::fs::write(dir.join(format!("{id}.{ext}")), file.bytes())` with your own `id`; on Workers put it in R2
-  (`rusty::workers::env().unwrap().bucket("FILES")?.put(key, file.bytes().to_vec()).execute().await`).
-  Never trust the client's name or type.
+  `bytes()`, `len()`. An empty file input sends no file. Save it with
+  `rusty::files::put(&format!("photos/{id}.{ext}"), file.bytes(), file.detected_type().unwrap_or("")).await?` and
+  your own `id`; never trust the client's name or type.
+- **Stored files.** `rusty::files::{put, get, delete}` keep them in the R2 bucket bound as `FILES` on Workers and
+  in `.rusty/files` natively (`RUSTY_FILES`). There is no public URL: serve them from a `route.rs` that
+  checks who may read them, `rusty::files::get(&key).await?` gives an `Option<StoredFile>` (`bytes`,
+  `content_type`) that is a response (`into_response()`: `nosniff`, HTML and SVG as downloads). Bad keys are
+  `RUSTY-E175`, a missing bucket `RUSTY-E176`.
 - **Limits.** The whole body: `RUSTY_MAX_BODY` (default 10 MiB) → `413` (`RUSTY-E014`), checked by the app
   and while the native and Workers servers read it. Each file: `RUSTY_MAX_FILE_SIZE` (default 5 MiB) →
   `413` (`RUSTY-E016`). At most 1000 fields or parts.
@@ -879,9 +887,10 @@ With the `fetch` feature (`features = ["fetch"]`), `rusty::cache::fetch(url, rev
 1000; `RUSTY_CACHE_MAX_BYTES`, default 64 MiB); set `RUSTY_CACHE_DISK=.rusty/cache` to also keep it on disk
 (a sub-folder per build, so a new build never serves old pages). The disk store is not size-bounded and is
 read and written synchronously: use it for a bounded set of pages, and delete old `build-*` folders. Restarting the app (as `rusty dev` does on
-every change) empties the memory. On Workers: the isolate's memory plus the Cache API; revalidation times go
-to the Cache API, or to KV when you bind a namespace as `RUSTY_CACHE` in `wrangler.jsonc` (shared by every
-location; KV is eventually consistent and takes one write per key per second). Stored pages belong to one
+every change) empties the memory. On Workers: the isolate's memory plus a named cache of the Cache API (never `caches.default`, which
+Fredrin hosting turns off); revalidation times go to the `FILES` R2 bucket (under `_rusty/`), shared by every
+location, or to KV when you bind a namespace as `RUSTY_CACHE` in `wrangler.jsonc` (eventually consistent, one
+write per key per second), or to the Cache API (per location) with neither. Stored pages belong to one
 build (`rusty build --target workers` hashes the sources), so a deploy starts with an empty page cache.
 Other isolates see a revalidation within about 2 seconds (plus KV propagation). Where the Cache API is unavailable (`*.workers.dev`), each isolate caches in memory only.
 `RUSTY_CACHE=off` turns all caching off.
@@ -999,30 +1008,57 @@ The same app runs on Cloudflare Workers, which is what Fredrin hosting runs. `ru
 workers` compiles `src/lib.rs` to WebAssembly with `worker-build` (workers-rs), copies `public/`, the
 CSS and `AGENTS.md` into `.rusty/workers/assets/`, writes the deploy bundle `deploy/` (`worker/`,
 `assets/`, `rusty-bundle.json`), copies it to `dist/`, and writes `wrangler.jsonc` (once; edit it
-freely) with `main` = `dist/worker/index.js`, `assets.directory` = `dist/assets`, no build command, and
-the D1 database bound as `DB`. Pages, layouts, async pages, API routes, 404 and error pages all behave
+freely) with `main` = `dist/worker/index.js`, `assets.directory` = `dist/assets`, no build command,
+the D1 database bound as `DB` and the R2 bucket bound as `FILES`. Pages, layouts, async pages, API routes, 404 and error pages all behave
 as they do natively.
 
-One-time setup: `rustup target add wasm32-unknown-unknown`, then
-`cargo install worker-build --version 0.9.0 --locked`. `rusty preview` runs wrangler through `npx`
-(Node.js 22+) unless `wrangler` is installed.
+The first Worker build of your own (after you change a source file) installs what it needs: the wasm32 target (through rustup) and the pinned
+worker-build (into the user cache; or `cargo install worker-build --version 0.9.0 --locked`). `rusty preview`
+runs wrangler through `npx` (Node.js 22+) unless `wrangler` is installed.
 
-**Deploying (Fredrin hosting, or any JavaScript-only builder).** The host never compiles Rust: it runs
-`npm run build`, then deploys with `wrangler.jsonc`. So the Worker is built ahead of time and committed:
+**Deploying (Fredrin hosting, or any JavaScript-only builder).** `rusty new` leaves a project that deploys
+from its first commit: it comes with a prebuilt `deploy/`, `Cargo.lock` and `wrangler.jsonc`. The host never compiles Rust: it
+runs `npm run build` (`scripts/hosting-build.mjs`, plain Node), which checks the committed `deploy/` and copies it to
+`dist/`, applies new `migrations/*.sql` to D1 and deploys.
 
-1. `rusty build --target workers` (where Rust, the wasm32 target and worker-build are installed).
-2. Commit `deploy/` with the source change it was built from (`dist/` stays git-ignored).
-3. Push. The host's `npm run build` (`scripts/hosting-build.mjs`, plain Node) checks `deploy/` and copies
-   it to `dist/`; Fredrin applies new `migrations/*.sql` to D1 and deploys.
+**Before you commit a change, run `rusty build --target workers` and commit `deploy/` with it.** That is
+the one command. These run it for you:
+
+- **The pre-commit hook** (`.githooks/pre-commit`, on after `rusty new`; in a clone or worktree run
+  `git config core.hooksPath .githooks`). It checks the files being committed, rebuilds `deploy/` when they do
+  not match, adds it, and refuses the commit (`RUSTY-E108`) if it still does not match, for example because
+  other source changes are not staged.
+- **`rusty dev`** rebuilds `deploy/` in the background after 30 s without an edit (`RUSTY_DEV_BUNDLE=0`: off),
+  and **`rusty build`** after the native build (`--no-bundle`: off). Both only when `deploy/` exists and is out of date.
+- **`.github/workflows/deploy-bundle.yml`** rebuilds and commits it on a push that skipped the hook, and
+  fails a pull request from a fork.
 
 `deploy/rusty-bundle.json` records a hash of the sources (`Cargo.toml`, `Cargo.lock`, `build.rs`,
-`rusty.toml`, `app/`, `src/`, `public/`, `js/`, `messages/`, `content/`; dotfiles skipped, CRLF read as LF).
-`npm run build` refuses a missing or incomplete bundle (`RUSTY-E107`) and one built from other sources
-(`RUSTY-E108`), so a deploy never serves old code; `node scripts/hosting-build.mjs --check` runs only the
-check (for CI), and `RUSTY_ALLOW_STALE_BUNDLE=1` deploys an old bundle on purpose. Check it locally with
-`npm run build && npx wrangler deploy --dry-run`. A `wrangler.jsonc` from an older `rusty` (its `main` in
+`rusty.toml`, `app/`, `src/`, `public/`, `js/`, `messages/`, `content/`; dotfiles skipped, CRLF read as LF)
+and one of the npm lockfile. `npm run build` refuses a missing or incomplete bundle (`RUSTY-E107`), one
+built from other sources (`RUSTY-E108`) and one over a size limit (`RUSTY-E109`), so a deploy never serves old
+code. `node scripts/hosting-build.mjs --check` runs only the check, and `RUSTY_ALLOW_STALE_BUNDLE=1` deploys an old
+bundle on purpose. A `wrangler.jsonc` from an older `rusty` (its `main` in
 `.rusty/workers/`, `build.command` = `rusty build --target workers`) is never rewritten: `rusty build
 --target workers` prints the three lines to change.
+
+**`rusty doctor --hosting fredrin`** checks all of it without Rust or network, each failure with a code and a
+fix: the bundle and its size, `npm run build`, what git ignores, `wrangler.jsonc` (`RUSTY-E170`), migrations
+(`RUSTY-E171`), code that cannot run there (`RUSTY-E173`) and cookie names (`RUSTY-E174`).
+
+**One secret.** Forms (Server Actions), sessions and signed cookies need `RUSTY_SECRET` set as a secret on
+the host (`openssl rand -base64 48`). Pages and API routes work without it; a form post is refused.
+
+**Rate limits.** Declare a binding in `wrangler.jsonc`, then call it first in an action or handler:
+
+```rust
+// "ratelimits": [{ "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }]
+rusty::rate_limit::per_visitor(req, "RATE_LIMITER").await?; // 429 over the limit, keyed on cf-connecting-ip
+let ok = rusty::rate_limit::allow("RATE_LIMITER", &format!("login:{email}")).await?; // your own key
+```
+
+`period` is 10 or 60 seconds; counts are per Cloudflare location and approximate. Natively everything is
+allowed. A binding that is not declared is `RUSTY-E177` on Workers.
 
 On Workers:
 - `src/lib.rs` must include `rusty::routes!();` exactly once: the Worker gets the app from it.
@@ -1032,7 +1068,8 @@ On Workers:
   `#[cfg(target_arch = "wasm32")]` code.
 - A panic aborts the WebAssembly instance (the request fails) instead of rendering `error.rs`.
   Return `Err` instead of panicking.
-- Keep the compressed Worker under 10 MB.
+- At most 10 MB of compressed Worker and 25 MB per static file (`RUSTY-E109`), 128 MB of memory per request.
+- No background work: no cron triggers, queues or tasks that outlive the response.
 
 ## Client navigation
 
@@ -1374,6 +1411,10 @@ The most common:
 | `RUSTY-E085` | `rusty preview` only previews `--target workers` |
 | `RUSTY-E107` | `npm run build`: no complete Worker bundle in `deploy/` (run `rusty build --target workers`, commit it) |
 | `RUSTY-E108` | `npm run build`: `deploy/` is older than the sources (rebuild and commit it) |
+| `RUSTY-E109` | the Worker or a static file is over a hosting size limit |
+| `RUSTY-E170`..`RUSTY-E174` | `rusty doctor --hosting fredrin`: wrangler config, migrations, the npm build, code or a cookie that breaks a hosting rule |
+| `RUSTY-E175`, `RUSTY-E176` | `rusty::files`: a bad key; storage unavailable (no `FILES` bucket) |
+| `RUSTY-E177` | `rusty::rate_limit`: the binding is not declared |
 | `RUSTY-E086` | a database query failed (the message names the SQL) |
 | `RUSTY-E087` | the database is unavailable (file cannot be opened, or no `DB` binding) |
 | `RUSTY-E088` | a row does not match the type it was read into |
@@ -1517,7 +1558,9 @@ the other language (`Href::from_encoded(req.path()).locale(other)`). To add a la
 | `RUSTY_SESSION_STORE` | the app | `cookie` (default: encrypted cookie) or `db` (`rusty_sessions` table, feature `db`) |
 | `RUSTY_SESSION_MAX_AGE`, `RUSTY_SESSION_IDLE` | the app | session lifetime and idle timeout in seconds (default 30 days and 7 days; idle `0` = off) |
 | `RUSTY_DB` | the app binary, `rusty db migrate` | SQLite file, relative to the project root (default `.rusty/db.sqlite`) |
-| `RUSTY_WORKER_BUILD` | `rusty build --target workers` | the `worker-build` command (default: `worker-build` on PATH) |
+| `RUSTY_FILES` | the app | the folder `rusty::files` uses natively, relative to the project root (default `.rusty/files`) |
+| `RUSTY_DEV_BUNDLE` | `rusty dev` | `0` stops rebuilding `deploy/` in the background |
+| `RUSTY_WORKER_BUILD` | `rusty build --target workers` | the `worker-build` command (default: `worker-build` on PATH, else the pinned one, installed into the cache directory) |
 | `RUSTY_WRANGLER` | `rusty preview` | the wrangler command (default: `wrangler` on PATH, else `npx wrangler@4.176.0`) |
 | `RUSTY_IMAGE_SIZES` | the app, `rusty build` | the widths `<Image>` lists and `/_rusty/image` accepts (comma-separated; default 16,32,48,64,96,128,256,384,640,750,828,1080,1200,1920,2048,3840) |
 | `RUSTY_IMAGE_REMOTE_PATTERNS` | the app | remote images the optimizer may fetch: `https://images.example.com/**, *.cdn.example.net` (none by default) |
@@ -1862,6 +1905,10 @@ No complete Worker bundle in deploy/ (from `npm run build`). Fix: run `rusty bui
 
 deploy/ was built from other sources (from `npm run build`: the sources changed since `rusty build --target workers`). Fix: run `rusty build --target workers` again and commit deploy/ with your changes; `RUSTY_ALLOW_STALE_BUNDLE=1` deploys the old bundle anyway.
 
+#### RUSTY-E109
+
+The Worker bundle is over a hosting limit. Fix: keep the compressed Worker under 10 MB (drop unused features and crates, move data to public/ or the database), every static file under 25 MB (split it, or store it with rusty::files) and the wasm memory under 128 MB.
+
 #### RUSTY-E110
 
 `middleware.rs` is not at the root of `app/`. Fix: move it to `app/middleware.rs` and limit it with `pub const MATCHER: &[&str] = &["/section", "/section/*rest"];`.
@@ -2011,6 +2058,42 @@ Opengraph_image.rs is in a catch-all folder. Fix: move it to the folder above th
 #### RUSTY-E168
 
 The image variants could not be generated. Fix: fix or remove the file named in the error (a JPEG, PNG, WebP or GIF in public/); the app still serves it through /_rusty/image.
+
+#### RUSTY-E170
+
+The wrangler config does not deploy on Fredrin hosting. Fix: compare it with the wrangler.jsonc of a new `rusty new` app: `main` dist/worker/index.js, `assets.directory` dist/assets, no `build.command`, D1 bound as DB without `database_id`, one R2 bucket bound as FILES, `ratelimits` with a period of 10 or 60.
+
+#### RUSTY-E171
+
+A migration does not run on Fredrin hosting. Fix: name migrations/ files 0001_name.sql with a unique number each, keep a file under 10 MB and one SQL statement under 100 KB.
+
+#### RUSTY-E172
+
+The JavaScript-only hosting build is missing. Fix: set "build": "node scripts/hosting-build.mjs" under "scripts" in package.json, copy scripts/hosting-build.mjs from a new `rusty new` app, and commit both with deploy/ and wrangler.jsonc.
+
+#### RUSTY-E173
+
+Code that cannot run on Workers. Fix: use rusty::db instead of DATABASE_URL or a Postgres driver, rusty::files instead of std::fs, and no threads or background tasks; put native-only code behind #[cfg(not(target_arch = "wasm32"))].
+
+#### RUSTY-E174
+
+A session or auth cookie without the `__Host-` prefix. Fix: name it `__Host-...` and keep Path=/ and no Domain (or use rusty::session): apps on a shared domain could plant it otherwise.
+
+#### RUSTY-E175
+
+Invalid file key. Fix: use `/`-separated names you choose (`photos/42.png`): at most 512 bytes, no empty segment, none starting with a dot, no backslash or colon, not under `_rusty/`.
+
+#### RUSTY-E176
+
+File storage is unavailable. Fix: on Workers bind an R2 bucket as FILES under `r2_buckets` in wrangler.jsonc; natively check that RUSTY_FILES (default .rusty/files) is writable.
+
+#### RUSTY-E177
+
+A rate limiter is unavailable. Fix: declare it under `ratelimits` in wrangler.jsonc: { "name": "RATE_LIMITER", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }.
+
+#### RUSTY-E178
+
+A template's prebuilt Worker bundle is out of date. Fix: in a Rusty checkout run `cargo run -p rusty-cli -- template-bundles` and commit crates/rusty-cli/bundles/ (needed after a template, dependency or version change); in a project, run `rusty build --target workers`.
 
 #### RUSTY-E500
 

@@ -1,0 +1,60 @@
+# Keeps deploy/ (the prebuilt Worker that Fredrin hosting deploys) in step with the sources.
+# A push whose bundle is out of date gets a commit with a rebuilt one; a pull request from a
+# fork, which cannot be pushed to, fails instead. The check itself needs only Node.
+name: deploy bundle
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-bundle-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    # Branches of this repository are handled by their push.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Is deploy/ up to date?
+        id: check
+        run: |
+          if node scripts/hosting-build.mjs --check; then
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "::error::deploy/ is out of date. Run 'rusty build --target workers' and commit deploy/."
+            exit 1
+          elif grep -q 'path = "/' Cargo.toml; then
+            echo "::error::deploy/ is out of date and cannot be rebuilt here: Cargo.toml depends on a Rusty checkout on your machine. Run 'rusty build --target workers' there and commit deploy/."
+            exit 1
+          else
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.check.outputs.stale == 'true'
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: steps.check.outputs.stale == 'true'
+      - name: Rebuild and commit deploy/
+        if: steps.check.outputs.stale == 'true'
+        run: |
+          command -v rusty > /dev/null || cargo install --locked {{rusty_install}}
+          rusty build --target workers
+          node scripts/hosting-build.mjs --check
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- deploy Cargo.lock
+          git commit -m "Rebuild deploy/"
+          git push

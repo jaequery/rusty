@@ -6,7 +6,7 @@ language = "English"
 
 [home]
 eyebrow = "Une app, deux langues"
-title = "Bonjour de la part de {{name}}."
+title = "Bonjour de la part de Rusty."
 lead = "Cette page est servie à / en anglais et à /fr en français. Son texte vient de messages/en.toml et messages/fr.toml via t!, vérifié à la compilation."
 languages = { one = "Disponible en {count} langue.", other = "Disponible en {count} langues." }
 cta = "Comment ça marche"

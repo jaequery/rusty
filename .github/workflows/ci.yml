@@ -31,6 +31,8 @@ jobs:
         run: cargo clippy -p rusty --target wasm32-unknown-unknown --no-default-features --features workers,db -- -D warnings
       - name: cargo clippy (Workers with images + Open Graph images, wasm32)
         run: cargo clippy -p rusty --target wasm32-unknown-unknown --no-default-features --features workers,db,images,og -- -D warnings
+      - name: prebuilt Worker bundles match their templates and this version
+        run: cargo run -q -p rusty-cli -- template-bundles --check
       - name: cargo test
         run: cargo test --workspace
       - uses: actions/setup-node@v4
@@ -50,5 +52,7 @@ jobs:
         with:
           node-version: 22
       - run: rustup target add wasm32-unknown-unknown
-      - name: rusty new + build + GET / for minimal, blog, api-sqlite (+ rusty build with the JS island)
+      # The pre-commit hook check rebuilds a Worker; installed here so rust-cache keeps the binary.
+      - run: command -v worker-build || cargo install worker-build --version 0.9.0 --locked
+      - name: rusty new, Fredrin hosting (no cargo), native server and rusty doctor --hosting for every template
         run: bash scripts/check-templates.sh

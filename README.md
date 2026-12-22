@@ -28,7 +28,8 @@ cd my-app
 rusty dev                                 # http://localhost:3000
 ```
 
-The first build compiles dependencies (about a minute). After that, saving a file rebuilds in about a
+A new app comes with the Worker that Fredrin hosting deploys (`deploy/`) prebuilt, so its first push goes
+live. The first build compiles dependencies (about a minute). After that, saving a file rebuilds in about a
 second and reloads the browser. `/` is a Hello World page: edit `app/page.rs` to make it yours. Add
 `app/blog/[slug]/page.rs` and `/blog/hello` starts working:
 

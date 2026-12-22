@@ -86,7 +86,7 @@ With the `fetch` feature (`rusty = { ..., features = ["fetch"] }`), `rusty::cach
 ## Where it is stored
 
 - **Native:** memory, least recently used out first (`RUSTY_CACHE_MAX_ENTRIES`, default 1000; `RUSTY_CACHE_MAX_BYTES`, default 64 MiB). Set `RUSTY_CACHE_DISK=.rusty/cache` to also keep it on disk, in a folder per build. The disk store is not size-bounded. `rusty dev` restarts the app on every change, which empties the memory.
-- **Cloudflare Workers:** the isolate's memory plus the Cache API. A stale page is refreshed inside `waitUntil`. Stored pages belong to one build, so a deploy starts empty. Revalidation times go to the Cache API, or to KV when you bind a namespace as `RUSTY_CACHE` in `wrangler.jsonc` (shared by every location). Where the Cache API is unavailable, each isolate caches in memory only.
+- **Cloudflare Workers:** the isolate's memory plus a named cache of the Cache API (never `caches.default`, which Fredrin hosting turns off). A stale page is refreshed inside `waitUntil`. Stored pages belong to one build, so a deploy starts empty. Revalidation times go to the R2 bucket bound as `FILES` (a new app has it), shared by every location; to KV when you bind a namespace as `RUSTY_CACHE` in `wrangler.jsonc`; with neither, to the Cache API, per location. Where the Cache API is unavailable, each isolate caches in memory only.
 - `RUSTY_CACHE=off` turns all caching off.
 
 ## Fill it at build time

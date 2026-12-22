@@ -1,6 +1,7 @@
 //! `rusty`: create, develop, build and run Rusty apps.
 
 mod build;
+mod bundles;
 mod capture;
 mod db;
 mod dev;
@@ -8,6 +9,7 @@ mod diag;
 mod docker;
 mod doctor;
 mod esbuild;
+mod hosting;
 mod hot;
 mod images;
 mod islands;
@@ -47,6 +49,15 @@ enum Command {
         #[arg(long, default_value = "minimal")]
         template: String,
     },
+    /// For Rusty itself: rebuild the prebuilt Worker bundles `rusty new` ships
+    #[command(hide = true)]
+    TemplateBundles {
+        /// Only the named templates (default: all)
+        templates: Vec<String>,
+        /// Build nothing; fail when a bundle does not match its template or this version
+        #[arg(long)]
+        check: bool,
+    },
     /// Run the dev server with live reload
     Dev {
         /// Port to listen on
@@ -76,6 +87,9 @@ enum Command {
         /// With --static: the Host header pages are rendered with (for absolute URLs)
         #[arg(long, default_value = "localhost", requires = "static_export")]
         host: String,
+        /// Do not rebuild a committed deploy/ (the Worker bundle) that is out of date
+        #[arg(long)]
+        no_bundle: bool,
     },
     /// Run the app's tests (`cargo test`) and report failures as coded diagnostics
     ///
@@ -100,6 +114,9 @@ enum Command {
         /// Print a JSON report
         #[arg(long)]
         json: bool,
+        /// Check only the rules of a host instead: the Worker bundle, its size, wrangler.jsonc, migrations, cookies
+        #[arg(long, value_enum)]
+        hosting: Option<doctor::Hosting>,
     },
     /// Print the `docker build` and `docker run` commands for the project's Dockerfile
     Docker {
@@ -178,6 +195,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::New { name, template } => new::run(&name, &template),
+        Command::TemplateBundles { templates, check } => bundles::run(&templates, check),
         Command::Dev { port, json } => dev::run(port, json),
         Command::Build {
             target: Target::Native,
@@ -186,8 +204,10 @@ fn main() -> ExitCode {
             out,
             trailing_slash,
             host,
+            no_bundle,
         } => build::run(
             json,
+            !no_bundle,
             static_export.then_some(build::StaticExport {
                 out,
                 trailing_slash,
@@ -214,7 +234,7 @@ fn main() -> ExitCode {
         } => Err("`--json` is not supported with `--target workers` yet".into()),
         Command::Test { json, args } => test::run(json, &args),
         Command::Routes { json } => routes::run(json),
-        Command::Doctor { json } => doctor::run(json),
+        Command::Doctor { json, hosting } => doctor::run(json, hosting),
         Command::Docker { json } => docker::run(json),
         Command::Add { packages } => npm::add(&packages),
         Command::Remove { packages } => npm::remove(&packages),

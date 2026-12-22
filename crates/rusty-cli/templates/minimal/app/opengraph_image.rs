@@ -13,7 +13,7 @@ pub fn image() -> View {
             <rect width="1200" height="630" fill="#0b0b0c" />
             <rect x="0" y="606" width="1200" height="24" fill="#e8553a" />
             <text x="80" y="140" font-family="monospace" font-size="28" fill="#e8553a">"BUILT WITH RUSTY"</text>
-            <text x="80" y="330" font-size="96" font-weight="700" fill="#f4f1ea">"{{name}}"</text>
+            <text x="80" y="330" font-size="96" font-weight="700" fill="#f4f1ea">"My app"</text>
             <text x="80" y="410" font-size="36" fill="#9a968e">"Server-rendered Rust, with islands where it counts."</text>
         </svg>
     }

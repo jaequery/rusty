@@ -28,8 +28,9 @@
 //! **Backends.** Natively, an in-memory LRU bounded by `RUSTY_CACHE_MAX_ENTRIES` (default
 //! 1000) and `RUSTY_CACHE_MAX_BYTES` (default 64 MiB), plus a disk store when
 //! `RUSTY_CACHE_DISK=<dir>` is set (one sub-folder per build). On Cloudflare Workers, the
-//! isolate's memory plus the Cache API; revalidation times go to the `RUSTY_CACHE` KV
-//! namespace when it is bound, else to the Cache API. `RUSTY_CACHE=off` turns caching off.
+//! isolate's memory plus a named cache of the Cache API; revalidation times go to the
+//! `RUSTY_CACHE` KV namespace when it is bound, else to the `FILES` R2 bucket, else to the
+//! Cache API. `RUSTY_CACHE=off` turns caching off.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod disk;

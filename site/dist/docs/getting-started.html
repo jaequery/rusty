@@ -4,7 +4,7 @@
 <ul>
 <li>Stable Rust from <a href="https://rustup.rs">rustup.rs</a>.</li>
 <li>Nothing else for the native server. Tailwind v4 is downloaded, checksum-verified and cached by the CLI on first use.</li>
-<li>For Cloudflare Workers only: the <code>wasm32-unknown-unknown</code> target, <code>worker-build</code> and Node.js 22+ (see <a href="/docs/deploying">Deploying</a>).</li>
+<li>For Cloudflare Workers and Fredrin hosting: <code>rusty</code> installs the <code>wasm32-unknown-unknown</code> target and <code>worker-build</code> when they are missing; <code>npm run build</code> and previews need Node.js 22+ (see <a href="/docs/deploying">Deploying</a>).</li>
 </ul>
 <h2 id="install-the-cli">Install the CLI</h2>
 <p>Rusty is installed from a checkout of its repository:</p>
@@ -16,6 +16,7 @@
 cd my-app
 rusty dev                                 # http://localhost:3000
 </code></pre>
+<p>A new app comes with its Cloudflare Worker prebuilt in <code>deploy/</code>, so its first push deploys on <a href="/docs/deploying#fredrin-hosting">Fredrin hosting</a>.</p>
 <p>The first build compiles dependencies (about a minute). After that, saving a file reloads the browser. An edit that only changes <code>view!</code> markup (text, classes, static elements) is hot-patched into the running app in a few milliseconds, with no build. Any other edit rebuilds in a few seconds. <code>rusty dev</code> prints how long each step took:</p>
 <pre><code>rusty dev: Edited app/page.rs → hot-patched 1 template in 61 ms (classify 55 · patch 3 · first byte 2 ms)
 rusty dev: Edited app/page.rs → reloaded in 1830 ms (classify 52 · build 1700 · restart 40 · first byte 4 ms)
@@ -49,7 +50,8 @@ AGENTS.md                 the contract for coding agents: conventions, commands,
 <p>Shared code (components, data access) goes in <code>src/</code> modules declared in <code>src/lib.rs</code>, imported from pages with <code>use crate::module::Item;</code>.</p>
 <h2 id="commands">Commands</h2>
 <table><thead><tr><th>Command</th><th>What it does</th></tr></thead><tbody>
-<tr><td><code>rusty new &lt;name&gt; [--template minimal|blog|api-sqlite]</code></td><td>create a project</td></tr>
+<tr><td><code>rusty new &lt;name&gt; [--template minimal|blog|api-sqlite]</code></td><td>create a project, with a prebuilt Worker</td></tr>
+<tr><td><code>rusty doctor --hosting fredrin</code></td><td>check the rules of Fredrin hosting</td></tr>
 <tr><td><code>rusty dev [--port 3000] [--json]</code></td><td>dev server with live reload, hot-patched <code>view!</code> markup and an error overlay</td></tr>
 <tr><td><code>rusty build [--json]</code></td><td>minified CSS plus a release binary</td></tr>
 <tr><td><code>rusty docker [--json]</code></td><td>print the <code>docker build</code> / <code>docker run</code> commands for the project's Dockerfile</td></tr>

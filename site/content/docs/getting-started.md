@@ -6,7 +6,7 @@ Rusty is a Next.js-style web framework written in Rust. Pages are Rust functions
 
 - Stable Rust from [rustup.rs](https://rustup.rs).
 - Nothing else for the native server. Tailwind v4 is downloaded, checksum-verified and cached by the CLI on first use.
-- For Cloudflare Workers only: the `wasm32-unknown-unknown` target, `worker-build` and Node.js 22+ (see [Deploying](/docs/deploying)).
+- For Cloudflare Workers and Fredrin hosting: `rusty` installs the `wasm32-unknown-unknown` target and `worker-build` when they are missing; `npm run build` and previews need Node.js 22+ (see [Deploying](/docs/deploying)).
 
 ## Install the CLI
 
@@ -25,6 +25,8 @@ rusty new my-app
 cd my-app
 rusty dev                                 # http://localhost:3000
 ```
+
+A new app comes with its Cloudflare Worker prebuilt in `deploy/`, so its first push deploys on [Fredrin hosting](/docs/deploying#fredrin-hosting).
 
 The first build compiles dependencies (about a minute). After that, saving a file reloads the browser. An edit that only changes `view!` markup (text, classes, static elements) is hot-patched into the running app in a few milliseconds, with no build. Any other edit rebuilds in a few seconds. `rusty dev` prints how long each step took:
 
@@ -76,7 +78,8 @@ Shared code (components, data access) goes in `src/` modules declared in `src/li
 
 | Command | What it does |
 |---|---|
-| `rusty new <name> [--template minimal\|blog\|api-sqlite]` | create a project |
+| `rusty new <name> [--template minimal\|blog\|api-sqlite]` | create a project, with a prebuilt Worker |
+| `rusty doctor --hosting fredrin` | check the rules of Fredrin hosting |
 | `rusty dev [--port 3000] [--json]` | dev server with live reload, hot-patched `view!` markup and an error overlay |
 | `rusty build [--json]` | minified CSS plus a release binary |
 | `rusty docker [--json]` | print the `docker build` / `docker run` commands for the project's Dockerfile |

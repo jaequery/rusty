@@ -41,8 +41,26 @@ struct Built {
 /// `{"ok": bool, "binary": path|null, "diagnostics": [...]}` plus `prerender` (what was
 /// stored in the page cache, what was skipped) or `export` (`out`, `pages`, `files`);
 /// people's output goes to stderr.
-pub fn run(json: bool, export: Option<StaticExport>) -> Result {
-    let result = build(json, export.as_ref());
+///
+/// With `bundle`, a committed Worker bundle (`deploy/`) that no longer matches the sources is
+/// rebuilt afterwards, so it can be committed with them. Its failure is a warning: the native
+/// build is fine. The JSON report says what happened in `bundle` (`rebuilt` or `failed`).
+pub fn run(json: bool, bundle: bool, export: Option<StaticExport>) -> Result {
+    let mut result = build(json, export.as_ref());
+    if let (Ok(built), true, None) = (&mut result, bundle, &export) {
+        let state = project::root().and_then(|root| crate::workers::refresh(&root));
+        let state = match state {
+            Ok(false) => None,
+            Ok(true) => Some("rebuilt"),
+            Err(e) => {
+                eprintln!("rusty: warning: {e}");
+                Some("failed")
+            }
+        };
+        if let (Some(state), Some(report)) = (state, built.report.as_object_mut()) {
+            report.insert("bundle".into(), state.into());
+        }
+    }
     if json {
         let (binary, diagnostics, extra) = match &result {
             Ok(b) => (

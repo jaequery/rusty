@@ -71,7 +71,11 @@ pub async fn avatar(req: &amp;Request) -&gt; Result&lt;ActionResult&gt; {
 }
 </code></pre>
 <p>A <code>FilePart</code> has <code>name()</code>, <code>filename()</code> (the last path component with control characters removed; still never a path), <code>content_type()</code> (what the client claims), <code>detected_type()</code> and <code>extension()</code> (from the file's first bytes: PNG, JPEG, GIF, WebP, AVIF, PDF, ZIP), <code>bytes()</code> and <code>len()</code>. An empty file input sends no file.</p>
-<p>Rusty hands you the bytes; storing them is app code. Natively, write them under a directory you own: <code>std::fs::write(dir.join(&amp;key), file.bytes())</code>. On Cloudflare Workers, put them in R2 (bind a bucket as <code>FILES</code> in <code>wrangler.jsonc</code>): <code>rusty::workers::env().unwrap().bucket("FILES")?.put(&amp;key, file.bytes().to_vec()).execute().await?</code>, and serve them back through a route that checks who may read them.</p>
+<p>Store the bytes with <code>rusty::files</code>: an R2 bucket on Cloudflare Workers (bound as <code>FILES</code> in the <code>wrangler.jsonc</code> of a new app), a folder (<code>.rusty/files</code>, or <code>RUSTY_FILES</code>) natively. Choose the key yourself, never from the client's file name:</p>
+<pre><code class="language-rust">let kind = file.detected_type().ok_or_else(|| Error::bad_request("unknown file type"))?;
+rusty::files::put(&amp;format!("photos/{id}"), file.bytes(), kind).await?;
+</code></pre>
+<p>There is no public URL. Serve files back through a <code>route.rs</code> that checks who may read them: <code>rusty::files::get(&amp;key).await?</code> gives an <code>Option&lt;StoredFile&gt;</code>, and <code>file.into_response()</code> sends it with its type and <code>nosniff</code> (HTML and SVG as downloads).</p>
 <h2 id="limits">Limits</h2>
 <table><thead><tr><th>Variable</th><th>Default</th><th>Over it</th></tr></thead><tbody>
 <tr><td><code>RUSTY_MAX_BODY</code></td><td>10 MiB</td><td><code>413</code> (<code>RUSTY-E014</code>), checked by the app and while the native and Workers servers read the body</td></tr>

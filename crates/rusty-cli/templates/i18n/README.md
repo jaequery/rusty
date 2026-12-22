@@ -14,3 +14,6 @@ rusty build --static   # every page in every locale as plain files in dist/
 Add a language: add its tag to `locales` in `rusty.toml` and create `messages/<tag>.toml` with the
 same keys. Add a message: add the key to every file, then use `t!("section.key")`.
 `AGENTS.md` documents the conventions for coding agents (and for people).
+
+To deploy on Fredrin hosting, commit and push. The host has no Rust: it serves the prebuilt `deploy/`, which
+the pre-commit hook rebuilds (`rusty build --target workers`). `rusty doctor --hosting fredrin` checks the rest.

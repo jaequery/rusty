@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 
 const BUNDLE = "deploy";
 const DIST = "dist";
@@ -19,6 +20,10 @@ const FORMAT = 1;
 // Keep in sync with `source_hash` in rusty's crates/rusty-cli/src/workers.rs.
 const SOURCE_FILES = ["Cargo.toml", "Cargo.lock", "build.rs", "rusty.toml"];
 const SOURCE_DIRS = ["app", "src", "public", "js", "messages", "content"];
+const LOCKFILES = ["bun.lock", "package-lock.json", "pnpm-lock.yaml"];
+// Fredrin hosting refuses more than this (in sync with crates/rusty-cli/src/hosting.rs).
+const MAX_WORKER_GZIP = 10_000_000;
+const MAX_ASSET = 25_000_000;
 
 const rebuild = "run `rusty build --target workers` (Rust, the wasm32-unknown-unknown target and worker-build installed), then commit deploy/";
 
@@ -54,7 +59,7 @@ function lf(bytes) {
   return out.subarray(0, n);
 }
 
-// The same hash `rusty build --target workers` records in deploy/rusty-bundle.json.
+// The same hashes `rusty build --target workers` records in deploy/rusty-bundle.json.
 function sourceHash() {
   const files = [];
   for (const file of SOURCE_FILES) {
@@ -64,6 +69,10 @@ function sourceHash() {
   }
   for (const dir of SOURCE_DIRS) walk(dir, dir, files);
   files.sort((a, b) => Buffer.compare(Buffer.from(a[0]), Buffer.from(b[0])));
+  return hashFiles(files);
+}
+
+function hashFiles(files) {
   const hash = createHash("sha256");
   for (const [rel, path] of files) {
     let bytes;
@@ -101,13 +110,29 @@ if (!files.includes(manifest.main) || missing.length > 0) {
 }
 
 const source = sourceHash();
-if (source !== manifest.source) {
-  const message = `${BUNDLE}/ was built from other sources (bundle ${manifest.source}, checkout ${source}), so deploying it would serve old code: ${rebuild}`;
+// Bundles from an older rusty have no `npm` hash.
+const npmChanged = manifest.npm !== undefined && manifest.npm !== hashFiles(LOCKFILES.map((f) => [f, f]));
+if (source !== manifest.source || npmChanged) {
+  const what = source !== manifest.source ? `sources (bundle ${manifest.source}, checkout ${source})` : "npm packages (the lockfile changed)";
+  const message = `${BUNDLE}/ was built from other ${what}, so deploying it would serve old code: ${rebuild}`;
   if (process.env.RUSTY_ALLOW_STALE_BUNDLE === "1") {
     console.warn(`[RUSTY-E108] ${message} (deploying anyway: RUSTY_ALLOW_STALE_BUNDLE=1)`);
   } else {
     fail("RUSTY-E108", message);
   }
+}
+
+const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
+let worker = 0;
+for (const file of files) {
+  const path = join(BUNDLE, file);
+  if (file.startsWith("worker/")) worker += gzipSync(readFileSync(path)).length;
+  else if (statSync(path).size > MAX_ASSET) {
+    fail("RUSTY-E109", `${path} is ${mb(statSync(path).size)}, over the ${mb(MAX_ASSET)} limit for a static file: split it, or store it with rusty::files`);
+  }
+}
+if (worker > MAX_WORKER_GZIP) {
+  fail("RUSTY-E109", `the Worker is ${mb(worker)} compressed, over the ${mb(MAX_WORKER_GZIP)} limit: drop unused features and crates, or move data out of the binary`);
 }
 
 if (process.argv.includes("--check")) {

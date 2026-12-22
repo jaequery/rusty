@@ -2,7 +2,8 @@
 // AGENTS.md > Client navigation). Same-site links and GET forms fetch the next page with
 // `x-rusty-nav: 1` and swap it in below the deepest layout both pages share; same-site
 // POST forms (Server Actions) are sent with fetch. Anything unusual falls back to a
-// normal navigation; without JavaScript nothing changes.
+// normal navigation, except a POST, which is never sent twice; without JavaScript nothing
+// changes.
 const d = document, H = history, L = location, W = window;
 const OPT_OUT = "[data-rusty-reload]";
 const OPEN = "rusty-layout:";
@@ -13,6 +14,7 @@ const scrolls = new Map(); // history key -> [x, y]
 let key = (H.state && H.state.rusty) || newKey();
 let current = here(); // path + query of the page on screen
 let seq = 0, ctrl = null, announcer = null;
+let actions = 0; // successful actions so far: pages requested before the last one are stale
 
 function newKey() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
 function here() { return L.pathname + L.search; }
@@ -86,6 +88,8 @@ d.addEventListener("submit", (e) => {
  * Sends a POST form with fetch (Server Actions): a redirect becomes a client navigation,
  * a re-rendered page is swapped in place (scroll kept, first invalid field focused), JSON
  * fires `rusty:action`. `aria-busy` and `data-pending` mark the form while it is pending.
+ * A lost answer fires `rusty:action` with `status: 0`: the server may have run the action,
+ * so the form is never submitted again from here.
  */
 async function post(form, sub, url, enctype) {
   if (form.hasAttribute("data-pending")) return;
@@ -99,14 +103,16 @@ async function post(form, sub, url, enctype) {
   form.setAttribute("aria-busy", "true");
   form.setAttribute("data-pending", "");
   const keep = [scrollX, scrollY];
-  let r;
+  let r, type, html;
   try {
     r = await fetch(url.href, { method: "POST", body, headers: { "x-rusty-nav": "1", accept: "text/html" }, credentials: "same-origin" });
-  } catch {
-    // Network failure: submit the way the browser would without JavaScript.
-    done(form);
-    if (sub && sub.name) { const i = d.createElement("input"); i.type = "hidden"; i.name = sub.name; i.value = sub.value; form.append(i); }
-    return HTMLFormElement.prototype.submit.call(form);
+    // The action changed something (a redirect or a 2xx; not a 422 re-render): pages fetched
+    // before now may show old data.
+    if (r.ok || r.redirected) { actions++; prefetched.clear(); }
+    type = r.headers.get("content-type") || "";
+    if (type.startsWith("text/html")) html = await r.text();
+  } catch (error) {
+    return lost(form, error);
   }
   try {
     const away = r.headers.get("x-rusty-location");
@@ -116,9 +122,7 @@ async function post(form, sub, url, enctype) {
       if (to && /^https?:$/.test(to.protocol)) return L.assign(to.href);
       return;
     }
-    const type = r.headers.get("content-type") || "";
-    if (type.startsWith("text/html")) {
-      const html = await r.text();
+    if (html !== undefined) {
       if (r.redirected) return await navigate(r.url, { page: { url: r.url, html, status: r.status } });
       return await navigate(L.href, { replace: true, keep, invalid: true, page: { url: L.href, html, status: r.status } });
     }
@@ -128,6 +132,12 @@ async function post(form, sub, url, enctype) {
   } finally {
     done(form);
   }
+}
+
+/** The answer to a POST never arrived. Not pending first, so a listener may submit again. */
+function lost(form, error) {
+  done(form);
+  form.dispatchEvent(new CustomEvent("rusty:action", { bubbles: true, detail: { status: 0, json: null, error } }));
 }
 
 function done(form) {
@@ -205,7 +215,11 @@ async function navigate(href, o) {
   const c = (ctrl = new AbortController());
   let page = o.page || null;
   if (!page) {
-    try { page = await (takePrefetched(href) || request(href, c.signal)); } catch { if (c.signal.aborted) return; page = null; }
+    let at;
+    try {
+      // An action that succeeds while the page loads makes it stale: load it again.
+      do { at = actions; page = await (takePrefetched(href) || request(href, c.signal)); } while (at !== actions && id === seq);
+    } catch { if (c.signal.aborted) return; page = null; }
   }
   if (id !== seq) return;
   if (!page) return hard(href, o);

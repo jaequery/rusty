@@ -292,6 +292,8 @@ site/               Rusty's own site (home, docs from site/content/*.md, templat
      the deepest shared pair (no shared marker: the whole `<body>`). Islands in removed nodes are disposed
      through `el.__rustyDispose()` (set by `hydrate_island`); new ones hydrate through
      `window.__rustyIslands.scan()` from the loader, which it inserts if the page had none.
+   - Prefetched pages (30 s) are dropped by a successful action (`post()`: a redirect or a 2xx, not a `422`),
+     and `navigate()` loads again a page that was still in flight at that moment.
 
 15. JS islands and npm (`crates/rusty-cli/src/{esbuild,js,npm}.rs`, `crates/rusty/src/js.rs`): `rusty add`
    runs npm, pnpm or bun (the lockfile's, else the first installed) on `package.json` + the lockfile. Every
@@ -334,6 +336,8 @@ utilities, and fill it with the person's own content.
      holds a token; responses that got one are `Cache-Control: private`.
    - `nav.js` sends same-origin POST forms with `fetch` (`post()`): `aria-busy`/`data-pending`, redirects as
      soft navigations, re-renders swapped in place keeping scroll and focusing `[aria-invalid="true"]`.
+     A lost answer (`lost()`) clears the pending state and fires `rusty:action` with `status: 0`: the action
+     may have run, so never add a native `form.submit()` fallback.
 
 16. Static generation (`crates/rusty/src/export.rs`, `crates/rusty-cli/src/build.rs`):
    - `rusty-build` finds `pub [async] fn generate_static_params()` in a dynamic `page.rs` (`find_static_params`;
@@ -460,7 +464,8 @@ utilities, and fill it with the person's own content.
 - Client navigation is a public contract: the `<!--rusty-layout:<file>:<hash>-->` /
   `<!--/rusty-layout:…-->` markers the generated layout chain writes, the `x-rusty-nav: 1` header,
   `/_rusty/nav.js`, `App::spa`, the `data-rusty-reload` / `data-rusty-prefetch` attributes, the
-  `rusty:submit` / `rusty:navigate` / `rusty:action` events, `aria-busy`/`data-pending` on pending forms, the
+  `rusty:submit` / `rusty:navigate` / `rusty:action` events (`rusty:action` with `status: 0` and `error` when
+  a POST's answer is lost; a POST is never sent twice), `aria-busy`/`data-pending` on pending forms, the
   `x-rusty-location` header and `window.rusty.{navigate,prefetch,render}`.
 - Public surfaces also include `/llms.txt`, the `/_rusty/routes.json` shape (`kind`: page/route/layout),
   the `--json` outputs of `rusty build|dev|routes|doctor|test` and the diagnostic JSON shape.
@@ -539,6 +544,8 @@ utilities, and fill it with the person's own content.
   (manifests, copies, reuse, pruning), `crates/rusty-build` (OG routes, `E156`/`E157`, the image table).
 - `crates/rusty/src/nav.rs`: boundary hashing and script injection. The client runtime is checked in a real
   browser: `.claude/skills/verify-app/features/navigation.md`.
+- `crates/rusty/tests/nav.test.mjs`: POST forms in `nav.js` on a stubbed DOM (a lost answer: one request,
+  pending state cleared, `rusty:action` with `status: 0`). Needs only Node: `node --test crates/rusty/tests/nav.test.mjs`.
 - `crates/rusty/src/markdown.rs`: HTML → Markdown.
 - `crates/rusty-build/src/{lib,errors}.rs`: scanning, coded errors and the error index.
 - `crates/rusty-cli/src/{new,dev,diag,doctor,routes}.rs`: the template contents (every code documented),
